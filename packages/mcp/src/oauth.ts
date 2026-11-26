@@ -228,8 +228,10 @@ export class CommanderOAuthProvider implements OAuthServerProvider {
     if (!stored) throw new InvalidRequestError("unknown client");
     const owner = await this.cfg.ownerAuth(req);
     if (!owner) {
-      const returnTo = new URL(req.originalUrl, this.cfg.publicBaseUrl).href;
-      res.redirect(302, this.cfg.loginUrl(returnTo));
+      const returnTo = new URL(req.originalUrl, this.cfg.publicBaseUrl);
+      // Same-origin path + query only, so the login page can validate it without knowing our host.
+      if (returnTo.origin !== this.cfg.publicBaseUrl.origin) throw new InvalidRequestError("bad return path");
+      res.redirect(302, this.cfg.loginUrl(returnTo.pathname + returnTo.search));
       return;
     }
     this.sweep();

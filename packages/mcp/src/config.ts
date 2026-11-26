@@ -46,7 +46,7 @@ export interface McpConfig {
    * The consent page is only shown to a logged-in owner; nothing else can approve a client.
    */
   ownerAuth: (req: Request) => Promise<OwnerIdentity | null>;
-  /** Where to send a browser that is not logged in. Receives the URL to come back to. */
+  /** Where to send a browser that is not logged in. Receives the same-origin path (with query) to come back to, e.g. "/authorize?...". */
   loginUrl: (returnTo: string) => string;
   /**
    * Redirect URIs a dynamically registered client may use. A URI is accepted if it matches one of these
@@ -61,6 +61,8 @@ export interface McpConfig {
   accessTokenTtlSec?: number;
   refreshTokenTtlSec?: number;
   maxClients?: number;
+  /** Express "trust proxy" setting: number of reverse-proxy hops in front of this server. Default 0 (none). Used for per-IP rate limits. */
+  trustProxyHops?: number;
   /** Requests per minute per IP on /mcp. */
   mcpRateLimitPerMinute?: number;
   audit?: (e: McpAuditEvent) => void;
@@ -104,6 +106,7 @@ export function resolveConfig(c: McpConfig): ResolvedConfig {
     refreshTokenTtlSec: c.refreshTokenTtlSec ?? 30 * 24 * 3600,
     maxClients: c.maxClients ?? 50,
     mcpRateLimitPerMinute: c.mcpRateLimitPerMinute ?? 120,
+    trustProxyHops: c.trustProxyHops ?? 0,
     audit: c.audit ?? ((e) => process.stderr.write(JSON.stringify({ mcpAudit: e }) + "\n")),
     mcpUrl: new URL("/mcp", base),
   };

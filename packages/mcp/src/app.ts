@@ -23,7 +23,7 @@ export async function createMcpEndpoint(store: CommanderStore, config: McpConfig
   const oauth = await CommanderOAuthProvider.open(store.files, cfg);
   const app = express();
   app.disable("x-powered-by");
-  app.set("trust proxy", false); // set by the deploying backend if it sits behind a known reverse proxy
+  app.set("trust proxy", cfg.trustProxyHops > 0 ? cfg.trustProxyHops : false);
 
   // DNS-rebinding / host confusion guard: only answer for the configured public host.
   app.use((req: Request, res: Response, next: NextFunction) => {

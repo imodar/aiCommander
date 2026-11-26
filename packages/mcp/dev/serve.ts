@@ -51,7 +51,7 @@ app.disable("x-powered-by");
 app.get("/dev-login", (req, res) => {
   const ret = typeof req.query.return === "string" ? req.query.return : "/";
   const key = typeof req.query.key === "string" ? req.query.key : "";
-  const safeReturn = ret.startsWith(new URL("/authorize", publicBase).href) ? ret : "/";
+  const safeReturn = ret.startsWith("/authorize?") ? ret : "/";
   if (key.length !== loginKey.length || !timingSafeEqual(Buffer.from(key), Buffer.from(loginKey))) {
     res.status(401).type("text").send("Open the one-time login link printed by the server first, then retry from ChatGPT.");
     return;

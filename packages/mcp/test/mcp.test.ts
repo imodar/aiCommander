@@ -214,6 +214,7 @@ describe("authorization flow", () => {
     const loggedOut = await authorizeAndConsent(h.base, client.client_id, challenge, { cookie: "" });
     expect(loggedOut.status).toBe(302);
     expect(loggedOut.location!.startsWith(`${h.base}/login?return=`)).toBe(true);
+    expect(new URL(loggedOut.location!).searchParams.get("return")!.startsWith("/authorize?")).toBe(true);
 
     const r = await authorizeAndConsent(h.base, client.client_id, challenge);
     expect(r.html).toContain("Allow ChatGPT to access aiCommander?");
