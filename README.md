@@ -2,7 +2,9 @@
 
 Self-hosted multi-project control center. See the planning docs (ARCHITECTURE, SECURITY, DELIVERY) for scope.
 
-Packages: shared data contracts and the durable file store ([docs/STORAGE.md](docs/STORAGE.md)); read-only server and Docker monitoring through a restricted host bridge ([docs/MONITORING.md](docs/MONITORING.md)).
+- `packages/contracts`: shared data contracts. `packages/filestore`: durable single-writer file store ([docs/STORAGE.md](docs/STORAGE.md)).
+- `apps/server`: HTTP API (REST + SSE), owner authentication, service tokens and read-only brain import ([docs/SERVER.md](docs/SERVER.md)).
+- `packages/hostbridge`, `packages/monitoring`: read-only server and Docker monitoring through a restricted host bridge ([docs/MONITORING.md](docs/MONITORING.md)).
 
 ```sh
 npm install
