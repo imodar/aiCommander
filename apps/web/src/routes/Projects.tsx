@@ -101,7 +101,7 @@ function CreateProject({ onDone }: { onDone: () => void }) {
         </label>
         <label className="flex flex-col gap-gutter-xs">
           <span className="font-label text-label-md">Slug</span>
-          <input className={`${input} font-mono`} required pattern="[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?" value={effectiveSlug} onChange={(e) => { setSlugTouched(true); setSlug(e.target.value); }} />
+          <input className={`${input} font-mono`} required pattern="[a-z0-9](?:[a-z0-9\-]{0,62}[a-z0-9])?" value={effectiveSlug} onChange={(e) => { setSlugTouched(true); setSlug(e.target.value); }} />
         </label>
         <label className="flex flex-col gap-gutter-xs sm:col-span-2">
           <span className="font-label text-label-md">Description (optional)</span>
