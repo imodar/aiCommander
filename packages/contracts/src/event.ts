@@ -40,6 +40,13 @@ export const ProjectUpdatedPayload = z
   .refine((p) => Object.keys(p).length > 0, "empty update");
 
 export const SessionOpenedPayload = Session.pick({ id: true, title: true, createdBy: true, participants: true });
+/**
+ * LEGACY (written by main @ 0baea57). Still valid on read so existing stores
+ * at schema v1 keep opening; the store never writes it any more and folds it
+ * as `session.status_changed { to: "closed" }`.
+ */
+export const SessionClosedPayload = z.strictObject({ sessionId: SessionId, reason: DisplayText(500).optional() });
+
 export const SessionStatusChangedPayload = z.strictObject({
   sessionId: SessionId,
   to: SessionStatus,
@@ -99,6 +106,7 @@ export const EventEnvelope = z.discriminatedUnion("type", [
   variant("project.updated", ProjectUpdatedPayload),
   variant("session.opened", SessionOpenedPayload),
   variant("session.status_changed", SessionStatusChangedPayload),
+  variant("session.closed", SessionClosedPayload), // legacy, read-only
   variant("session.runtime_bound", SessionRuntimeBoundPayload),
   variant("message.appended", MessageAppendedPayload),
   variant("message.delivery_changed", MessageDeliveryChangedPayload),
@@ -112,7 +120,7 @@ export type EventOf<T extends EventType> = Extract<EventEnvelope, { type: T }>;
 /** Which event types may appear in which stream kind. Enforced by the store. */
 export const STREAM_EVENT_TYPES = {
   project: ["project.created", "project.updated", "operation.intent", "operation.result"],
-  sessionEvents: ["session.opened", "session.status_changed", "session.runtime_bound"],
+  sessionEvents: ["session.opened", "session.status_changed", "session.closed", "session.runtime_bound"],
   sessionMessages: ["message.appended", "message.delivery_changed"],
 } as const satisfies Record<keyof typeof streams, readonly EventType[]>;
 
