@@ -17,6 +17,11 @@ export const SSE_HEADERS = {
   connection: "keep-alive",
   "x-accel-buffering": "no", // nginx: do not buffer the stream
   "x-content-type-options": "nosniff",
+  // Hijacked responses skip the onSend hook, so the defensive headers are repeated here.
+  "content-security-policy": "default-src 'none'; frame-ancestors 'none'",
+  "referrer-policy": "no-referrer",
+  "x-frame-options": "DENY",
+  "cross-origin-resource-policy": "same-origin",
 };
 
 /**

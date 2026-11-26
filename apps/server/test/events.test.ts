@@ -147,6 +147,14 @@ describe("project event stream", () => {
     expect(anon.status).toBe(401);
   });
 
+  it("rejects an oversized resume cursor", async () => {
+    s = await startServer();
+    const b = await login(s.app);
+    const p = await createProject(s.app, b, "alpha");
+    const r = await s.app.inject({ url: `/api/projects/${p.id}/events?cursor=c1.${"A".repeat(13_000)}`, headers: { cookie: b.cookie } });
+    expect(r.statusCode).toBe(400);
+  });
+
   it("ends the stream after logout", async () => {
     s = await startServer({ sseHeartbeatMs: 50 });
     const port = await listen(s);

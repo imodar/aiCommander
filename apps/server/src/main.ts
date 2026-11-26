@@ -21,6 +21,10 @@ async function main(): Promise<void> {
     "store opened",
   );
 
+  if (config.trustProxy === false && config.secureCookies) {
+    app.log.warn("AICOMMANDER_TRUST_PROXY is false: behind a reverse proxy every client shares one address for sign-in limits; set it to the proxy hop count");
+  }
+
   let stopping = false;
   const stop = async (signal: string) => {
     if (stopping) return;

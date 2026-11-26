@@ -5,7 +5,7 @@ import type { CommanderStore } from "@aicommander/filestore";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import { parseHash, verifyPassword } from "./auth/password";
 import { ownerPrincipal, type Principal, type Scope, ServicePrincipals } from "./auth/principals";
-import { FailureLimiter } from "./auth/ratelimit";
+import { LoginLimiter } from "./auth/ratelimit";
 import { SessionStore } from "./auth/sessions";
 import { BrainService } from "./brain/importer";
 import type { ServerConfig } from "./config";
@@ -58,7 +58,10 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
   const principals = deps.principals ?? ServicePrincipals.empty();
   const ownerHash = parseHash(config.owner.passwordHash);
   const sessions = new SessionStore(config.sessionIdleMs, config.sessionAbsoluteMs, now);
-  const limiter = new FailureLimiter(5, 50, 15 * 60_000, now);
+  const limiter = new LoginLimiter(5, 15 * 60_000, now);
+  // Caps concurrent scrypt work instead of a global lockout the owner could be locked out by.
+  const MAX_LOGINS_IN_FLIGHT = 4;
+  let loginsInFlight = 0;
   const cookieName = config.secureCookies ? "__Host-aic_session" : "aic_session";
   const ownerActor = { kind: "owner" as const, id: "owner", displayName: config.owner.displayName };
 
@@ -110,7 +113,9 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
 
   app.addHook("onRequest", async (req) => {
     const routeKey = `${req.method} ${req.routeOptions.url ?? req.url.split("?")[0]}`;
-    if (PUBLIC_ROUTES.has(routeKey) || !req.url.startsWith("/api/")) return;
+    // Every request is authenticated unless its *matched route* is public. Do not test the raw
+    // URL: the router percent-decodes paths, so "/%61pi/..." would slip past a prefix check.
+    if (PUBLIC_ROUTES.has(routeKey)) return;
     const authz = req.headers.authorization;
     if (authz !== undefined) {
       const m = /^Bearer ([\x21-\x7e]{1,200})$/.exec(authz);
@@ -145,14 +150,20 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
   app.post("/api/auth/login", async (req, reply: FastifyReply) => {
     checkOrigin(req);
     const key = req.ip;
-    const wait = limiter.retryAfter(key);
-    if (wait > 0) throw new HttpError(429, "unavailable", "too many failed sign-in attempts", true, { "retry-after": String(wait) });
     const body = LoginRequest.parse(req.body);
-    // Always run scrypt so a wrong username costs the same as a wrong password.
-    const passwordOk = await verifyPassword(body.password, ownerHash);
+    if (loginsInFlight >= MAX_LOGINS_IN_FLIGHT) throw new HttpError(429, "unavailable", "sign-in busy, retry shortly", true, { "retry-after": "1" });
+    const wait = limiter.reserve(key);
+    if (wait > 0) throw new HttpError(429, "unavailable", "too many failed sign-in attempts", true, { "retry-after": String(wait) });
+    loginsInFlight++;
+    let passwordOk: boolean;
+    try {
+      // Always run scrypt so a wrong username costs the same as a wrong password.
+      passwordOk = await verifyPassword(body.password, ownerHash);
+    } finally {
+      loginsInFlight--;
+    }
     const userOk = safeEqual(body.username, config.owner.username);
     if (!passwordOk || !userOk) {
-      limiter.fail(key);
       req.log.warn({ ip: key }, "sign-in failed");
       throw new HttpError(401, "unauthorized", "invalid username or password");
     }

@@ -34,7 +34,7 @@ export function parseHash(stored: string): ParsedHash {
   if (parts.length !== 6 || parts[0] !== "scrypt") throw new Error("unsupported password hash format");
   const [N, r, p] = parts.slice(1, 4).map(Number) as [number, number, number];
   // Bounds stop a tampered config from turning login into a CPU/memory DoS or a trivially weak hash.
-  if (!Number.isInteger(Math.log2(N)) || N < 1 << 14 || N > 1 << 20 || r < 8 || r > 32 || p < 1 || p > 4) {
+  if (!Number.isInteger(Math.log2(N)) || N < 1 << 14 || N > 1 << 20 || r < 8 || r > 32 || p < 1 || p > 4 || 128 * N * r > 256 * 1024 * 1024) {
     throw new Error("password hash parameters out of range");
   }
   const salt = Buffer.from(parts[4]!, "base64url");

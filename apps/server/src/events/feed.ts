@@ -18,7 +18,8 @@ const CursorSchema = z.strictObject({
 });
 export type Cursor = { p: number; s: Record<string, [number, number]> };
 
-export const MAX_CURSOR_CHARS = 64 * 1024;
+/** Fits Node's default 16 KiB header limit for Last-Event-ID (~250 sessions per project). */
+export const MAX_CURSOR_CHARS = 12 * 1024;
 
 export function encodeCursor(c: Cursor): string {
   return `c1.${Buffer.from(JSON.stringify(c)).toString("base64url")}`;

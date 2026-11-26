@@ -34,6 +34,25 @@ describe("authentication", () => {
     expect((await s.app.inject({ method: "POST", url: "/api/auth/login", headers: json, payload: { username: USER, password: PASSWORD } })).statusCode).toBe(204);
   });
 
+  it("authenticates by matched route, not raw URL (percent-encoded paths)", async () => {
+    s = await startServer();
+    for (const url of ["/%61pi/auth/logout", "/api/%61uth/logout", "/%61pi/projects"]) {
+      const r = await s.app.inject({ method: "POST", url, headers: json, payload: {} });
+      expect(r.statusCode, url).toBe(401);
+    }
+    expect((await s.app.inject("/nope")).statusCode).toBe(401);
+  });
+
+  it("parallel wrong guesses cannot exceed the per-address limit", async () => {
+    s = await startServer();
+    const rs = await Promise.all(
+      Array.from({ length: 20 }, () => s!.app.inject({ method: "POST", url: "/api/auth/login", headers: json, payload: { username: USER, password: "wrong password!" } })),
+    );
+    const codes = rs.map((r) => r.statusCode);
+    expect(codes.filter((c) => c === 401).length).toBeLessThanOrEqual(5);
+    expect(codes.every((c) => c === 401 || c === 429)).toBe(true);
+  });
+
   it("wrong username with right password fails", async () => {
     s = await startServer();
     const r = await s.app.inject({ method: "POST", url: "/api/auth/login", headers: json, payload: { username: "admin", password: PASSWORD } });
@@ -192,6 +211,17 @@ describe("messages", () => {
     const list = await s.app.inject({ url, headers: { cookie: b.cookie } });
     expect(list.json().source).toBe("filestore");
     expect(list.json().data).toHaveLength(1);
+  });
+
+  it("only the owner may post system messages", async () => {
+    s = await startServer({ principals: (t) => [servicePrincipal(t, "bridge", { projects: "*", scopes: ["read", "write"], kind: "agent" })] });
+    const b = await login(s.app);
+    const p = await createProject(s.app, b, "alpha");
+    const sess = await openSession(s.app, b, p.id);
+    const url = `/api/projects/${p.id}/sessions/${sess.id}/messages`;
+    const h = { authorization: `Bearer ${s.tokens.bridge}`, "content-type": "application/json" };
+    expect((await s.app.inject({ method: "POST", url, headers: h, payload: { kind: "system", content: { type: "text", text: "x" } } })).statusCode).toBe(403);
+    expect((await s.app.inject({ method: "POST", url, headers: b.headers(), payload: { kind: "system", content: { type: "text", text: "x" } } })).statusCode).toBe(201);
   });
 
   it("refuses messages in an archived project", async () => {

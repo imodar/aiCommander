@@ -66,6 +66,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   for (const r of importRoots) if (!isAbsolute(r)) throw new Error(`import root must be absolute: ${r}`);
   const secureCookies = e.AICOMMANDER_INSECURE_DEV_COOKIES !== "1";
   const allowedOrigins = e.AICOMMANDER_ALLOWED_ORIGINS.split(",").map((s) => parseOrigin(s.trim()));
+  if (!secureCookies && !/^(127\.0\.0\.1|::1|localhost)$/.test(e.AICOMMANDER_HOST)) {
+    throw new Error("AICOMMANDER_INSECURE_DEV_COOKIES=1 is only allowed when listening on loopback");
+  }
   if (secureCookies && allowedOrigins.some((o) => o.startsWith("http:") && !/^http:\/\/(127\.0\.0\.1|localhost)(:|$)/.test(o))) {
     throw new Error("plain-http origins are only allowed for localhost");
   }

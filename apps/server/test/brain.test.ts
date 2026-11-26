@@ -68,6 +68,32 @@ describe("classification and redaction", () => {
     expect(text).toContain("${API_TOKEN}");
     expect(count).toBeGreaterThanOrEqual(5);
   });
+
+  it("redacts env-style, JSON and bearer forms", () => {
+    const cases = [
+      "DB_PASSWORD=hunter2hunter2",
+      "AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMIK7MDENGbPxRfiCYEXAMPLEKEY",
+      "GITHUB_TOKEN=abcdefabcdefabcdef1234",
+      '{"password": "correct horse battery"}',
+      "Authorization: Bearer abcdefghijklmnop1234567890",
+      "client_secret: 'zzzzzzzzzzzz'",
+    ];
+    for (const c of cases) {
+      const { text, count } = redactSecrets(c);
+      expect(count, c).toBeGreaterThan(0);
+      expect(text, c).toContain("[REDACTED:");
+      expect(text, c).not.toMatch(/hunter2|wJalr|abcdefabcdef|correct horse|abcdefghijklmnop|zzzzzzzz/);
+    }
+    // Ordinary prose about tokens is left alone.
+    expect(redactSecrets("Rotate the token before release.").count).toBe(0);
+  });
+
+  it("stays linear on unterminated private-key markers", () => {
+    const evil = "-----BEGIN PRIVATE KEY-----\n".repeat(18_000);
+    const t0 = performance.now();
+    redactSecrets(evil);
+    expect(performance.now() - t0).toBeLessThan(300);
+  });
 });
 
 describe("brain import", () => {

@@ -13,7 +13,7 @@ import {
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { AppContext } from "../app";
 import { canAccessProject } from "../auth/principals";
-import { decodeCursor } from "../events/feed";
+import { decodeCursor, MAX_CURSOR_CHARS } from "../events/feed";
 import { serveProjectEvents } from "../events/sse";
 import { fromStore, HttpError } from "../http/errors";
 
@@ -102,6 +102,8 @@ export function registerApiRoutes(app: FastifyInstance, ctx: AppContext): void {
     const pid = projectParam(req);
     const sid = sessionParam(req);
     const body = AppendMessageRequest.parse(req.body);
+    // "system" messages are platform notices; only the owner may author one over HTTP.
+    if (body.kind === "system" && p.actor.kind !== "owner") throw new HttpError(403, "forbidden", "system messages are owner-only");
     // The sender is always the authenticated identity, never client-supplied.
     const res = await store.appendMessage(pid, sid, { ...body, sender: p.actor });
     if (!res.duplicate) bus.notify(pid);
@@ -119,7 +121,9 @@ export function registerApiRoutes(app: FastifyInstance, ctx: AppContext): void {
     if (open >= MAX_SSE_PER_ACTOR) throw new HttpError(429, "unavailable", "too many open event streams", true);
     const header = req.headers["last-event-id"];
     const q = (req.query as { cursor?: string }).cursor;
-    const cursor = decodeCursor(typeof header === "string" ? header : q);
+    const rawCursor = typeof header === "string" ? header : q;
+    if (rawCursor && rawCursor.length > MAX_CURSOR_CHARS) throw new HttpError(400, "invalid_input", "resume cursor too large");
+    const cursor = decodeCursor(rawCursor);
     const token = req.loginToken;
     sseCount.set(key, open + 1);
     reply.hijack();

@@ -1,43 +1,35 @@
 /**
- * Fixed-window failure counter for login. Counts failures only, per key
- * (client address) and globally, so a distributed guesser is also capped.
- * In memory: a restart resets it, which is acceptable next to scrypt cost.
+ * Login attempt limiter. An attempt is reserved *before* the password check
+ * (so parallel requests cannot all pass a count of zero) and refunded when it
+ * succeeds. Limits are per key (client address) only: a global lockout would
+ * let anyone lock the owner out, so global pressure is handled by capping
+ * concurrent password checks instead (see app.ts). In memory: a restart resets
+ * it, which is acceptable next to scrypt cost.
  */
-export class FailureLimiter {
+export class LoginLimiter {
   private readonly hits = new Map<string, { count: number; resetAt: number }>();
 
   constructor(
     private readonly perKey: number,
-    private readonly global: number,
     private readonly windowMs: number,
     private readonly now: () => number = Date.now,
   ) {}
 
-  /** Seconds until a retry is allowed, or 0 when allowed now. */
-  retryAfter(key: string): number {
+  /** Reserves one attempt. Returns 0 when allowed, else seconds until a retry is allowed. */
+  reserve(key: string): number {
     const t = this.now();
-    for (const k of [key, "*"]) {
-      const h = this.hits.get(k);
-      if (!h) continue;
-      if (t >= h.resetAt) {
-        this.hits.delete(k);
-        continue;
-      }
-      if (h.count >= (k === "*" ? this.global : this.perKey)) return Math.ceil((h.resetAt - t) / 1000);
+    if (this.hits.size > 10_000) for (const [k, h] of this.hits) if (t >= h.resetAt) this.hits.delete(k);
+    const h = this.hits.get(key);
+    if (!h || t >= h.resetAt) {
+      this.hits.set(key, { count: 1, resetAt: t + this.windowMs });
+      return 0;
     }
+    if (h.count >= this.perKey) return Math.ceil((h.resetAt - t) / 1000);
+    h.count++;
     return 0;
   }
 
-  fail(key: string): void {
-    const t = this.now();
-    if (this.hits.size > 10_000) for (const [k, h] of this.hits) if (t >= h.resetAt) this.hits.delete(k);
-    for (const k of [key, "*"]) {
-      const h = this.hits.get(k);
-      if (!h || t >= h.resetAt) this.hits.set(k, { count: 1, resetAt: t + this.windowMs });
-      else h.count++;
-    }
-  }
-
+  /** A successful sign-in clears the key's failures. */
   succeed(key: string): void {
     this.hits.delete(key);
   }

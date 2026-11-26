@@ -61,6 +61,7 @@ export class ServicePrincipals {
     const st = await stat(file);
     if (!st.isFile()) throw new Error("service principals file is not a regular file");
     if ((st.mode & 0o077) !== 0) throw new Error("service principals file must not be readable by group or others (chmod 600)");
+    if (typeof process.getuid === "function" && st.uid !== process.getuid()) throw new Error("service principals file must be owned by the server user");
     return ServicePrincipals.fromJson(JSON.parse(await readFile(file, "utf8")));
   }
 

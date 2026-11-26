@@ -33,7 +33,7 @@ Local http development: add `AICOMMANDER_INSECURE_DEV_COOKIES=1` and use `http:/
 
 ## Authentication
 
-- **Owner (browser):** `POST /api/auth/login {username, password}` → 204 and an `HttpOnly; SameSite=Strict` cookie (`__Host-aic_session` with `Secure` in production). Passwords are scrypt (N=2^15, r=8). Five failures per client address per 15 minutes, 50 globally, then 429 with `Retry-After`. Sessions live in memory: a restart signs the owner out.
+- **Owner (browser):** `POST /api/auth/login {username, password}` → 204 and an `HttpOnly; SameSite=Strict` cookie (`__Host-aic_session` with `Secure` in production). Passwords are scrypt (N=2^15, r=8). Five attempts per client address per 15 minutes (reserved before the password check, cleared on success), then 429 with `Retry-After`; at most 4 password checks run at once. There is no global lockout, so nobody can lock the owner out. Behind a proxy, set `AICOMMANDER_TRUST_PROXY` to the exact hop count, otherwise all clients share one limit. Sessions live in memory: a restart signs the owner out.
 - **CSRF:** every non-GET request with the cookie must send `X-CSRF-Token` (from `GET /api/auth/me`) and, when the browser sends them, an allowed `Origin` and a non-cross-site `Sec-Fetch-Site`. Only `application/json` bodies are parsed (text/plain and form posts get 415).
 - **Service principals (bearer):** `Authorization: Bearer aic_...`. The file holds SHA-256 digests, never tokens; it must be mode 0600:
   ```json
@@ -41,6 +41,9 @@ Local http development: add `AICOMMANDER_INSECURE_DEV_COOKIES=1` and use `http:/
   ```
   `projects` may be `"*"`. Scopes are `read` and `write`; `admin` (create projects, import) is owner-only.
 - A project the caller may not access answers exactly like a missing one (404).
+- Every route except `GET /api/health` and `POST /api/auth/login` requires authentication; the check uses the matched route, so percent-encoded paths cannot skip it.
+- Only the owner may post `kind: "system"` messages.
+- TLS and HSTS are the reverse proxy's job. Rate limits cover sign-in only.
 
 ## Routes
 
@@ -78,7 +81,7 @@ data: <EventEnvelope JSON>
 ```
 
 - History is replayed first, then new events are pushed as they commit.
-- Reconnect with `Last-Event-ID` (EventSource does this) or `?cursor=`: delivery resumes exactly after the last frame received. The cursor holds the last seq per stream, so it does not depend on clocks. Malformed cursors restart from the beginning; clients should dedupe on `EventEnvelope.id`.
+- Reconnect with `Last-Event-ID` (EventSource does this) or `?cursor=`: delivery resumes exactly after the last frame received. The cursor holds the last seq per stream, so it does not depend on clocks. Malformed cursors restart from the beginning; clients should dedupe on `EventEnvelope.id`. Cursors over 12 KiB are refused (400): that is roughly 250 sessions in one project, beyond which a server-side cursor is needed.
 - Order: each stream (project, session events, session messages) is in seq order; across streams the merge is by `recordedAt` and only approximate.
 - Heartbeat comment every 15 s. The stream ends when the login session expires or is logged out. At most 8 open streams per identity. A client that does not drain its buffer within 30 s is disconnected and resumes with its cursor.
 - In-process writers must call `ctx.bus.notify(projectId)` after a commit; the heartbeat also re-checks, so a missed notify delays delivery by at most one heartbeat.
