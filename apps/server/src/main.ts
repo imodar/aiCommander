@@ -48,13 +48,21 @@ async function main(): Promise<void> {
     if (stopping) return;
     stopping = true;
     app.log.info({ signal }, "shutting down");
-    // Hijacked SSE sockets are not tracked by close(); force them so shutdown does not hang.
+    // Event streams end in preClose; the timer is only a last resort.
     const t = setTimeout(() => process.exit(1), 10_000);
     t.unref();
     monitor?.stop();
-    await app.close();
-    await store.close();
-    process.exit(0);
+    let code = 0;
+    try {
+      await app.close();
+    } catch (e) {
+      app.log.error({ err: e }, "server close failed");
+      code = 1;
+    } finally {
+      // Release the writer lock even if the HTTP side failed to close cleanly.
+      await store.close();
+    }
+    process.exit(code);
   };
   process.on("SIGTERM", () => void stop("SIGTERM"));
   process.on("SIGINT", () => void stop("SIGINT"));

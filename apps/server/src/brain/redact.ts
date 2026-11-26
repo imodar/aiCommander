@@ -20,7 +20,42 @@ const PATTERNS: Array<[string, RegExp]> = [
 // key = value / key: value with a secret-looking key; keeps the key, redacts the value.
 // Placeholders such as <token>, ${VAR}, ***, "changeme" style values shorter than 8 chars are left alone.
 // Matches DB_PASSWORD=..., AWS_SECRET_ACCESS_KEY: ..., "password": "...", token = '...'.
-const ASSIGNMENT = /(?<![A-Za-z0-9])([A-Za-z0-9_]*(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)[A-Za-z0-9_]*["']?)([ \t]*[:=][ \t]*)(["']?)([^\s"'<>$`{}]{8,}|(?<=["'])[^"'\n<>$`{}]{8,200}(?=["']))\3/gi;
+// Done as a linear scan: one regex over a long run of key characters (for example
+// 512 KiB of underscores) tries every start position and is quadratic.
+const KEY_TOKEN = /[A-Za-z0-9_-]+/g;
+const SECRET_WORD = /password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key/i;
+const SEPARATOR = /(["']?)([ \t]*[:=][ \t]*)(["']?)/y;
+const BARE_VALUE = /[^\s"'<>$`{}]{8,}/y;
+const QUOTED_VALUE = /[^"'\n<>$`{}]{8,}/y;
+
+function redactAssignments(text: string): { text: string; count: number } {
+  let out = "";
+  let pos = 0;
+  let count = 0;
+  KEY_TOKEN.lastIndex = 0;
+  for (let t = KEY_TOKEN.exec(text); t; t = KEY_TOKEN.exec(text)) {
+    const keyEnd = t.index + t[0].length;
+    // Tokens are maximal runs, so each one is tested once; the word test is linear in its length.
+    if (!SECRET_WORD.test(t[0])) continue;
+    SEPARATOR.lastIndex = keyEnd;
+    const sep = SEPARATOR.exec(text);
+    if (!sep) continue;
+    const q = sep[3]!;
+    const valueStart = keyEnd + sep[0].length;
+    const re = q ? QUOTED_VALUE : BARE_VALUE;
+    re.lastIndex = valueStart;
+    const v = re.exec(text);
+    if (!v) continue;
+    const valueEnd = valueStart + v[0].length;
+    if (q && text[valueEnd] !== q) continue;
+    if (v[0].startsWith("[REDACTED:")) continue;
+    out += `${text.slice(pos, valueStart)}[REDACTED:assignment]`;
+    pos = valueEnd;
+    count++;
+    KEY_TOKEN.lastIndex = valueEnd;
+  }
+  return { text: out + text.slice(pos), count };
+}
 
 /** Linear scan (a lazy regex over BEGIN...END is quadratic on many unterminated markers). */
 function redactPrivateKeys(text: string): { text: string; count: number } {
@@ -55,10 +90,8 @@ export function redactSecrets(text: string): { text: string; count: number } {
       return `[REDACTED:${kind}]`;
     });
   }
-  out = out.replace(ASSIGNMENT, (whole, key: string, sep: string, q: string, value: string) => {
-    if (value.startsWith("[REDACTED:")) return whole;
-    count++;
-    return `${key}${sep}${q}[REDACTED:assignment]${q}`;
-  });
+  const asg = redactAssignments(out);
+  count += asg.count;
+  out = asg.text;
   return { text: out, count };
 }

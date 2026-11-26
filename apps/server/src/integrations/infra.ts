@@ -14,6 +14,10 @@ import { SSE_HEADERS } from "../events/sse";
  * the REST routes for a fresh snapshot.
  */
 export function registerInfra(app: FastifyInstance, ctx: AppContext, monitor: InfraMonitor | null): void {
+  // Hijacked streams would keep app.close() waiting; end them before the server closes.
+  const shutdown = new AbortController();
+  app.addHook("preClose", async () => shutdown.abort());
+
   app.get("/api/infra/events", async (req, reply) => {
     ctx.requireScope(req, "admin");
     const token = req.loginToken;
@@ -31,14 +35,21 @@ export function registerInfra(app: FastifyInstance, ctx: AppContext, monitor: In
       const done = () => {
         clearInterval(hb);
         monitor?.off("event", onEvent);
+        shutdown.signal.removeEventListener("abort", onShutdown);
         if (!res.writableEnded) res.end();
         resolve();
+      };
+      const onShutdown = () => {
+        if (!res.writableEnded) res.end(() => res.socket?.destroy());
+        done();
       };
       const hb = setInterval(() => {
         if (token && !ctx.sessions.peek(token)) return done();
         res.write(": heartbeat\n\n");
       }, ctx.sseHeartbeatMs);
       res.on("close", done);
+      if (shutdown.signal.aborted) onShutdown();
+      else shutdown.signal.addEventListener("abort", onShutdown, { once: true });
     });
   });
 

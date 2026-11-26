@@ -9,6 +9,8 @@ export interface SseOptions {
   /** Called at every heartbeat; returning false ends the stream (logout, expiry, revoked access). */
   stillAuthorized: () => boolean;
   onError: (e: unknown) => void;
+  /** Aborted on server shutdown: the stream ends and its socket is closed so close() does not wait. */
+  shutdown?: AbortSignal;
 }
 
 export const SSE_HEADERS = {
@@ -39,6 +41,7 @@ export function serveProjectEvents(
   opts: SseOptions,
 ): Promise<void> {
   let cursor = start;
+  const encode = feed.cursors.encoder(projectId);
   let closed = false;
   let running = false;
   let again = false;
@@ -49,6 +52,7 @@ export function serveProjectEvents(
       closed = true;
       clearInterval(hb);
       unsubscribe();
+      opts.shutdown?.removeEventListener("abort", onShutdown);
       if (!res.writableEnded) res.end();
       resolve();
     };
@@ -80,7 +84,7 @@ export function serveProjectEvents(
           again = false;
           let more = true;
           while (more && !closed) {
-            const batch = await feed.collect(projectId, cursor);
+            const batch = await feed.collect(projectId, cursor, encode);
             for (const it of batch.items) {
               if (closed) return;
               await write(`id: ${it.cursor}\nevent: ${it.event.type}\ndata: ${JSON.stringify(it.event)}\n\n`);
@@ -104,6 +108,13 @@ export function serveProjectEvents(
     }, opts.heartbeatMs);
 
     res.on("close", finish);
+    const onShutdown = () => {
+      // Hijacked sockets are not closed by Fastify; end the response, then drop the keep-alive socket.
+      if (!res.writableEnded) res.end(() => res.socket?.destroy());
+      finish();
+    };
+    if (opts.shutdown?.aborted) return onShutdown();
+    opts.shutdown?.addEventListener("abort", onShutdown, { once: true });
     res.writeHead(200, SSE_HEADERS);
     void write("retry: 3000\n\n").then(pump);
   });

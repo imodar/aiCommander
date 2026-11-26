@@ -120,6 +120,34 @@ describe("infrastructure routes", () => {
   });
 });
 
+describe("infrastructure event stream", () => {
+  it("sends ready on connect and ends when the server closes", async () => {
+    s = await startServer({ setup: ({ app, ctx }) => registerInfra(app, ctx, null) });
+    await s.app.listen({ host: "127.0.0.1", port: 0 });
+    const port = (s.app.server.address() as AddressInfo).port;
+    const b = await login(s.app);
+    let body = "";
+    let ended = false;
+    await new Promise<void>((ok, fail) => {
+      const req = http.get({ host: "127.0.0.1", port, path: "/api/infra/events", headers: { cookie: b.cookie } }, (res) => {
+        res.setEncoding("utf8");
+        res.on("data", (d: string) => {
+          body += d;
+          if (body.includes("event: ready")) ok();
+        });
+        res.on("end", () => (ended = true));
+      });
+      req.on("error", fail);
+    });
+    const t0 = Date.now();
+    await s.close();
+    s = null;
+    expect(Date.now() - t0).toBeLessThan(2000);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(ended).toBe(true);
+  });
+});
+
 describe("session status", () => {
   it("is owner-only, and paused keeps conversation while archived refuses it", async () => {
     s = await startServer({ principals: (t) => [servicePrincipal(t, "bridge", { projects: "*", scopes: ["read", "write"], kind: "agent" })] });
