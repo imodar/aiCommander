@@ -37,4 +37,24 @@ describe("sanitizeLogText", () => {
   it("caps very long lines", () => {
     expect(sanitizeLogText("a".repeat(10_000)).text.length).toBeLessThan(4100);
   });
+
+  it("stays linear on adversarial input (no catastrophic backtracking)", () => {
+    const fill = (p: string, n: number) => p.repeat(Math.ceil(n / p.length)).slice(0, n);
+    for (const p of ["a", "pass", "x=", "token ", "http://a:", "eyJaaaaa.", "sk-", '"a":', "ghp_", "\x1b]", "a.b-c_", "auth: ", "-----BEGIN PRIVATE KEY-----"]) {
+      for (const n of [8_000, 100_000]) {
+        const t = performance.now();
+        sanitizeLogText(fill(p, n));
+        expect(performance.now() - t, `${JSON.stringify(p)} x ${n}`).toBeLessThan(50);
+      }
+    }
+  });
+
+  it("bounds input before matching and never leaks half a secret at the cut", () => {
+    const secret = "ghp_" + "Z".repeat(40);
+    const line = "x ".repeat(4094) + secret; // the token straddles the 8192-char bound
+    const r = sanitizeLogText(line);
+    expect(r.text).not.toContain("ghp_");
+    expect(r.text.endsWith("…[truncated]")).toBe(true);
+  });
 });
+

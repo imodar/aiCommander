@@ -37,20 +37,27 @@ const metrics = (): HostMetrics =>
   });
 
 function setup(opts: { logs?: boolean } = {}) {
-  const state = { up: true, containers: [container(ID1)] as ContainerSummary[] };
+  const state = { up: true, docker: "up" as "up" | "down" | "absent", containers: [container(ID1)] as ContainerSummary[] };
+  const dockerGate = () => {
+    if (state.docker === "down") throw new BridgeError("unavailable", "docker socket unreachable: ECONNREFUSED", true);
+    if (state.docker === "absent") throw new BridgeError("unsupported", "docker not configured on this bridge", false);
+  };
   let now = new Date("2026-11-26T10:00:00.000Z");
   const client = {
     async hello() {
       if (!state.up) throw new BridgeError("unavailable", "bridge unreachable (ECONNREFUSED)", true);
-      return { hostMetrics: true, docker: true, containerLogs: !!opts.logs, hostname: "h", kernel: "6.1", os: "Linux", bridgeVersion: "0.1.0" };
+      const docker = state.docker === "up";
+      return { hostMetrics: true, docker, containerLogs: docker && !!opts.logs, hostname: "h", kernel: "6.1", os: "Linux", bridgeVersion: "0.1.0" };
     },
     async hostMetrics() {
       return metrics();
     },
     async dockerInfo() {
+      dockerGate();
       return { serverId: "main", engineVersion: "27", apiVersion: "1.47", containersTotal: 1, containersRunning: 1, containersPaused: 0, containersStopped: 0, images: 1, storageDriver: "overlay2", cgroupVersion: "2" };
     },
     async containers() {
+      dockerGate();
       return state.containers;
     },
     async container(id: string): Promise<never> {
@@ -119,6 +126,34 @@ describe("InfraMonitor", () => {
       ["state", "1"],
       ["removed", "2"],
     ]);
+  });
+
+  it("marks cached containers stale with an error when Docker becomes unreachable", async () => {
+    const { monitor, state } = setup();
+    await monitor.pollAll();
+    expect(monitor.containers("main")).toMatchObject({ freshness: "live", capability: "supported" });
+    state.docker = "down";
+    await monitor.pollAll();
+    const c = monitor.containers("main");
+    expect(c.data).toHaveLength(1);
+    expect(c.freshness).toBe("stale");
+    expect(c.capability).toBe("unknown");
+    expect(c.errors).toEqual([expect.objectContaining({ code: "unavailable", retryable: true })]);
+    expect(monitor.stacks("main").freshness).toBe("stale");
+    expect(monitor.dockerInfo("main").freshness).toBe("stale");
+    // Host metrics are unaffected.
+    expect(monitor.hostMetrics("main")).toMatchObject({ freshness: "live", errors: [] });
+    state.docker = "up";
+    await monitor.pollAll();
+    expect(monitor.containers("main")).toMatchObject({ freshness: "live", capability: "supported", errors: [] });
+  });
+
+  it("reports unsupported only when the bridge says Docker is not configured", async () => {
+    const { monitor, state } = setup();
+    state.docker = "absent";
+    await monitor.pollAll();
+    expect(monitor.containers("main")).toMatchObject({ data: null, capability: "unsupported" });
+    expect(monitor.containers("main").errors[0]!.code).toBe("unsupported");
   });
 
   it("reports logs as disabled rather than failing when the bridge has them off", async () => {

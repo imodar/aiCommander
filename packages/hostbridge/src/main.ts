@@ -20,9 +20,19 @@ export async function loadConfig(env: NodeJS.ProcessEnv): Promise<BridgeConfig> 
   const serverId = ServerId.parse(env.BRIDGE_SERVER_ID);
   const tokenFile = env.BRIDGE_TOKEN_FILE;
   if (!tokenFile) throw new Error("BRIDGE_TOKEN_FILE is required");
-  const st = await stat(tokenFile);
+  const st = await stat(tokenFile).catch((e: NodeJS.ErrnoException) => {
+    throw new Error(`cannot stat token file ${tokenFile}: ${e.code ?? e.message}`);
+  });
   if ((st.mode & 0o027) !== 0) throw new Error(`token file ${tokenFile} must not be world-readable or group-writable (chmod 600 or 640)`);
-  const token = (await readFile(tokenFile, "utf8")).trim();
+  // With cap_drop: ALL even root has no CAP_DAC_OVERRIDE, so the file must be
+  // owned by the bridge's uid or group-readable by one of its groups.
+  const token = (
+    await readFile(tokenFile, "utf8").catch((e: NodeJS.ErrnoException) => {
+      throw new Error(
+        `cannot read token file ${tokenFile} (${e.code ?? e.message}); with dropped capabilities it must be owned by uid ${process.getuid?.()} or readable by one of its groups. Recommended: chown 0:<backend gid>, chmod 640`,
+      );
+    })
+  ).trim();
   const filesystems = (env.BRIDGE_FILESYSTEMS ?? "/")
     .split(",")
     .map((s) => s.trim())
