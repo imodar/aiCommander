@@ -14,7 +14,12 @@ export function safeReturnPath(v: string | null | undefined): string | null {
   if (/[\x00-\x1f\x7f\\]/.test(v)) return null;
   try {
     const u = new URL(v, window.location.origin);
-    return u.origin === window.location.origin ? u.pathname + u.search + u.hash : null;
+    if (u.origin !== window.location.origin) return null;
+    // Re-check after normalisation: "/.//evil.example" resolves to the path "//evil.example",
+    // which a later navigation would treat as protocol-relative (another origin).
+    const out = u.pathname + u.search + u.hash;
+    if (!out.startsWith("/") || out.startsWith("//") || out.startsWith("/\\")) return null;
+    return out;
   } catch {
     return null;
   }
@@ -32,7 +37,8 @@ export function Login() {
   // so it is followed with a full page load, not a client-side route change.
   const returnTo = safeReturnPath(new URLSearchParams(loc.search).get("return"));
   useEffect(() => {
-    if (auth.status === "signed-in" && returnTo) window.location.assign(returnTo);
+    // Navigate with an absolute same-origin URL so nothing can reinterpret the path.
+    if (auth.status === "signed-in" && returnTo) window.location.assign(new URL(returnTo, window.location.origin).href);
   }, [auth.status, returnTo]);
 
   if (auth.status === "signed-in") {

@@ -8,22 +8,40 @@ export type ChatItem =
 const order = (a: ChatItem, b: ChatItem) =>
   a.message.timestamp < b.message.timestamp ? -1 : a.message.timestamp > b.message.timestamp ? 1 : a.message.id < b.message.id ? -1 : 1;
 
-/** Server copies always win over local placeholders with the same id. */
+/*
+ * Merge rules. The snapshot (GET messages) and the live stream (SSE) race:
+ * an SSE event can arrive while an older snapshot is in flight, or after a
+ * newer one. Both are applied with order-independent rules so whichever
+ * lands last cannot lose data:
+ *  - Messages are append-only, so the set of server messages is a union.
+ *    A snapshot never removes a message we already received.
+ *  - Delivery state only moves forward (rank below); an older copy cannot
+ *    downgrade it. Same-rank terminal states keep the later one.
+ */
+const deliveryRank: Record<DeliveryState, number> = { persisted: 0, dispatched: 1, unknown: 2, delivered: 3, failed: 3 };
+
+function newer(cur: DeliveryState, next: DeliveryState): DeliveryState {
+  return deliveryRank[next] >= deliveryRank[cur] ? next : cur;
+}
+
+/** Server copies win over local placeholders with the same id; delivery never regresses. */
 export function mergeServerMessages(items: ChatItem[], incoming: Message[]): ChatItem[] {
   const byId = new Map<string, ChatItem>(items.map((i) => [i.message.id, i]));
-  for (const m of incoming) byId.set(m.id, { local: false, message: m });
+  for (const m of incoming) {
+    const prev = byId.get(m.id);
+    const deliveryState = prev && !prev.local ? newer(prev.message.deliveryState, m.deliveryState) : m.deliveryState;
+    byId.set(m.id, { local: false, message: { ...m, deliveryState } });
+  }
   return [...byId.values()].sort(order);
 }
 
-/** Replace the snapshot but keep local sends the server does not know about yet. */
+/** Apply a (re)loaded snapshot: union with what we already have, including live-received and unsent local messages. */
 export function replaceSnapshot(items: ChatItem[], snapshot: Message[]): ChatItem[] {
-  const ids = new Set(snapshot.map((m) => m.id));
-  const pending = items.filter((i) => i.local && !ids.has(i.message.id));
-  return mergeServerMessages(pending, snapshot);
+  return mergeServerMessages(items, snapshot);
 }
 
 export function setDelivery(items: ChatItem[], id: MessageId, to: DeliveryState): ChatItem[] {
-  return items.map((i) => (i.message.id === id ? { ...i, message: { ...i.message, deliveryState: to } } : i));
+  return items.map((i) => (i.message.id === id ? { ...i, message: { ...i.message, deliveryState: newer(i.message.deliveryState, to) } } : i));
 }
 
 export function upsertLocal(items: ChatItem[], item: ChatItem & { local: true }): ChatItem[] {

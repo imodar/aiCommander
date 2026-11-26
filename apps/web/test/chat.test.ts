@@ -31,4 +31,26 @@ describe("chat state", () => {
     const items = setDelivery(mergeServerMessages([], [m]), m.id, "unknown");
     expect(items[0]!.message.deliveryState).toBe("unknown");
   });
+
+  it("a snapshot that was in flight does not drop messages received live meanwhile", () => {
+    const old = message({ timestamp: "2026-11-26T10:00:00.000Z" });
+    const live = message({ timestamp: "2026-11-26T10:00:05.000Z" });
+    // SSE delivers `live` while the snapshot request (taken before it) is still loading.
+    let items = mergeServerMessages([], [live]);
+    items = replaceSnapshot(items, [old]);
+    expect(items.map((i) => i.message.id)).toEqual([old.id, live.id]);
+  });
+
+  it("an older snapshot or event never downgrades delivery state", () => {
+    const m = message({ deliveryState: "persisted" });
+    let items = mergeServerMessages([], [m]);
+    items = setDelivery(items, m.id, "delivered"); // live event
+    items = replaceSnapshot(items, [m]); // stale snapshot still says persisted
+    expect(items[0]!.message.deliveryState).toBe("delivered");
+    items = setDelivery(items, m.id, "dispatched"); // late, older event
+    expect(items[0]!.message.deliveryState).toBe("delivered");
+    // unknown can still resolve after reconciliation
+    const u = message({ deliveryState: "unknown" });
+    expect(setDelivery(mergeServerMessages([], [u]), u.id, "failed")[0]!.message.deliveryState).toBe("failed");
+  });
 });

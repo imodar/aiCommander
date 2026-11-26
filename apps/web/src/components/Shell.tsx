@@ -1,12 +1,12 @@
 import type { Project } from "@aicommander/contracts";
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { NavLink, Outlet, useNavigate, useParams } from "react-router-dom";
 import { api } from "../api/endpoints";
 import type { StreamStatus } from "../api/events";
 import type { IconName } from "../icons";
 import { useAuth } from "../auth/AuthContext";
 import { useObserved, useProjectEvents, usePersistentState } from "../lib/hooks";
-import { Dot, Icon, type Tone } from "./ui";
+import { Button, Dot, Icon, type Tone } from "./ui";
 
 interface NavItem {
   to: string;
@@ -97,6 +97,11 @@ function ProjectPicker({ current }: { current: Project | null }) {
 export function Shell() {
   const { projectId } = useParams();
   const { auth, logout } = useAuth();
+  const [logoutError, setLogoutError] = useState<string | null>(null);
+  const signOut = () => {
+    setLogoutError(null);
+    logout().catch((e: unknown) => setLogoutError(`Sign-out failed, you are still signed in. ${e instanceof Error ? e.message : ""}`));
+  };
   const [collapsed, setCollapsed] = usePersistentState<"0" | "1">("ac.sidebar", "0");
   const [project] = useObserved(projectId ? (s) => api.project(projectId, s) : null, [projectId]);
   const current = project.state === "ready" ? project.data : null;
@@ -158,7 +163,7 @@ export function Shell() {
           {!mini && auth.status === "signed-in" && (
             <span className="font-label text-label-sm text-on-surface-variant truncate">Signed in as {auth.actor.displayName ?? auth.actor.id}</span>
           )}
-          <button type="button" onClick={() => void logout()} className={linkCls({ isActive: false })}>
+          <button type="button" onClick={signOut} className={linkCls({ isActive: false })}>
             <Icon name="logout" className="flip-rtl" />
             {!mini && <span>Sign out</span>}
           </button>
@@ -183,12 +188,21 @@ export function Shell() {
               type="button"
               className="lg:hidden w-8 h-8 rounded flex items-center justify-center text-on-surface-variant hover:bg-surface-container"
               aria-label="Sign out"
-              onClick={() => void logout()}
+              onClick={signOut}
             >
               <Icon name="logout" className="flip-rtl" />
             </button>
           </div>
         </header>
+        {logoutError && (
+          <div role="alert" className="flex items-center justify-between gap-gutter-sm px-gutter-md py-gutter-xs bg-error-container text-on-error-container font-body text-body-sm">
+            <span>{logoutError}</span>
+            <span className="flex gap-gutter-xs shrink-0">
+              <Button onClick={signOut} className="py-0.5">Retry</Button>
+              <Button variant="ghost" onClick={() => setLogoutError(null)} className="py-0.5">Dismiss</Button>
+            </span>
+          </div>
+        )}
         <main className="flex-1 min-w-0 p-page-margin lg:p-gutter-xl pb-24 lg:pb-gutter-xl">
           <Outlet />
         </main>
