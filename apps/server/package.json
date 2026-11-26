@@ -1,0 +1,19 @@
+{
+  "name": "@aicommander/server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "HTTP API (REST + SSE), authentication and read-only brain import for the AI Command Center.",
+  "scripts": {
+    "start": "node --import tsx src/main.ts",
+    "hash-password": "node --import tsx src/cli/hash-password.ts"
+  },
+  "dependencies": {
+    "@aicommander/contracts": "0.1.0",
+    "@aicommander/filestore": "0.1.0",
+    "@fastify/cookie": "11.1.5",
+    "fastify": "5.12.8",
+    "tsx": "4.20.6",
+    "zod": "4.6.7"
+  }
+}
