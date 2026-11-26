@@ -1,8 +1,8 @@
-import { chmod, readdir, stat, appendFile } from "node:fs/promises";
+import { appendFile, chmod, readdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { newId } from "@aicommander/contracts";
-import { CommanderStore, isStoreError } from "../src/index";
+import { CommanderStore, encodeLine, isStoreError } from "../src/index";
 import { agent, openStore, owner, tempRoot } from "./helpers";
 
 let root: string;
@@ -157,5 +157,28 @@ describe("status check and write are one critical section", () => {
       if (msg.status === "fulfilled") expect(msg.value.event.recordedAt <= archivedAt).toBe(true);
       if (op.status === "fulfilled") expect(op.value.operation.intent.recordedAt <= archivedAt).toBe(true);
     }
+  });
+});
+
+describe("schema v1 compatibility for operations", () => {
+  it("opens a project stream holding an operation.intent without idempotency key (first contract version)", async () => {
+    const { p } = await seed();
+    await store.close();
+    const file = path.join(root, "projects", p.id, "events", "project.jsonl");
+    const lines = (await readFile(file, "utf8")).trimEnd().split("\n");
+    const seq = lines.length + 1;
+    const operationId = newId("operation");
+    await appendFile(
+      file,
+      encodeLine(seq, {
+        schemaVersion: 1, id: newId("event"), stream: `project/${p.id}`, seq, type: "operation.intent", projectId: p.id,
+        occurredAt: new Date().toISOString(), recordedAt: new Date().toISOString(), actor: owner,
+        payload: { operationId, action: "agent.send", payloadHash: hash },
+      }),
+    );
+    store = await openStore(root);
+    expect((await store.unresolvedOperations(p.id)).map((o) => o.intent.payload.operationId)).toEqual([operationId]);
+    expect((await store.beginOperation(p.id, { action: "agent.send", payloadHash: hash, idempotencyKey: "new" }, owner)).existing).toBe(false);
+    expect(await code(store.beginOperation(p.id, { action: "agent.send", payloadHash: hash, idempotencyKey: "bad key" }, owner))).toBe("VALIDATION");
   });
 });
