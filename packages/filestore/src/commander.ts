@@ -259,6 +259,9 @@ export class CommanderStore {
       } else if (s && e.type === "session.status_changed") {
         const cur: Session = s;
         s = { ...cur, status: e.payload.to, updatedAt: e.recordedAt };
+      } else if (s && e.type === "session.closed") {
+        const cur: Session = s; // legacy event from stores written before status_changed existed
+        s = { ...cur, status: "closed", updatedAt: e.recordedAt };
       } else if (s && e.type === "session.runtime_bound") {
         const cur: Session = s;
         const { binding } = e.payload;
@@ -387,10 +390,28 @@ export class CommanderStore {
 
   async getProject(id: ProjectId): Promise<Project | null> {
     parseOrThrow(ProjectIdSchema, id, "project id");
-    return this.files.mutex.run(`project:${id}`, async () => {
-      const log = await this.projectLog(id);
-      if (!log || log.lastSeq === 0) return null;
-      return this.syncProjectProjection(id, log);
+    return this.files.mutex.run(`project:${id}`, () => this.projectUnlocked(id));
+  }
+
+  /** Caller must hold the `project:<id>` mutex. */
+  private async projectUnlocked(id: ProjectId): Promise<Project | null> {
+    const log = await this.projectLog(id);
+    if (!log || log.lastSeq === 0) return null;
+    return this.syncProjectProjection(id, log);
+  }
+
+  /**
+   * Run `fn` holding the project mutex, with the project's current state.
+   * Status checks and the append they guard happen inside one critical
+   * section, so a concurrent pause/archive cannot slip between them.
+   * Lock order is always project -> session.
+   */
+  private withProject<T>(projectId: ProjectId, fn: (project: Project) => Promise<T>): Promise<T> {
+    parseOrThrow(ProjectIdSchema, projectId, "project id");
+    return this.files.mutex.run(`project:${projectId}`, async () => {
+      const project = await this.projectUnlocked(projectId);
+      if (!project) throw new StoreError("NOT_FOUND", "project not found", { projectId });
+      return fn(project);
     });
   }
 
@@ -430,20 +451,22 @@ export class CommanderStore {
 
   // ---- operations (intent / result) ---------------------------------------
 
+  /** Operation states indexed by operation id (never by synthetic keys). */
   private static operationStates(events: readonly Envelope[]): Map<string, OperationState> {
-    const byKey = new Map<string, OperationState>();
-    const keyOf = new Map<string, string>();
+    const byOp = new Map<string, OperationState>();
     for (const e of events) {
-      if (e.type === "operation.intent") {
-        byKey.set(e.payload.idempotencyKey, { intent: e, outcome: "pending" });
-        keyOf.set(e.payload.operationId, e.payload.idempotencyKey);
-      } else if (e.type === "operation.result") {
-        const key = keyOf.get(e.payload.operationId);
-        const st = key ? byKey.get(key) : undefined;
-        if (st) byKey.set(key!, { ...st, outcome: e.payload.outcome, result: e });
+      if (e.type === "operation.intent") byOp.set(e.payload.operationId, { intent: e, outcome: "pending" });
+      else if (e.type === "operation.result") {
+        const st = byOp.get(e.payload.operationId);
+        if (st) byOp.set(e.payload.operationId, { ...st, outcome: e.payload.outcome, result: e });
       }
     }
-    return byKey;
+    return byOp;
+  }
+
+  private static byIdempotencyKey(states: Map<string, OperationState>, key: string): OperationState | undefined {
+    for (const st of states.values()) if (st.intent.payload.idempotencyKey === key) return st;
+    return undefined;
   }
 
   /**
@@ -459,12 +482,28 @@ export class CommanderStore {
     input: { action: string; payloadHash: string; idempotencyKey: string; sessionId?: SessionId; dispatchAuthorized?: boolean },
     actor: ActorRef,
   ): Promise<{ operation: OperationState; existing: boolean }> {
-    const project = await this.requireProject(projectId);
-    const session = input.sessionId ? ((await this.getSession(projectId, input.sessionId)) ?? undefined) : undefined;
-    if (input.sessionId && !session) throw new StoreError("NOT_FOUND", "session not found", { sessionId: input.sessionId });
-    return this.files.mutex.run(`project:${projectId}`, async () => {
+    if (!/^[\x21-\x7e]{1,200}$/.test(input.idempotencyKey)) throw new StoreError("VALIDATION", "invalid idempotency key");
+    return this.withProject(projectId, (project) => {
+      const sid = input.sessionId;
+      if (!sid) return this.beginOperationLocked(projectId, project, undefined, input, actor);
+      return this.files.mutex.run(`session:${sid}`, async () => {
+        const { ev, msgs } = await this.requireSessionLogs(projectId, sid);
+        const { session } = await this.syncSessionProjection(projectId, sid, ev, msgs);
+        return this.beginOperationLocked(projectId, project, session, input, actor);
+      });
+    });
+  }
+
+  private async beginOperationLocked(
+    projectId: ProjectId,
+    project: Project,
+    session: Session | undefined,
+    input: { action: string; payloadHash: string; idempotencyKey: string; sessionId?: SessionId; dispatchAuthorized?: boolean },
+    actor: ActorRef,
+  ): Promise<{ operation: OperationState; existing: boolean }> {
+    {
       const log = (await this.projectLog(projectId))!;
-      const prior = CommanderStore.operationStates(log.all().map((r) => r.data)).get(input.idempotencyKey);
+      const prior = CommanderStore.byIdempotencyKey(CommanderStore.operationStates(log.all().map((r) => r.data)), input.idempotencyKey);
       if (prior) {
         if (prior.intent.payload.payloadHash !== input.payloadHash || prior.intent.payload.action !== input.action) {
           throw new StoreError("CONFLICT", "idempotency key reused for a different operation", { idempotencyKey: input.idempotencyKey });
@@ -483,8 +522,8 @@ export class CommanderStore {
         })),
       );
       this.files.crash?.("commit:after-log");
-      return { operation: { intent: rec.data as EventOf<"operation.intent">, outcome: "pending" }, existing: false };
-    });
+      return { operation: { intent: rec.data as EventOf<"operation.intent">, outcome: "pending" as const }, existing: false };
+    }
   }
 
   /** Record the observed outcome. "unknown" is a valid, honest outcome. Results are always accepted (late results). */
@@ -499,7 +538,7 @@ export class CommanderStore {
       const log = await this.projectLog(projectId);
       if (!log || log.lastSeq === 0) throw new StoreError("NOT_FOUND", "project not found", { projectId });
       const states = CommanderStore.operationStates(log.all().map((r) => r.data));
-      const st = [...states.values()].find((s) => s.intent.payload.operationId === operationId);
+      const st = states.get(operationId);
       if (!st) throw new StoreError("NOT_FOUND", "operation not found", { operationId });
       if (st.outcome === "succeeded" || st.outcome === "failed") throw new StoreError("CONFLICT", "operation already resolved", { operationId, outcome: st.outcome });
       const rec = await log.append((seq) =>
@@ -534,12 +573,6 @@ export class CommanderStore {
 
   // ---- sessions -----------------------------------------------------------
 
-  private async requireProject(projectId: ProjectId): Promise<Project> {
-    const project = await this.getProject(projectId);
-    if (!project) throw new StoreError("NOT_FOUND", "project not found", { projectId });
-    return project;
-  }
-
   /** Applies the pause/archive rules from contracts/policy.ts. */
   private enforce(project: Project, session: Session | undefined, cls: WriteClass, opts: { dispatchAuthorized?: boolean } = {}): void {
     const status = effectiveStatus(project.status, session?.status);
@@ -549,7 +582,13 @@ export class CommanderStore {
 
   async openSession(projectId: ProjectId, input: OpenSessionInputT, actor: ActorRef): Promise<Session> {
     const data = parseOrThrow(OpenSessionInput, input, "session input");
-    this.enforce(await this.requireProject(projectId), undefined, "conversation");
+    return this.withProject(projectId, async (project) => {
+      this.enforce(project, undefined, "conversation");
+      return this.openSessionLocked(projectId, data, actor);
+    });
+  }
+
+  private openSessionLocked(projectId: ProjectId, data: z.output<typeof OpenSessionInput>, actor: ActorRef): Promise<Session> {
     const id = newId("session");
     return this.files.mutex.run(`session:${id}`, async () => {
       const ev = (await this.sessionEventsLog(projectId, id, true))!;
@@ -651,10 +690,9 @@ export class CommanderStore {
    */
   async appendMessage(projectId: ProjectId, sessionId: SessionId, input: AppendMessageInputT): Promise<AppendMessageResult> {
     const data = parseOrThrow(AppendMessageInput, input, "message input");
-    const project = await this.requireProject(projectId);
     // status/system messages tied to an earlier operation are late results; everything else is conversation.
     const cls: WriteClass = (data.kind === "status" || data.kind === "system") && data.correlationId ? "result" : "conversation";
-    return this.files.mutex.run(`session:${sessionId}`, async () => {
+    return this.withProject(projectId, (project) => this.files.mutex.run(`session:${sessionId}`, async () => {
       const { ev, msgs: existing } = await this.requireSessionLogs(projectId, sessionId);
       const msgs = existing ?? (await this.sessionMessagesLog(projectId, sessionId, true))!;
       const idx = this.indexFor(sessionId, msgs);
@@ -692,7 +730,7 @@ export class CommanderStore {
       this.files.crash?.("commit:after-log");
       await this.syncSessionProjection(projectId, sessionId, ev, msgs);
       return { message, event: rec.data as EventOf<"message.appended">, duplicate: false };
-    });
+    }));
   }
 
   async setDeliveryState(

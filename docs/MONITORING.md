@@ -15,7 +15,7 @@ Status: implemented and tested. The bridge has been run as a hardened container 
 - Recommended container: `network_mode: none`, `read_only`, `cap_drop: ALL`, `no-new-privileges`, pid and memory limits. It is reachable only through a unix socket (mode 0660, one group) in a shared volume. See `deploy/compose.monitoring.yaml`.
 - Auth: a shared bearer token of at least 32 characters, read from a file (it must not be world-readable). It is compared with a constant-time check, and requests without it get 401.
 - Data minimisation at the source: no environment variables, command lines, bind-mount host paths or arbitrary labels leave the bridge. Only the `com.docker.compose.project`/`.service` and `aicommander.project` labels pass through.
-- Logs are **off by default** (`BRIDGE_LOGS=on` enables them). When on, they are capped at 1000 lines and 2 MiB, ANSI and control characters are stripped, and common credential shapes are redacted. Redaction is best effort and does not guarantee that no secret gets through, which is why logs are opt-in.
+- Logs are **off by default** (`BRIDGE_LOGS=on` enables them), and the owner has decided to keep them off. When on, they are capped at 1000 lines and 2 MiB, ANSI and control characters are stripped, and common credential shapes are redacted. Each line is cut to 8 KiB before redaction, and every pattern is bounded so matching stays linear (tested with adversarial 100 KB lines). Redaction is best effort and does not guarantee that no secret gets through, which is why logs are opt-in.
 
 ## What is measured
 
@@ -42,7 +42,8 @@ Rules: every metric is nullable, and `null` means "not observed", never 0. CPU u
 How `Observed` behaves for these routes:
 - Before the first poll: `data: null`, `freshness: unknown`, `capability: unknown`.
 - After a successful poll: `confidence: verified`, and freshness is `live` up to 2 intervals, then `fresh` up to 6, then `stale`.
-- When a poll fails, the last value is kept, marked `stale`, and the error is attached.
+- When a poll fails, the last value is kept, marked `stale`, and the error is attached. This includes the case where the bridge is up but Docker is not reachable: the cached containers turn `stale`, with `capability: unknown` and an `unavailable` error.
+- `capability: unsupported` appears only when the bridge says the feature is not configured on it (for example, no Docker socket).
 - When the bridge reports logs as off, the logs route returns `capability: disabled`.
 - Any non-GET request gets 405.
 
@@ -64,10 +65,17 @@ These routes do no authentication themselves. Mount them only behind owner authe
 
 ## Running it
 
+From the repository root (Compose resolves the fragment's relative paths against the project directory, which is the repository root):
+
 ```sh
-install -m 600 /dev/null secrets/bridge_token && head -c 32 /dev/urandom | base64 > secrets/bridge_token
+mkdir -p secrets && head -c 32 /dev/urandom | base64 > secrets/bridge_token
+sudo chown 0:1000 secrets/bridge_token && sudo chmod 640 secrets/bridge_token   # 1000 = backend gid (BACKEND_GID)
 docker compose -f compose.yaml -f deploy/compose.monitoring.yaml up -d hostbridge
+# or the bridge alone:
+docker compose --project-directory . -f deploy/compose.monitoring.yaml up -d hostbridge
 ```
+
+Because the bridge drops all capabilities, even root inside it cannot bypass file permissions or change a file's group to one it is not in. So `group_add` gives it the backend's group, and the token is `root:<backend gid> 0640`, readable by the bridge as owner and by the backend through the group. If either is wrong, the bridge exits at startup with a message saying what to change.
 
 To run the bridge directly on a host instead of in a container: `BRIDGE_SERVER_ID=main BRIDGE_TOKEN_FILE=… npm -w @aicommander/hostbridge start`. The configuration variables are listed in `packages/hostbridge/src/main.ts`.
 

@@ -20,7 +20,7 @@ Write tool `append_session_message` (scope `commander:write`) exists but is **of
 
 - No client secret, access token, refresh token or code is stored. Client secrets are HMAC(signingKey, client_id); tokens are kept as SHA-256. `system/mcp/oauth.json` is 0600 and written atomically before a token is returned.
 - PKCE required; codes single-use, 60 s, bound to client and redirect URI; tokens bound to resource; foreign `resource` refused.
-- Refresh rotation; replaying an old refresh token revokes the whole grant.
+- Refresh rotation with token families (`<grantId>.<random>`): replaying any rotated refresh token, however old, revokes the whole grant.
 - Consent: per-request CSRF token, same owner on GET and POST, cross-site Origin refused, CSP without scripts, `frame-ancestors 'none'`, escaped client name.
 - Host header must equal the configured public host (421 otherwise). Rate limits on registration, consent and `/mcp`. Open registration is capped (stale unused clients are reclaimed after an hour).
 - Tool output wrapped in `Observed` (source, observedAt, freshness); message and document content labeled untrusted. Audit callback gets one event per decision and tool call, never tokens or message text.

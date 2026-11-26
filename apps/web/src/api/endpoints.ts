@@ -17,6 +17,10 @@ export const api = {
   openSession: (pid: string, body: OpenSessionInput) =>
     post<Session>(`/api/projects/${seg(pid)}/sessions`, body).then((r) => r.data),
 
+  /** Owner only. open | paused | archived | closed; the store enforces what each allows. */
+  setSessionStatus: (pid: string, sid: string, to: Session["status"], reason?: string) =>
+    post<Session>(`/api/projects/${seg(pid)}/sessions/${seg(sid)}/status`, { to, ...(reason ? { reason } : {}) }).then((r) => r.data),
+
   messages: (pid: string, sid: string, signal?: AbortSignal) =>
     getObserved<Message[]>(`/api/projects/${seg(pid)}/sessions/${seg(sid)}/messages`, signal),
   /** 201 = new, 200 = idempotent duplicate of an earlier attempt with the same id. */

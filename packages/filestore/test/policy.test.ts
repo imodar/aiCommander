@@ -1,8 +1,8 @@
-import { chmod, readdir, stat, appendFile } from "node:fs/promises";
+import { appendFile, chmod, readdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { newId } from "@aicommander/contracts";
-import { CommanderStore, isStoreError } from "../src/index";
+import { CommanderStore, encodeLine, isStoreError } from "../src/index";
 import { agent, openStore, owner, tempRoot } from "./helpers";
 
 let root: string;
@@ -137,5 +137,61 @@ describe("permissions", () => {
     const q = await readdir(path.join(root, "system", "quarantine"));
     expect((await stat(path.join(root, "system", "quarantine", q[0]!))).mode & 0o777).toBe(0o600);
     expect((await stat(path.join(root, "system", "quarantine"))).mode & 0o777).toBe(0o700);
+  });
+});
+
+describe("status check and write are one critical section", () => {
+  it("no message or dispatch is recorded after a concurrent archive/pause took effect", async () => {
+    for (let i = 0; i < 20; i++) {
+      const p = await store.createProject({ name: `R${i}`, slug: `r${i}` }, owner);
+      const s = await store.openSession(p.id, { title: "S" }, owner);
+      const [archive, msg, op] = await Promise.allSettled([
+        i % 2 ? store.updateProject(p.id, { status: "archived" }, owner) : store.setSessionStatus(p.id, s.id, "archived", owner),
+        store.appendMessage(p.id, s.id, chat),
+        store.beginOperation(p.id, { action: "agent.send", payloadHash: hash, idempotencyKey: `k${i}`, sessionId: s.id }, owner),
+      ]);
+      expect(archive.status).toBe("fulfilled");
+      const archivedAt = i % 2
+        ? (await store.readProjectStream(p.id)).find((e) => e.type === "project.updated")!.recordedAt
+        : (await store.readStream(p.id, s.id, "events")).find((e) => e.type === "session.status_changed")!.recordedAt;
+      if (msg.status === "fulfilled") expect(msg.value.event.recordedAt <= archivedAt).toBe(true);
+      if (op.status === "fulfilled") expect(op.value.operation.intent.recordedAt <= archivedAt).toBe(true);
+    }
+  });
+});
+
+describe("schema v1 compatibility for operations", () => {
+  it("opens a project stream holding an operation.intent without idempotency key (first contract version)", async () => {
+    const { p } = await seed();
+    await store.close();
+    const file = path.join(root, "projects", p.id, "events", "project.jsonl");
+    const lines = (await readFile(file, "utf8")).trimEnd().split("\n");
+    const seq = lines.length + 1;
+    const operationId = newId("operation");
+    await appendFile(
+      file,
+      encodeLine(seq, {
+        schemaVersion: 1, id: newId("event"), stream: `project/${p.id}`, seq, type: "operation.intent", projectId: p.id,
+        occurredAt: new Date().toISOString(), recordedAt: new Date().toISOString(), actor: owner,
+        payload: { operationId, action: "agent.send", payloadHash: hash },
+      }),
+    );
+    // first-version keys could be empty, whitespace or non-ASCII
+    const oddOp = newId("operation");
+    await appendFile(
+      file,
+      encodeLine(seq + 1, {
+        schemaVersion: 1, id: newId("event"), stream: `project/${p.id}`, seq: seq + 1, type: "operation.intent", projectId: p.id,
+        occurredAt: new Date().toISOString(), recordedAt: new Date().toISOString(), actor: owner,
+        payload: { operationId: oddOp, action: "agent.send", payloadHash: hash, idempotencyKey: "مفتاح قديم " },
+      }),
+    );
+    store = await openStore(root);
+    expect((await store.unresolvedOperations(p.id)).map((o) => o.intent.payload.operationId)).toEqual([operationId, oddOp]);
+    expect((await store.beginOperation(p.id, { action: "agent.send", payloadHash: hash, idempotencyKey: "new" }, owner)).existing).toBe(false);
+    // a client key that looks like the old synthetic key does not collide with the keyless record
+    expect((await store.beginOperation(p.id, { action: "agent.send", payloadHash: hash, idempotencyKey: `legacy:${operationId}` }, owner)).existing).toBe(false);
+    expect(await code(store.completeOperation(p.id, operationId, "unknown", agent))).toBe("ok");
+    expect(await code(store.beginOperation(p.id, { action: "agent.send", payloadHash: hash, idempotencyKey: "bad key" }, owner))).toBe("VALIDATION");
   });
 });

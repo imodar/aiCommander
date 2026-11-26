@@ -74,3 +74,26 @@ describe("ProjectEventStream", () => {
     expect(FakeEventSource.instances).toHaveLength(2);
   });
 });
+
+describe("ProjectEventStream default scheduler", () => {
+  it("does not call setTimeout with the stream as `this` (browsers throw Illegal invocation)", () => {
+    FakeEventSource.instances = [];
+    const real = globalThis.setTimeout;
+    const strict = vi.fn(function (this: unknown, fn: () => void, ms?: number) {
+      if (this !== undefined && this !== globalThis) throw new TypeError("Illegal invocation");
+      return real(fn, ms);
+    });
+    vi.stubGlobal("setTimeout", strict);
+    try {
+      const s = new ProjectEventStream("/api/infra/events", (u) => new FakeEventSource(u) as never);
+      const unsub = s.subscribe({});
+      const es = FakeEventSource.instances.at(-1)!;
+      es.readyState = 2;
+      expect(() => es.onerror?.()).not.toThrow();
+      expect(strict).toHaveBeenCalled();
+      unsub();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});

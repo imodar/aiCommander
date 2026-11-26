@@ -482,3 +482,124 @@ describe("open registration limits", () => {
     expect(over.json.error).toBe("invalid_client_metadata");
   });
 });
+
+describe("races (Codex review findings)", () => {
+  it("concurrent use of one refresh token rotates at most once and revokes the grant", async () => {
+    const h = await start();
+    const { client, tokens } = await fullGrant(h.base);
+    const results = await Promise.all(
+      Array.from({ length: 5 }, () => token(h.base, client, { grant_type: "refresh_token", refresh_token: tokens.refresh_token })),
+    );
+    const ok = results.filter((r) => r.status === 200);
+    expect(ok.length).toBeLessThanOrEqual(1);
+    expect(h.audit.some((e) => e.type === "oauth.refresh_reuse_detected")).toBe(true);
+    // the grant is revoked durably: whatever was issued is dead, also after a restart of the provider state
+    for (const r of ok) {
+      expect((await token(h.base, client, { grant_type: "refresh_token", refresh_token: r.json.refresh_token })).status).toBe(400);
+      expect((await fetch(`${h.base}/mcp`, { method: "POST", headers: { authorization: `Bearer ${r.json.access_token}` } })).status).toBe(401);
+    }
+    const raw = JSON.parse(await readFile(path.join(h.root, "system", "mcp", "oauth.json"), "utf8"));
+    expect(raw.grants.every((g: any) => typeof g.revokedAt === "number")).toBe(true);
+  });
+
+  it("one approval yields at most one authorization code, even with slow owner auth", async () => {
+    const h = await start({
+      ownerAuth: async (req) => {
+        await new Promise((r) => setTimeout(r, 30));
+        return req.headers.cookie === OWNER_COOKIE ? { id: "owner-1" } : null;
+      },
+    });
+    const { json: client } = await register(h.base);
+    const u = new URL(`${h.base}/authorize`);
+    for (const [k, v] of Object.entries({ response_type: "code", client_id: client.client_id, redirect_uri: REDIRECT, code_challenge: pkce().challenge, code_challenge_method: "S256" })) u.searchParams.set(k, v);
+    const html = await (await fetch(u, { headers: { cookie: OWNER_COOKIE } })).text();
+    const body = new URLSearchParams({
+      consent_id: /name="consent_id" value="([^"]+)"/.exec(html)![1]!,
+      csrf: /name="csrf" value="([^"]+)"/.exec(html)![1]!,
+      decision: "approve",
+    });
+    const posts = await Promise.all(
+      Array.from({ length: 4 }, () =>
+        fetch(`${h.base}/oauth/consent`, {
+          method: "POST",
+          redirect: "manual",
+          headers: { "content-type": "application/x-www-form-urlencoded", cookie: OWNER_COOKIE, origin: h.base },
+          body,
+        }),
+      ),
+    );
+    const codes = posts.map((r) => r.headers.get("location")).filter((l) => l && new URL(l).searchParams.get("code"));
+    expect(codes).toHaveLength(1);
+  });
+});
+
+describe("refresh token families (Codex review round 2)", () => {
+  it("a replay is detected however many times the stolen token was rotated", async () => {
+    const h = await start();
+    const { client, tokens } = await fullGrant(h.base);
+    // thief steals the refresh token and rotates it 25 times
+    let thief = { refresh_token: tokens.refresh_token, access_token: tokens.access_token };
+    for (let i = 0; i < 25; i++) {
+      const r = await token(h.base, client, { grant_type: "refresh_token", refresh_token: thief.refresh_token });
+      expect(r.status).toBe(200);
+      thief = r.json as typeof thief;
+    }
+    // the legitimate client retries with its original token: detected as reuse, whole grant revoked
+    expect((await token(h.base, client, { grant_type: "refresh_token", refresh_token: tokens.refresh_token })).status).toBe(400);
+    expect(h.audit.some((e) => e.type === "oauth.refresh_reuse_detected")).toBe(true);
+    expect((await token(h.base, client, { grant_type: "refresh_token", refresh_token: thief.refresh_token })).status).toBe(400);
+    expect((await fetch(`${h.base}/mcp`, { method: "POST", headers: { authorization: `Bearer ${thief.access_token}` } })).status).toBe(401);
+  });
+
+  it("a malformed or foreign-family refresh token is just invalid", async () => {
+    const h = await start();
+    const { client, tokens } = await fullGrant(h.base);
+    expect((await token(h.base, client, { grant_type: "refresh_token", refresh_token: "garbage" })).status).toBe(400);
+    const forged = "A".repeat(43) + "." + tokens.refresh_token.split(".")[1];
+    expect((await token(h.base, client, { grant_type: "refresh_token", refresh_token: forged })).status).toBe(400);
+    expect(h.audit.some((e) => e.type === "oauth.refresh_reuse_detected")).toBe(false);
+    expect((await token(h.base, client, { grant_type: "refresh_token", refresh_token: tokens.refresh_token })).status).toBe(200);
+  });
+});
+
+describe("revocation and upgrade (Codex review round 3)", () => {
+  it("revoking with an already-rotated refresh token still revokes the grant", async () => {
+    const h = await start();
+    const { client, tokens } = await fullGrant(h.base);
+    const r1 = await token(h.base, client, { grant_type: "refresh_token", refresh_token: tokens.refresh_token });
+    expect(r1.status).toBe(200);
+    const rv = await fetch(`${h.base}/revoke`, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ client_id: client.client_id, client_secret: client.client_secret, token: tokens.refresh_token }),
+    });
+    expect(rv.status).toBe(200);
+    expect((await token(h.base, client, { grant_type: "refresh_token", refresh_token: r1.json.refresh_token })).status).toBe(400);
+    expect((await fetch(`${h.base}/mcp`, { method: "POST", headers: { authorization: `Bearer ${r1.json.access_token}` } })).status).toBe(401);
+    expect(h.audit.some((e) => e.type === "oauth.token_revoked")).toBe(true);
+  });
+
+  it("revokes pre-family grants on load so they do not show as connected", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "aic-mcp-"));
+    const key = randomBytes(32);
+    try {
+      const h1 = await start({}, { root, key });
+      await fullGrant(h1.base);
+      await h1.close();
+      // simulate a state file written by the previous format
+      const file = path.join(root, "system", "mcp", "oauth.json");
+      const state = JSON.parse(await readFile(file, "utf8"));
+      state.grants[0].previousRefreshHashes = [];
+      delete state.grants[0].revokedAt;
+      const { writeFile } = await import("node:fs/promises");
+      await writeFile(file, JSON.stringify(state), { mode: 0o600 });
+
+      const h2 = await start({}, { root, key });
+      const after = JSON.parse(await readFile(file, "utf8"));
+      expect(typeof after.grants[0].revokedAt).toBe("number");
+      await h2.close();
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+});

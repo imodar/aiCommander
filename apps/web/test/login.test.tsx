@@ -17,6 +17,10 @@ describe("safeReturnPath", () => {
     "authorize",
     "/\tx",
     "/a\\b",
+    "/.//evil.example",
+    "/..//evil.example/x",
+    "/./\\evil.example",
+    "/%2e//evil.example",
     "/" + "a".repeat(3000),
   ])("rejects %s", (v) => expect(safeReturnPath(v)).toBeNull());
 });

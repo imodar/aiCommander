@@ -3,7 +3,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { HostBridge } from "../src/server";
+import { HostBridge, assertInGroup } from "../src/server";
 import { demux } from "../src/docker";
 
 const ID = "a".repeat(64);
@@ -193,6 +193,21 @@ describe("bridge data", () => {
       });
     expect(await get({})).toBe(401);
     expect(await get({ authorization: auth })).toBe(200);
+  });
+});
+
+describe("socket group check (hardened container has no CAP_CHOWN)", () => {
+  it("accepts a group the process is in and rejects one it is not", () => {
+    expect(() => assertInGroup(1000, [0, 1000])).not.toThrow();
+    expect(() => assertInGroup(1000, [0, 1, 2])).toThrow(/group_add/);
+  });
+
+  it("fails startup cleanly, without leaving a socket, when the group is not held", async () => {
+    const sock = path.join(dir, "gid.sock");
+    const b = new HostBridge({ serverId: "main", token: TOKEN, listen: `unix:${sock}`, procRoot: "/proc", hostRoot: "", filesystems: [], dockerSocket: null, logsEnabled: false, socketGid: 2_000_000_000 });
+    await expect(b.listen()).rejects.toThrow(/not one of this process's groups/);
+    const { existsSync } = await import("node:fs");
+    expect(existsSync(sock)).toBe(false);
   });
 });
 

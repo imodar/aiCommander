@@ -103,7 +103,7 @@ export function StateBox({
     <div role={tone === "error" ? "alert" : "status"} className="flex flex-col items-center text-center gap-gutter-sm px-gutter-lg py-section">
       <Icon name={icon} size={32} className={color} />
       <h2 className="font-title text-title-md text-on-surface">{title}</h2>
-      {children && <div className="font-body text-body-sm text-on-surface-variant max-w-md text-pretty">{children}</div>}
+      {children && <div className="bidi-plain font-body text-body-sm text-on-surface-variant max-w-md text-pretty">{children}</div>}
       {action}
     </div>
   );

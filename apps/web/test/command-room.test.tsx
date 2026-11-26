@@ -89,6 +89,17 @@ describe("Command Room", () => {
     es.emit("message.appended", appended(reply), "cur-1");
     es.emit("message.appended", appended(reply), "cur-1");
     await waitFor(() => expect(within(convo).getAllByText("Queue has a stale lock.")).toHaveLength(1));
+
+    // Delivery change arrives before the message itself: it must not be lost.
+    const early = message({ sender: advisor, content: { type: "text", text: "Early delivery." } });
+    // The append is recorded first (lower seq) but its delivery change reaches the client first.
+    const earlyAppend = appended(early);
+    const earlyDelivered = { ...appended(early), type: "message.delivery_changed", payload: { messageId: early.id, to: "delivered" } };
+    expect(earlyDelivered.seq).toBeGreaterThan(earlyAppend.seq);
+    es.emit("message.delivery_changed", earlyDelivered, "cur-2");
+    es.emit("message.appended", earlyAppend, "cur-3");
+    const card = (await within(convo).findByText("Early delivery.")).closest("article")!;
+    expect(within(card as HTMLElement).getByText("Delivered")).toBeTruthy();
   });
 
   it("paused sessions accept messages with a notice; archived ones refuse new messages", async () => {

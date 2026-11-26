@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
-import { readFileSync } from "node:fs";
-import { open, readdir, readFile, stat, unlink } from "node:fs/promises";
+import { readFileSync, readlinkSync } from "node:fs";
+import { link, open, readdir, readFile, rename, stat, unlink } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { CrashHook } from "./crash";
@@ -15,36 +15,49 @@ export interface LockInfo {
   generation: number;
   /** Linux: start time of the holder process (/proc/<pid>/stat field 22). Disambiguates pid reuse. */
   procStart?: string;
+  /** Linux: kernel boot id. A different boot means every holder from before is dead. */
+  bootId?: string;
+  /** Linux: pid namespace of the holder. Pids are only comparable inside the same namespace. */
+  pidNs?: string;
 }
 
 const NAME = /^writer\.(\d{12})\.lock$/;
-const fileName = (gen: number) => `writer.${String(gen).padStart(12, "0")}.lock`;
-/** A lock file that is still empty this long after creation belongs to a writer that died while creating it. */
-const EMPTY_LOCK_GRACE_MS = 10_000;
+const lockName = (gen: number) => `writer.${String(gen).padStart(12, "0")}.lock`;
+const releasedName = (gen: number) => `writer.${String(gen).padStart(12, "0")}.released`;
+/** File used by the first lock version (main @ 0baea57). Its presence blocks startup until migrated offline. */
+export const LEGACY_LOCK = "writer.lock";
 
-/** Process start time in clock ticks since boot, or null if unknown / not Linux / no such process. */
-export function procStartTime(pid: number): string | null {
+function readProc(p: string): string | null {
   if (process.platform !== "linux") return null;
   try {
-    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-    // comm (field 2) may contain spaces and parens; fields after the last ")" are fixed.
-    const rest = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
-    return rest[19] ?? null; // field 22 overall
+    return readFileSync(p, "utf8").trim();
   } catch {
     return null;
   }
 }
 
-/**
- * Is the process that wrote this lock still running? Matching the start time
- * as well as the pid matters in containers: a recreated container often runs
- * the app as the same pid (e.g. 1) as the crashed one.
- */
-function holderAlive(info: LockInfo): boolean {
-  if (!pidAlive(info.pid)) return false;
-  if (info.procStart === undefined) return true; // cannot tell: assume alive (safe side)
-  const now = procStartTime(info.pid);
-  return now === null ? true : now === info.procStart;
+/** Process start time in clock ticks since boot, or null if unknown / not Linux / no such process. */
+export function procStartTime(pid: number): string | null {
+  const s = readProc(`/proc/${pid}/stat`);
+  if (!s) return null;
+  // comm (field 2) may contain spaces and parens; fields after the last ")" are fixed.
+  return s.slice(s.lastIndexOf(")") + 2).split(" ")[19] ?? null;
+}
+
+export function processIdentity(): Pick<LockInfo, "procStart" | "bootId" | "pidNs"> {
+  const out: Pick<LockInfo, "procStart" | "bootId" | "pidNs"> = {};
+  const procStart = procStartTime(process.pid);
+  const bootId = readProc("/proc/sys/kernel/random/boot_id");
+  let pidNs: string | null = null;
+  try {
+    if (process.platform === "linux") pidNs = readlinkSync("/proc/self/ns/pid");
+  } catch {
+    /* unknown */
+  }
+  if (procStart) out.procStart = procStart;
+  if (bootId) out.bootId = bootId;
+  if (pidNs) out.pidNs = pidNs;
+  return out;
 }
 
 function pidAlive(pid: number): boolean {
@@ -56,56 +69,85 @@ function pidAlive(pid: number): boolean {
   }
 }
 
+type HolderState = "live" | "stale" | "released" | "foreign" | "unknown";
+
+/**
+ * Decide whether a lock holder is provably gone. Automatic takeover only
+ * when we can establish the holder's identity: same host, and either a
+ * different boot (holder died with the old kernel) or the same pid namespace
+ * with the pid dead or reused by a different process. Anything else (other
+ * host, other container's pid namespace, missing identity fields, non-Linux)
+ * is "unknown" and is never broken without the operator's token.
+ */
+export function holderState(info: LockInfo, me = processIdentity()): HolderState {
+  if (info.hostname !== os.hostname()) return "foreign";
+  if (info.bootId && me.bootId && info.bootId !== me.bootId) return "stale";
+  if (!info.bootId || !me.bootId || !info.pidNs || !me.pidNs || info.pidNs !== me.pidNs) return "unknown";
+  if (!pidAlive(info.pid)) return "stale";
+  if (!info.procStart) return "unknown";
+  const now = procStartTime(info.pid);
+  if (now === null) return "unknown";
+  return now === info.procStart ? "live" : "stale";
+}
+
+function parseInfo(raw: string): LockInfo | null {
+  try {
+    const v = JSON.parse(raw) as LockInfo;
+    if (typeof v.pid === "number" && typeof v.token === "string" && typeof v.hostname === "string") return v;
+  } catch {
+    /* empty or torn */
+  }
+  return null;
+}
+
+async function readIfExists(p: string): Promise<{ raw: string; mtimeMs: number; ino: number } | null> {
+  try {
+    const [raw, st] = await Promise.all([readFile(p, "utf8"), stat(p)]);
+    return { raw, mtimeMs: st.mtimeMs, ino: st.ino };
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw e;
+  }
+}
+
+async function exists(p: string): Promise<boolean> {
+  return (await stat(p).catch(() => null)) !== null;
+}
+
 async function generations(dir: string): Promise<number[]> {
-  const names = await readdir(dir);
-  return names
+  return (await readdir(dir))
     .map((n) => NAME.exec(n)?.[1])
     .filter((g): g is string => g !== undefined)
     .map(Number)
     .sort((a, b) => a - b);
 }
 
-type Holder = { state: "live" | "stale" | "foreign" | "creating"; info: LockInfo | null };
-
-async function inspect(file: string, breakLockToken: string | undefined): Promise<Holder | null> {
-  let raw: string;
-  let mtimeMs: number;
-  try {
-    [raw, { mtimeMs }] = await Promise.all([readFile(file, "utf8"), stat(file)]);
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
-    throw e;
-  }
-  let info: LockInfo | null = null;
-  try {
-    const v = JSON.parse(raw) as LockInfo;
-    if (typeof v.pid === "number" && typeof v.token === "string" && typeof v.hostname === "string") info = v;
-  } catch {
-    /* empty or torn */
-  }
-  if (info && breakLockToken !== undefined && info.token === breakLockToken) return { state: "stale", info };
-  if (!info) return { state: Date.now() - mtimeMs > EMPTY_LOCK_GRACE_MS ? "stale" : "creating", info };
-  if (info.hostname !== os.hostname()) return { state: "foreign", info };
-  return { state: holderAlive(info) ? "live" : "stale", info };
+function locked(what: string, state: HolderState, info: LockInfo | null): StoreError {
+  return new StoreError("LOCKED", `store is locked by another writer (${what}: ${state})`, {
+    state,
+    holder: info ? { pid: info.pid, hostname: info.hostname, startedAt: info.startedAt, token: info.token } : null,
+    hint: state === "unknown" || state === "foreign" ? "if that writer is certainly gone, reopen with breakLockToken set to its token" : undefined,
+  });
 }
 
 /**
- * Exclusive single-writer lock, safe against concurrent stale takeover.
+ * Exclusive single-writer lock.
  *
- * Locks are generation files `system/locks/writer.<gen>.lock`. The current
- * holder is the highest generation. To acquire, a process inspects the
- * highest generation and, only if it is absent or stale (its pid is dead on
- * this host), creates generation+1 with O_EXCL. O_EXCL guarantees exactly one
- * process can create any given generation, so two processes that both judged
- * the same lock stale cannot both win. Nothing is ever renamed over a lock.
+ * Generations: `system/locks/writer.<gen>.lock`, created with O_EXCL as
+ * top+1 only when the top generation is released or provably stale. Lock
+ * files are NEVER deleted or renamed, so a generation number can never be
+ * created twice: a contender that paused with an old view of "top" gets
+ * EEXIST and starts over. Release writes `writer.<gen>.released`.
  *
- * Never broken automatically: a live pid, a lock from another hostname, or a
- * lock being created right now. The operator can pass `breakLockToken` with
- * the exact token they inspected.
+ * Fencing: before every mutation `verify()` checks our generation file
+ * (same inode) is intact, not released, and that generation+1 does not
+ * exist. Every generation g > 1 is created only after g-1 existed and
+ * nothing is deleted, so "gen+1 absent" means nobody superseded us.
  *
- * Fencing: before every mutation `verify()` checks that our generation file
- * still exists (same inode) and that no generation+1 exists. A writer that
- * was superseded therefore stops writing.
+ * Legacy: builds from main @ 0baea57 used `system/writer.lock`. There is no
+ * online takeover of it (any rename/replace races an old build). If it
+ * exists, startup is refused until an operator runs `migrateLegacyLock`
+ * with all writers stopped.
  */
 export class WriterLock {
   private constructor(
@@ -115,42 +157,40 @@ export class WriterLock {
   ) {}
 
   get path(): string {
-    return path.join(this.dir, fileName(this.info.generation));
+    return path.join(this.dir, lockName(this.info.generation));
   }
 
   static async acquire(dir: string, opts: { breakLockToken?: string | undefined; crash?: CrashHook | undefined } = {}): Promise<WriterLock> {
+    const legacy = path.join(dir, "..", LEGACY_LOCK);
+    if (await exists(legacy)) {
+      const held = parseInfo((await readIfExists(legacy))?.raw ?? "");
+      throw new StoreError("LOCKED", "legacy system/writer.lock present: stop every writer, then run migrateLegacyLock (offline)", {
+        state: "legacy",
+        holder: held ? { pid: held.pid, hostname: held.hostname, startedAt: held.startedAt, token: held.token } : null,
+      });
+    }
+    const me = processIdentity();
     for (let attempt = 0; attempt < 5; attempt++) {
-      const gens = await generations(dir);
-      const top = gens.at(-1) ?? 0;
-      if (top > 0) {
-        const holder = await inspect(path.join(dir, fileName(top)), opts.breakLockToken);
-        if (holder === null) continue; // superseded and cleaned between readdir and read: look again
-        if (holder.state !== "stale") {
-          throw new StoreError("LOCKED", "store is locked by another writer", {
-            lockFile: fileName(top),
-            state: holder.state,
-            holder: holder.info ? { pid: holder.info.pid, hostname: holder.info.hostname, startedAt: holder.info.startedAt, token: holder.info.token } : null,
-          });
-        }
+      const top = (await generations(dir)).at(-1) ?? 0;
+      if (top > 0 && !(await exists(path.join(dir, releasedName(top))))) {
+        const f = await readIfExists(path.join(dir, lockName(top)));
+        if (!f) throw new StoreError("LOCKED", "lock generation vanished; lock files must never be deleted", { generation: top });
+        const info = parseInfo(f.raw);
+        let state: HolderState;
+        if (info && opts.breakLockToken !== undefined && info.token === opts.breakLockToken) state = "stale";
+        else if (!info) state = "unknown"; // generations are published complete, so this is damage: never auto-break
+        else state = holderState(info, me);
+        if (state !== "stale") throw locked(lockName(top), state, info);
       }
       const generation = top + 1;
-      const info: LockInfo = {
-        pid: process.pid,
-        hostname: os.hostname(),
-        token: randomBytes(16).toString("hex"),
-        startedAt: new Date().toISOString(),
-        generation,
-      };
-      const procStart = procStartTime(process.pid);
-      if (procStart !== null) info.procStart = procStart;
-      let fh;
-      try {
-        fh = await open(path.join(dir, fileName(generation)), "wx", 0o600);
-      } catch (e) {
-        if ((e as NodeJS.ErrnoException).code === "EEXIST") continue; // someone else won this generation
-        throw e;
-      }
+      const info: LockInfo = { pid: process.pid, hostname: os.hostname(), token: randomBytes(16).toString("hex"), startedAt: new Date().toISOString(), generation, ...me };
+      // Publish complete metadata atomically: write + fsync a private file,
+      // then link() it to the generation name. link fails with EEXIST if the
+      // generation exists, so creation stays exclusive, and the generation
+      // file is never visible empty or half-written.
+      const pending = path.join(dir, `.pending.${lockName(generation)}.${info.token}`);
       let ino: number;
+      const fh = await open(pending, "wx", 0o600);
       try {
         await fh.writeFile(JSON.stringify(info));
         await fh.sync();
@@ -158,13 +198,26 @@ export class WriterLock {
       } finally {
         await fh.close();
       }
+      try {
+        await link(pending, path.join(dir, lockName(generation)));
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code === "EEXIST") {
+          await unlink(pending).catch(() => {});
+          continue; // someone else won this generation
+        }
+        throw e;
+      } finally {
+        await unlink(pending).catch(() => {}); // the generation name keeps the inode
+      }
       await fsyncDir(dir);
       opts.crash?.("lock:after-create");
       const lock = new WriterLock(dir, info, ino);
-      await lock.verify(); // nobody can have superseded a live holder, but check before returning
-      // Older generations are history now.
-      for (const g of gens) await unlink(path.join(dir, fileName(g))).catch(() => {});
-      await fsyncDir(dir);
+      try {
+        await lock.verify();
+      } catch (e) {
+        await lock.release().catch(() => {});
+        throw e;
+      }
       return lock;
     }
     throw new StoreError("LOCKED", "could not acquire writer lock (contention)", { dir });
@@ -172,17 +225,37 @@ export class WriterLock {
 
   async verify(): Promise<void> {
     const mine = await stat(this.path).catch(() => null);
-    const next = await stat(path.join(this.dir, fileName(this.info.generation + 1))).catch(() => null);
-    if (!mine || mine.ino !== this.ino || next) {
-      throw new StoreError("LOCK_LOST", "writer lock was removed or superseded; refusing to write", { lockFile: fileName(this.info.generation) });
+    const next = await exists(path.join(this.dir, lockName(this.info.generation + 1)));
+    const released = await exists(path.join(this.dir, releasedName(this.info.generation)));
+    if (!mine || mine.ino !== this.ino || next || released) {
+      throw new StoreError("LOCK_LOST", "writer lock was superseded or tampered with; refusing to write", { lockFile: lockName(this.info.generation) });
     }
   }
 
   async release(): Promise<void> {
-    const mine = await stat(this.path).catch(() => null);
-    if (mine?.ino === this.ino) {
-      await unlink(this.path);
-      await fsyncDir(this.dir);
-    }
+    const fh = await open(path.join(this.dir, releasedName(this.info.generation)), "wx", 0o600).catch(() => null);
+    await fh?.close();
+    await fsyncDir(this.dir);
   }
+}
+
+/**
+ * OFFLINE migration from the first lock version. The operator must have
+ * stopped every process that could write this store (including old builds)
+ * before calling it; it cannot be made safe while an old build may run.
+ * `expectedToken` must equal the token in system/writer.lock, so the step is
+ * deliberate. The old file is kept as evidence under system/locks/.
+ */
+export async function migrateLegacyLock(storeRoot: string, expectedToken: string): Promise<string> {
+  const legacy = path.join(storeRoot, "system", LEGACY_LOCK);
+  const held = parseInfo((await readIfExists(legacy))?.raw ?? "");
+  if (!held) throw new StoreError("NOT_FOUND", "no readable legacy lock", { path: legacy });
+  if (held.token !== expectedToken) throw new StoreError("CONFLICT", "legacy lock token does not match", {});
+  const dir = path.join(storeRoot, "system", "locks");
+  await import("node:fs/promises").then((fs) => fs.mkdir(dir, { recursive: true, mode: 0o700 }));
+  const dest = path.join(dir, `legacy-writer.lock.${Date.now()}.bak`);
+  await rename(legacy, dest);
+  await fsyncDir(path.dirname(legacy));
+  await fsyncDir(dir);
+  return dest;
 }

@@ -51,13 +51,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setAuth({ status: "signed-in", actor: me.actor, expiresAt: me.expiresAt });
   }, []);
 
+  /**
+   * Only shows signed-out once the server confirmed it (204) or the session is
+   * already gone (401). Any other failure throws and the user stays signed in,
+   * so the UI never claims a sign-out that did not happen.
+   */
   const logout = useCallback(async () => {
     try {
       await api.logout();
-    } finally {
-      setCsrfToken(null);
-      setAuth({ status: "signed-out" });
+    } catch (e) {
+      if (!(e instanceof ApiRequestError && e.status === 401)) throw e;
     }
+    setCsrfToken(null);
+    setAuth({ status: "signed-out" });
   }, []);
 
   const value = useMemo(() => ({ auth, login, logout, recheck }), [auth, login, logout, recheck]);

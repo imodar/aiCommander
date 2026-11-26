@@ -1,12 +1,12 @@
 import type { Project } from "@aicommander/contracts";
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { NavLink, Outlet, useNavigate, useParams } from "react-router-dom";
 import { api } from "../api/endpoints";
 import type { StreamStatus } from "../api/events";
 import type { IconName } from "../icons";
 import { useAuth } from "../auth/AuthContext";
 import { useObserved, useProjectEvents, usePersistentState } from "../lib/hooks";
-import { Dot, Icon, type Tone } from "./ui";
+import { Button, Dot, Icon, type Tone } from "./ui";
 
 interface NavItem {
   to: string;
@@ -16,26 +16,73 @@ interface NavItem {
   needsProject?: boolean;
 }
 
-function navItems(pid: string | undefined): { group: string; items: NavItem[] }[] {
+export interface NavGroup {
+  group: string;
+  items: NavItem[];
+}
+
+export function navItems(pid: string | undefined): NavGroup[] {
   const p = pid ? `/p/${encodeURIComponent(pid)}` : "";
   return [
     {
       group: "Workspace",
       items: [
-        { to: "/", icon: "folder_managed", label: "Projects", short: "Projects" },
+        { to: "/", icon: "home", label: "Overview", short: "Home" },
+        { to: "/projects", icon: "folder_managed", label: "Projects", short: "Projects" },
         { to: `${p}/chat`, icon: "forum", label: "Command Room", short: "Chat", needsProject: true },
+        { to: `${p}/sessions`, icon: "chat", label: "Sessions", short: "Sessions", needsProject: true },
         { to: `${p}/ops`, icon: "monitoring", label: "Live Operations", short: "Live Ops", needsProject: true },
       ],
     },
     {
       group: "Intelligence",
-      items: [{ to: `${p}/brain`, icon: "menu_book", label: "Project Brain", short: "Brain", needsProject: true }],
+      items: [
+        { to: `${p}/brain`, icon: "menu_book", label: "Project Brain", short: "Brain", needsProject: true },
+        { to: `${p}/instructions`, icon: "rule", label: "Effective Instructions", short: "Instructions", needsProject: true },
+        { to: `${p}/agents`, icon: "smart_toy", label: "Agent Studio", short: "Agents", needsProject: true },
+      ],
     },
     {
       group: "Infrastructure",
-      items: [{ to: "/infra", icon: "dns", label: "Servers & Docker", short: "Infra" }],
+      items: [
+        { to: "/infra", icon: "dns", label: "Servers & Docker", short: "Infra" },
+        { to: `${p}/environments`, icon: "stacks", label: "Environments", short: "Environments", needsProject: true },
+        { to: `${p}/endpoints`, icon: "account_tree", label: "Endpoints", short: "Endpoints", needsProject: true },
+        { to: "/connections", icon: "hub", label: "Connections", short: "Connections" },
+        { to: "/providers", icon: "swap_horiz", label: "Providers & Runtimes", short: "Providers" },
+      ],
+    },
+    {
+      group: "Governance",
+      items: [
+        { to: `${p}/approvals`, icon: "verified_user", label: "Approval Center", short: "Approvals", needsProject: true },
+        { to: "/security", icon: "shield", label: "Security & Audit", short: "Audit" },
+        { to: "/recovery", icon: "backup", label: "Backup & Recovery", short: "Recovery" },
+        { to: `${p}/analytics`, icon: "analytics", label: "Analytics", short: "Analytics", needsProject: true },
+        { to: "/states", icon: "grid_view", label: "Interface states", short: "States" },
+      ],
     },
   ];
+}
+
+/** Bottom bar on phones (PRODUCT.md: Projects, Chat, Live Ops, Approvals, More). */
+function mobileItems(pid: string | undefined): NavItem[] {
+  const p = pid ? `/p/${encodeURIComponent(pid)}` : "";
+  const items: NavItem[] = [{ to: "/", icon: "home", label: "Overview", short: "Home" }];
+  if (pid) {
+    items.push(
+      { to: `${p}/chat`, icon: "forum", label: "Command Room", short: "Chat" },
+      { to: `${p}/ops`, icon: "monitoring", label: "Live Operations", short: "Live Ops" },
+      { to: `${p}/approvals`, icon: "verified_user", label: "Approval Center", short: "Approvals" },
+    );
+  } else {
+    items.push(
+      { to: "/projects", icon: "folder_managed", label: "Projects", short: "Projects" },
+      { to: "/infra", icon: "dns", label: "Servers & Docker", short: "Infra" },
+    );
+  }
+  items.push({ to: pid ? `${p}/more` : "/more", icon: "more_horiz", label: "More", short: "More" });
+  return items;
 }
 
 export const streamTone: Record<StreamStatus, Tone> = { live: "success", connecting: "neutral", reconnecting: "warning", offline: "error" };
@@ -97,6 +144,11 @@ function ProjectPicker({ current }: { current: Project | null }) {
 export function Shell() {
   const { projectId } = useParams();
   const { auth, logout } = useAuth();
+  const [logoutError, setLogoutError] = useState<string | null>(null);
+  const signOut = () => {
+    setLogoutError(null);
+    logout().catch((e: unknown) => setLogoutError(`Sign-out failed, you are still signed in. ${e instanceof Error ? e.message : ""}`));
+  };
   const [collapsed, setCollapsed] = usePersistentState<"0" | "1">("ac.sidebar", "0");
   const [project] = useObserved(projectId ? (s) => api.project(projectId, s) : null, [projectId]);
   const current = project.state === "ready" ? project.data : null;
@@ -139,26 +191,28 @@ export function Shell() {
           </div>
           {!mini && <ProjectPicker current={current} />}
           <nav aria-label="Primary navigation" className="flex flex-col gap-gutter-md">
-            {groups.map((g) => (
-              <div key={g.group} className="flex flex-col gap-0.5">
-                {!mini && <span className="font-label text-label-sm text-on-surface-variant px-gutter-sm pb-1">{g.group}</span>}
-                {g.items.map((it) =>
-                  it.needsProject && !projectId ? null : (
+            {groups.map((g) => {
+              const visible = g.items.filter((it) => !it.needsProject || projectId);
+              if (!visible.length) return null;
+              return (
+                <div key={g.group} className="flex flex-col gap-0.5">
+                  {!mini && <span className="font-label text-label-sm text-on-surface-variant px-gutter-sm pb-1">{g.group}</span>}
+                  {visible.map((it) => (
                     <NavLink key={it.label} to={it.to} end={it.to === "/"} className={linkCls} title={mini ? it.label : undefined}>
                       <Icon name={it.icon} />
                       {!mini && <span>{it.label}</span>}
                     </NavLink>
-                  ),
-                )}
-              </div>
-            ))}
+                  ))}
+                </div>
+              );
+            })}
           </nav>
         </div>
         <div className="p-gutter-md border-t border-outline-variant flex flex-col gap-gutter-xs">
           {!mini && auth.status === "signed-in" && (
             <span className="font-label text-label-sm text-on-surface-variant truncate">Signed in as {auth.actor.displayName ?? auth.actor.id}</span>
           )}
-          <button type="button" onClick={() => void logout()} className={linkCls({ isActive: false })}>
+          <button type="button" onClick={signOut} className={linkCls({ isActive: false })}>
             <Icon name="logout" className="flip-rtl" />
             {!mini && <span>Sign out</span>}
           </button>
@@ -183,18 +237,27 @@ export function Shell() {
               type="button"
               className="lg:hidden w-8 h-8 rounded flex items-center justify-center text-on-surface-variant hover:bg-surface-container"
               aria-label="Sign out"
-              onClick={() => void logout()}
+              onClick={signOut}
             >
               <Icon name="logout" className="flip-rtl" />
             </button>
           </div>
         </header>
+        {logoutError && (
+          <div role="alert" className="flex items-center justify-between gap-gutter-sm px-gutter-md py-gutter-xs bg-error-container text-on-error-container font-body text-body-sm">
+            <span>{logoutError}</span>
+            <span className="flex gap-gutter-xs shrink-0">
+              <Button onClick={signOut} className="py-0.5">Retry</Button>
+              <Button variant="ghost" onClick={() => setLogoutError(null)} className="py-0.5">Dismiss</Button>
+            </span>
+          </div>
+        )}
         <main className="flex-1 min-w-0 p-page-margin lg:p-gutter-xl pb-24 lg:pb-gutter-xl">
           <Outlet />
         </main>
       </div>
 
-      <MobileNav items={groups.flatMap((g) => g.items).filter((i) => !i.needsProject || projectId)} />
+      <MobileNav items={mobileItems(projectId)} />
     </div>
   );
 }

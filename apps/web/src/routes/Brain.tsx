@@ -37,6 +37,8 @@ interface BrainDocument {
 export function Brain() {
   const { projectId = "", docId } = useParams();
   const [index, reload] = useObserved((s) => api.brainIndex<BrainIndex>(projectId, s), [projectId]);
+  // Bumped after each import so the open document is refetched too, not only the index.
+  const [generation, setGeneration] = useState(0);
   const docs = index.state === "ready" ? (index.data?.documents ?? []) : [];
   const base = `/p/${encodeURIComponent(projectId)}/brain`;
 
@@ -62,7 +64,7 @@ export function Brain() {
                 </p>
               </div>
             )}
-            <ImportButton projectId={projectId} onDone={reload} hasImport={!!index.data} />
+            <ImportButton projectId={projectId} onDone={() => { reload(); setGeneration((g) => g + 1); }} hasImport={!!index.data} />
             {docs.length === 0 ? (
               <StateBox icon="menu_book" title="Nothing imported">
                 No Markdown instructions have been imported for this project yet. Import reads the project's workspace source read-only.
@@ -86,7 +88,7 @@ export function Brain() {
             )}
           </Card>
           <div className="lg:col-span-2">
-            {docId ? <Doc projectId={projectId} docId={docId} back={base} /> : docs.length > 0 && <Card><StateBox icon="article" title="Pick a document" /></Card>}
+            {docId ? <Doc projectId={projectId} docId={docId} back={base} generation={generation} /> : docs.length > 0 && <Card><StateBox icon="article" title="Pick a document" /></Card>}
           </div>
         </div>
       )}
@@ -119,8 +121,8 @@ function ImportButton({ projectId, onDone, hasImport }: { projectId: string; onD
   );
 }
 
-function Doc({ projectId, docId, back }: { projectId: string; docId: string; back: string }) {
-  const [doc, reload] = useObserved((s) => api.brainDoc<BrainDocument>(projectId, docId, s), [projectId, docId]);
+function Doc({ projectId, docId, back, generation }: { projectId: string; docId: string; back: string; generation: number }) {
+  const [doc, reload] = useObserved((s) => api.brainDoc<BrainDocument>(projectId, docId, s), [projectId, docId, generation]);
   if (doc.state === "loading") return <Loading />;
   if (doc.state === "error") return <ErrorState error={doc.error} onRetry={reload} what="document" />;
   const d = doc.data;

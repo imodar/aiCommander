@@ -139,37 +139,31 @@ export class InfraMonitor extends EventEmitter<{ event: [InfraLiveEvent] }> {
     if (!wasReachable) {
       this.emitEvent({ type: "infra.server.reachability", serverId: s.cfg.id, reachable: true, observedAt: at.toISOString(), error: null });
     }
-    const caps = s.hello.value;
-
-    const tasks: Promise<void>[] = [];
-    if (caps.hostMetrics) {
-      tasks.push(
-        s.client.hostMetrics().then(
-          (m) => {
-            s.metrics = { value: m, observedAt: this.now() };
-            s.metricsError = null;
-            this.emitEvent({ type: "infra.server.metrics", serverId: s.cfg.id, observedAt: s.metrics.observedAt.toISOString(), metrics: m });
-          },
-          (e) => void (s.metricsError = toApiError(e)),
-        ),
-      );
-    }
-    if (caps.docker) {
-      tasks.push(
-        Promise.all([s.client.dockerInfo(), s.client.containers()]).then(
-          ([info, list]) => {
-            const t = this.now();
-            const prev = s.containers?.value ?? null;
-            s.docker = { value: info, observedAt: t };
-            s.containers = { value: list, observedAt: t };
-            s.dockerError = null;
-            if (prev) this.diffContainers(s.cfg.id, prev, list, t);
-          },
-          (e) => void (s.dockerError = toApiError(e)),
-        ),
-      );
-    }
-    await Promise.all(tasks);
+    // Always ask, even when the bridge's capability probe says no: the bridge's
+    // error code is what distinguishes "not configured" (unsupported) from
+    // "configured but currently failing" (unavailable). A failure keeps the
+    // last snapshot but marks it stale with the error attached.
+    await Promise.all([
+      s.client.hostMetrics().then(
+        (m) => {
+          s.metrics = { value: m, observedAt: this.now() };
+          s.metricsError = null;
+          this.emitEvent({ type: "infra.server.metrics", serverId: s.cfg.id, observedAt: s.metrics.observedAt.toISOString(), metrics: m });
+        },
+        (e) => void (s.metricsError = toApiError(e)),
+      ),
+      Promise.all([s.client.dockerInfo(), s.client.containers()]).then(
+        ([info, list]) => {
+          const t = this.now();
+          const prev = s.containers?.value ?? null;
+          s.docker = { value: info, observedAt: t };
+          s.containers = { value: list, observedAt: t };
+          s.dockerError = null;
+          if (prev) this.diffContainers(s.cfg.id, prev, list, t);
+        },
+        (e) => void (s.dockerError = toApiError(e)),
+      ),
+    ]);
   }
 
   private diffContainers(serverId: string, prev: ContainerSummary[], next: ContainerSummary[], at: Date) {
@@ -226,9 +220,15 @@ export class InfraMonitor extends EventEmitter<{ event: [InfraLiveEvent] }> {
 
   private cap(s: ServerState, flag: "hostMetrics" | "docker" | "containerLogs"): Observed<unknown>["capability"] {
     if (!s.hello) return "unknown";
-    if (s.hello.value[flag]) return "supported";
-    if (flag === "containerLogs" && s.hello.value.docker) return "disabled";
-    return s.reachable ? "unsupported" : "unknown";
+    if (flag === "containerLogs") {
+      if (s.hello.value.containerLogs) return "supported";
+      if (s.hello.value.docker) return "disabled";
+      return this.cap(s, "docker") === "unsupported" ? "unsupported" : "unknown";
+    }
+    const err = flag === "hostMetrics" ? s.metricsError : s.dockerError;
+    if (err?.code === "unsupported") return "unsupported";
+    // Probe says no but the bridge did not say "not configured": we do not know.
+    return s.hello.value[flag] ? "supported" : "unknown";
   }
 
   listServers(): Observed<ServerSummary[]> {

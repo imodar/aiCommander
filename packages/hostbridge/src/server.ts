@@ -210,9 +210,20 @@ export class HostBridge {
         server.once("error", reject);
         server.listen(target.socketPath, () => resolve());
       });
-      // Owner + one group only; the deployment puts the backend in that group.
-      if (this.cfg.socketGid !== undefined) await chown(target.socketPath, -1, this.cfg.socketGid);
-      await chmod(target.socketPath, 0o660);
+      try {
+        // Owner + one group only; the deployment puts the backend in that group.
+        // Without CAP_CHOWN (cap_drop: ALL) the process may only chgrp to a group
+        // it is a member of, so check that first and fail with a clear message.
+        if (this.cfg.socketGid !== undefined) {
+          assertInGroup(this.cfg.socketGid);
+          await chown(target.socketPath, -1, this.cfg.socketGid);
+        }
+        await chmod(target.socketPath, 0o660);
+      } catch (e) {
+        await this.close();
+        await unlink(target.socketPath).catch(() => undefined);
+        throw e;
+      }
       return `unix:${target.socketPath}`;
     }
     await new Promise<void>((resolve, reject) => {
@@ -225,5 +236,17 @@ export class HostBridge {
 
   async close(): Promise<void> {
     await new Promise<void>((resolve) => (this.server ? this.server.close(() => resolve()) : resolve()));
+  }
+}
+
+/**
+ * The socket group must be one this process belongs to, because the hardened
+ * container drops CAP_CHOWN. In Compose: `group_add: ["<gid>"]` on the bridge.
+ */
+export function assertInGroup(gid: number, groups: number[] = [process.getgid?.() ?? -1, ...(process.getgroups?.() ?? [])]): void {
+  if (!groups.includes(gid)) {
+    throw new Error(
+      `BRIDGE_SOCKET_GID=${gid} is not one of this process's groups (${groups.join(",")}); add it to the bridge (Compose: group_add: ["${gid}"])`,
+    );
   }
 }
