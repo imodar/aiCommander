@@ -50,16 +50,6 @@ describe("every workspace in the navigation", () => {
   });
 });
 
-describe("planned workspaces", () => {
-  it("keep their actions disabled and say not connected", async () => {
-    handler = (c) => (c.path === `/api/projects/${projectId}` ? json(200, obs(project)) : undefined);
-    renderAt(`/recovery`);
-    await screen.findByRole("heading", { name: "Backup, Recovery & Emergency Controls", level: 1 });
-    expect((screen.getByRole("button", { name: "Create backup" }) as HTMLButtonElement).disabled).toBe(true);
-    expect(screen.getAllByText("not connected").length).toBeGreaterThan(0);
-  });
-});
-
 describe("Approval Center", () => {
   const approval = (state: string) => ({
     id: `apr_${"a".repeat(24)}`, projectId, action: "github.merge", target: "github:imodar/aiCommander#12", args: { method: "merge" }, argsHash: "b".repeat(64),

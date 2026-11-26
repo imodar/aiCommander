@@ -1,14 +1,16 @@
 import { ProjectRepoPanel } from "../components/GitHub";
 import type { EventEnvelope } from "@aicommander/contracts";
-import { useState, type ReactNode } from "react";
+import { useEffect, useState } from "react";
 import { useParams } from "react-router-dom";
 import type { StreamItem } from "../api/events";
 import type { IconName } from "../icons";
 import { Kpi, KpiStrip, MiniBars } from "../components/Kpi";
 import { streamLabel, streamTone } from "../components/Shell";
-import { Badge, Card, Dot, Icon, NotConnected, PageHeader, StateBox, type Tone } from "../components/ui";
-import { clockTime, duration } from "../lib/format";
-import { useNow, useProjectEvents } from "../lib/hooks";
+import { ops as opsApi } from "../api/ops";
+import { KV } from "../components/OpsKit";
+import { Badge, Card, Dot, ErrorState, Icon, Loading, PageHeader, StateBox, type Tone } from "../components/ui";
+import { bytes, clockTime, duration, relativeTime } from "../lib/format";
+import { useNow, useObserved, useProjectEvents } from "../lib/hooks";
 
 const MAX_ITEMS = 500;
 
@@ -94,10 +96,12 @@ export function LiveOps() {
   const [resyncs, setResyncs] = useState(0);
   const [openedAt] = useState(() => Date.now());
   const now = useNow(1000);
+  const [live, reloadLive] = useObserved((s) => opsApi.projectLive(projectId, s), [projectId]);
   const status = useProjectEvents(projectId, {
     onItem: (i) => {
       setItems((cur) => [i, ...cur].slice(0, MAX_ITEMS));
       if (i.kind === "platform") setOps((cur) => reduceOps(cur, i.event));
+      if (i.kind === "platform" && (i.event.type.startsWith("session.") || i.event.type.startsWith("operation."))) reloadLive();
     },
     onResync: () => setResyncs((n) => n + 1),
   });
@@ -158,6 +162,7 @@ export function LiveOps() {
         </Card>
 
         <div className="lg:col-span-2 flex flex-col gap-gutter-lg">
+          <HostCard now={now} />
           <Card>
             <h2 className="font-title text-title-md px-gutter-lg pt-gutter-lg">Operations</h2>
             {opList.length === 0 ? (
@@ -181,8 +186,31 @@ export function LiveOps() {
             )}
           </Card>
           <Card>
-            <h2 className="font-title text-title-md px-gutter-lg pt-gutter-lg">Agents</h2>
-            <NotConnected what="Agent runtime status" />
+            <h2 className="font-title text-title-md px-gutter-lg pt-gutter-lg">Runtimes bound to sessions</h2>
+            {live.state === "loading" && <Loading />}
+            {live.state === "error" && <ErrorState error={live.error} onRetry={reloadLive} what="runtimes" />}
+            {live.state === "ready" && (
+              !live.data?.runtimes.length ? (
+                <StateBox icon="smart_toy" title="No runtime bound">A runtime appears here when a session records a binding. Its state stays Unknown until an adapter verifies it.</StateBox>
+              ) : (
+                <ul className="p-gutter-lg flex flex-col gap-gutter-sm">
+                  {live.data.runtimes.map((r) => (
+                    <li key={`${r.sessionId}:${r.nativeSessionId}`} className="rounded bg-surface-container-low p-gutter-md">
+                      <div className="flex items-center justify-between gap-gutter-xs">
+                        <span className="font-mono text-mono-md truncate">{r.runtime}</span>
+                        <Badge tone={r.state === "active" ? "success" : r.state === "detached" ? "neutral" : "warning"} dot>{r.state}</Badge>
+                      </div>
+                      <p className="font-label text-label-sm text-on-surface-variant">{r.sessionTitle} · bound {relativeTime(r.boundAt)}</p>
+                    </li>
+                  ))}
+                </ul>
+              )
+            )}
+            {live.state === "ready" && live.data && (
+              <p className="px-gutter-lg pb-gutter-md font-label text-label-sm text-on-surface-variant tabular-nums">
+                Sessions: {live.data.sessions.open} open, {live.data.sessions.paused} paused, {live.data.sessions.archived} archived · {live.data.unresolvedOperations} operation(s) awaiting reconciliation
+              </p>
+            )}
           </Card>
         </div>
       </div>
@@ -190,3 +218,32 @@ export function LiveOps() {
   );
 }
 
+/** Commander's own host, read-only. Owner only: other principals get 403 and the card says so. */
+function HostCard({ now }: { now: number }) {
+  const [host, reload] = useObserved((s) => opsApi.host(s), []);
+  useEffect(() => {
+    const t = setInterval(reload, 15_000);
+    return () => clearInterval(t);
+  }, [reload]);
+  return (
+    <Card>
+      <h2 className="font-title text-title-md px-gutter-lg pt-gutter-lg">Commander host</h2>
+      {host.state === "loading" && <Loading />}
+      {host.state === "error" && <ErrorState error={host.error} onRetry={reload} what="host activity" />}
+      {host.state === "ready" && host.data && (
+        <div className="p-gutter-lg flex flex-col gap-gutter-sm">
+          {host.data.writePaused && <Badge tone="warning" dot>AI writes paused</Badge>}
+          <KV rows={[
+            ["Host", `${host.data.host.hostname} (${host.data.host.platform})`],
+            ["Load", host.data.host.loadAverage ? host.data.host.loadAverage.map((l) => l.toFixed(2)).join(" / ") + ` on ${host.data.host.cpus} CPU(s)` : "Unknown"],
+            ["Memory free", `${bytes(host.data.host.memoryFreeBytes)} of ${bytes(host.data.host.memoryTotalBytes)}`],
+            ["Disk free", host.data.disk.freeBytes === null ? "Unknown" : `${bytes(host.data.disk.freeBytes)} of ${bytes(host.data.disk.totalBytes)}`],
+            ["Commander", `pid ${host.data.process.pid}, up ${duration(host.data.process.uptimeSeconds * 1000)}, ${bytes(host.data.process.rssBytes)} RSS, Node ${host.data.process.node}`],
+            ["Monitoring", host.data.monitoring.enabled ? `${host.data.monitoring.servers.filter((s) => s.reachable).length}/${host.data.monitoring.servers.length} server(s) reachable` : "host bridge not configured"],
+          ]} />
+          <p className="font-label text-label-sm text-on-surface-variant">Refreshed {duration(now - Date.parse(host.observed.observedAt))} ago</p>
+        </div>
+      )}
+    </Card>
+  );
+}

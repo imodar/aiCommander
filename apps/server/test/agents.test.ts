@@ -85,6 +85,28 @@ describe("Agent Studio", () => {
     expect((await s.app.inject({ method: "GET", url: "/api/agents", headers: b.headers() })).json().data).toHaveLength(2);
   });
 
+  it("refuses new advisor requests while AI writes are paused, and accepts them again after resume", async () => {
+    const lookup = { assignmentFor: async () => null };
+    const adv = new SwitchingAdvisor(lookup, { providerId: "codex", model: null }, (a) => advisor(a.providerId));
+    const orch = new SwitchingOrchestrator(lookup, { providerId: "claude-code", model: null }, () => orchestrator);
+    s = await startServer({ advisorRuntimes: { advisor: adv, orchestrator: orch }, runtimeLookup: lookup });
+    const b = await login(s.app);
+    const p = await createProject(s.app, b, "alpha");
+    const sess = await openSession(s.app, b, p.id, "Chat");
+    const msgUrl = `/api/projects/${p.id}/sessions/${sess.id}/messages`;
+    const send = (text: string) => s!.app.inject({ method: "POST", url: msgUrl, headers: b.headers(), payload: { kind: "chat", content: { type: "text", text } } });
+
+    await s.ctx.writePause.set(true, { kind: "owner", id: "modar" }, "drill");
+    const refused = await send("status?");
+    expect(refused.statusCode).toBe(423);
+    expect((await s.app.inject({ method: "GET", url: msgUrl, headers: b.headers() })).json().data).toHaveLength(0);
+    expect(JSON.stringify(await s.ctx.security.all())).toContain("advisor relay");
+
+    await s.ctx.writePause.set(false, { kind: "owner", id: "modar" });
+    expect((await send("status?")).statusCode).toBe(201);
+    await waitFor(async () => (await s!.app.inject({ method: "GET", url: msgUrl, headers: b.headers() })).json().data.length, (n) => n >= 4);
+  });
+
   it("is owner-only", async () => {
     s = await startServer();
     expect((await s.app.inject({ method: "GET", url: "/api/agents" })).statusCode).toBe(401);

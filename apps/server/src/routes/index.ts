@@ -127,6 +127,11 @@ export function registerApiRoutes(app: FastifyInstance, ctx: AppContext): void {
     // "system" messages are platform notices; only the owner may author one over HTTP.
     if (body.kind === "system" && p.actor.kind !== "owner") throw new HttpError(403, "forbidden", "system messages are owner-only");
     if (ctx.relay && p.actor.kind === "owner" && body.kind === "chat" && body.content.type === "text" && addressedToAdvisor(body.recipients)) {
+      // Emergency pause (Backup & Recovery): no new advisor/orchestrator runs. A run already in progress finishes and records its result.
+      if (ctx.writePause.paused) {
+        await ctx.security.recordThrottled(`refused:relay:${p.actor.id}`, 60_000, { type: "control.write_refused", outcome: "refused", actor: p.actor, ip: req.ip, detail: "advisor relay request while AI writes are paused" }).catch(() => {});
+        throw new HttpError(423, "unavailable", "AI actions are paused (Backup & Recovery). Resume them to send this to the advisor.", true);
+      }
       const session = await store.getSession(pid, sid);
       if (session?.status === "open") return dispatchToAdvisor(ctx, req, reply, pid, sid, p.actor, body.content.text, body.id);
     }
