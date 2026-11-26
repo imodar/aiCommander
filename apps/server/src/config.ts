@@ -22,6 +22,12 @@ export interface ServerConfig {
   servicePrincipalsFile: string | null;
   /** Absolute directories under which workspace sourceRefs may be imported. Empty = import disabled. */
   importRoots: string[];
+  /** Built frontend to serve at "/" (apps/web/dist). null = API only. */
+  webDist: string | null;
+  /** Monitoring bridge config file (packages/monitoring). null = infra routes report "disabled". */
+  infraConfigFile: string | null;
+  /** MCP endpoint for external ChatGPT: enabled only when both are set. */
+  mcp: { signingKeyFile: string; publicBaseUrl: URL } | null;
   /** Test-only: allow a data root on tmpfs/overlay. */
   allowUntrustedFilesystem: boolean;
 }
@@ -40,6 +46,13 @@ const Env = z.object({
   AICOMMANDER_SESSION_ABSOLUTE_HOURS: z.coerce.number().int().min(1).max(30 * 24).default(24),
   AICOMMANDER_SERVICE_PRINCIPALS_FILE: z.string().refine(isAbsolute, "must be an absolute path").optional(),
   AICOMMANDER_IMPORT_ROOTS: z.string().default(""),
+  AICOMMANDER_WEB_DIST: z.string().refine(isAbsolute, "must be an absolute path").optional(),
+  AICOMMANDER_INFRA_CONFIG: z.string().refine(isAbsolute, "must be an absolute path").optional(),
+  AICOMMANDER_MCP_SIGNING_KEY_FILE: z.string().refine(isAbsolute, "must be an absolute path").optional(),
+  AICOMMANDER_PUBLIC_BASE_URL: z.url().optional(),
+  // Owner decision (2026-11-26): localhost only for now. Binding elsewhere needs this explicit flag,
+  // meant for a container whose port is published on 127.0.0.1 only.
+  AICOMMANDER_ALLOW_NON_LOOPBACK_BIND: z.enum(["0", "1"]).default("0"),
 });
 
 function parseTrustProxy(v: string): boolean | number | string {
@@ -64,9 +77,16 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   const e = parsed.data;
   const importRoots = e.AICOMMANDER_IMPORT_ROOTS.split(":").filter(Boolean);
   for (const r of importRoots) if (!isAbsolute(r)) throw new Error(`import root must be absolute: ${r}`);
+  const loopbackHost = /^(127\.0\.0\.1|::1|localhost)$/.test(e.AICOMMANDER_HOST);
+  if (!loopbackHost && e.AICOMMANDER_ALLOW_NON_LOOPBACK_BIND !== "1") {
+    throw new Error("Commander is localhost-only for now: AICOMMANDER_HOST must be a loopback address (set AICOMMANDER_ALLOW_NON_LOOPBACK_BIND=1 only inside a container published on 127.0.0.1)");
+  }
+  if (Boolean(e.AICOMMANDER_MCP_SIGNING_KEY_FILE) !== Boolean(e.AICOMMANDER_PUBLIC_BASE_URL)) {
+    throw new Error("set both AICOMMANDER_MCP_SIGNING_KEY_FILE and AICOMMANDER_PUBLIC_BASE_URL to enable MCP, or neither");
+  }
   const secureCookies = e.AICOMMANDER_INSECURE_DEV_COOKIES !== "1";
   const allowedOrigins = e.AICOMMANDER_ALLOWED_ORIGINS.split(",").map((s) => parseOrigin(s.trim()));
-  if (!secureCookies && !/^(127\.0\.0\.1|::1|localhost)$/.test(e.AICOMMANDER_HOST)) {
+  if (!secureCookies && !loopbackHost && e.AICOMMANDER_ALLOW_NON_LOOPBACK_BIND !== "1") {
     throw new Error("AICOMMANDER_INSECURE_DEV_COOKIES=1 is only allowed when listening on loopback");
   }
   if (secureCookies && allowedOrigins.some((o) => o.startsWith("http:") && !/^http:\/\/(127\.0\.0\.1|localhost)(:|$)/.test(o))) {
@@ -88,6 +108,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     sessionAbsoluteMs: e.AICOMMANDER_SESSION_ABSOLUTE_HOURS * 3_600_000,
     servicePrincipalsFile: e.AICOMMANDER_SERVICE_PRINCIPALS_FILE ?? null,
     importRoots,
+    webDist: e.AICOMMANDER_WEB_DIST ?? null,
+    infraConfigFile: e.AICOMMANDER_INFRA_CONFIG ?? null,
+    mcp: e.AICOMMANDER_MCP_SIGNING_KEY_FILE && e.AICOMMANDER_PUBLIC_BASE_URL ? { signingKeyFile: e.AICOMMANDER_MCP_SIGNING_KEY_FILE, publicBaseUrl: new URL(e.AICOMMANDER_PUBLIC_BASE_URL) } : null,
     allowUntrustedFilesystem: false,
   };
 }

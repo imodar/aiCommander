@@ -45,6 +45,9 @@ export async function startServer(opts: {
     sessionAbsoluteMs: 24 * 3_600_000,
     servicePrincipalsFile: null,
     importRoots: [],
+    webDist: null,
+    infraConfigFile: null,
+    mcp: null,
     allowUntrustedFilesystem: true,
     ...opts.config,
   };

@@ -2,6 +2,7 @@ import { z } from "zod";
 import { ActorRef } from "./actor";
 import { Sha256, Timestamp } from "./common";
 import { AppendMessageInput } from "./message";
+import { SessionStatus } from "./session";
 
 /*
  * HTTP request/response DTOs for apps/server. Browser-safe.
@@ -82,3 +83,10 @@ export const ImportBrainRequest = z.strictObject({
   sourceIndex: z.int().min(0).max(15).default(0),
 });
 export type ImportBrainRequest = z.input<typeof ImportBrainRequest>;
+
+/** Body of POST /api/projects/:pid/sessions/:sid/status (owner only). */
+export const SessionStatusRequest = z.strictObject({
+  to: SessionStatus,
+  reason: z.string().min(1).max(500).optional(),
+});
+export type SessionStatusRequest = z.infer<typeof SessionStatusRequest>;

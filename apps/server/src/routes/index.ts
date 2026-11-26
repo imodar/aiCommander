@@ -9,6 +9,7 @@ import {
   ProjectId,
   type ProjectId as ProjectIdT,
   SessionId,
+  SessionStatusRequest,
 } from "@aicommander/contracts";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { AppContext } from "../app";
@@ -87,6 +88,21 @@ export function registerApiRoutes(app: FastifyInstance, ctx: AppContext): void {
     const s = await store.getSession(pid, sessionParam(req));
     if (!s) throw new HttpError(404, "not_found", "session not found");
     return fromStore(s);
+  });
+
+  /**
+   * Owner-only status change. paused: messages, results, checkpoints and audit continue, new
+   * dispatch stops; archived: no new conversation or dispatch, late results and audit still accepted.
+   * The store enforces both (packages/contracts/src/policy.ts).
+   */
+  app.post("/api/projects/:pid/sessions/:sid/status", async (req) => {
+    const p = ctx.requireScope(req, "admin");
+    const pid = projectParam(req);
+    const sid = sessionParam(req);
+    const body = SessionStatusRequest.parse(req.body);
+    const session = await store.setSessionStatus(pid, sid, body.to, p.actor, body.reason);
+    bus.notify(pid);
+    return session;
   });
 
   // ---- messages -----------------------------------------------------------
