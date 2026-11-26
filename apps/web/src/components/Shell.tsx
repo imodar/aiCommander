@@ -5,7 +5,7 @@ import { api } from "../api/endpoints";
 import type { StreamStatus } from "../api/events";
 import type { IconName } from "../icons";
 import { useAuth } from "../auth/AuthContext";
-import { useObserved, useProjectEvents, usePersistentState } from "../lib/hooks";
+import { useApprovalSummary, useObserved, useProjectEvents, usePersistentState } from "../lib/hooks";
 import { Button, Dot, Icon, type Tone } from "./ui";
 
 interface NavItem {
@@ -155,6 +155,9 @@ export function Shell() {
   const stream = useProjectEvents(projectId, {});
   const groups = navItems(projectId);
   const mini = collapsed === "1";
+  const approvals = useApprovalSummary();
+  const pendingHere = projectId ? (approvals?.byProject[projectId] ?? 0) : 0;
+  const badgeFor = (it: NavItem) => (it.to.endsWith("/approvals") ? pendingHere : 0);
 
   const linkCls = ({ isActive }: { isActive: boolean }) =>
     `flex items-center gap-gutter-sm px-gutter-md py-2 rounded-full font-label text-label-lg transition-colors duration-100 ${
@@ -200,7 +203,12 @@ export function Shell() {
                   {visible.map((it) => (
                     <NavLink key={it.label} to={it.to} end={it.to === "/"} className={linkCls} title={mini ? it.label : undefined}>
                       <Icon name={it.icon} />
-                      {!mini && <span>{it.label}</span>}
+                      {!mini && <span className="flex-1">{it.label}</span>}
+                      {badgeFor(it) > 0 && (
+                        <span aria-label={`${badgeFor(it)} pending`} className="min-w-5 h-5 px-1 rounded-full bg-error text-on-error font-label text-label-sm flex items-center justify-center">
+                          {badgeFor(it)}
+                        </span>
+                      )}
                     </NavLink>
                   ))}
                 </div>
@@ -257,12 +265,12 @@ export function Shell() {
         </main>
       </div>
 
-      <MobileNav items={mobileItems(projectId)} />
+      <MobileNav items={mobileItems(projectId)} badgeFor={badgeFor} />
     </div>
   );
 }
 
-function MobileNav({ items }: { items: NavItem[] }) {
+function MobileNav({ items, badgeFor }: { items: NavItem[]; badgeFor: (it: NavItem) => number }) {
   return (
     <nav
       aria-label="Mobile navigation"
@@ -278,7 +286,14 @@ function MobileNav({ items }: { items: NavItem[] }) {
         >
           {({ isActive }) => (
             <>
-              <Icon name={it.icon} size={20} filled={isActive} />
+              <span className="relative">
+                <Icon name={it.icon} size={20} filled={isActive} />
+                {badgeFor(it) > 0 && (
+                  <span aria-label={`${badgeFor(it)} pending`} className="absolute -top-1 -end-2 min-w-4 h-4 px-0.5 rounded-full bg-error text-on-error text-[10px] leading-4 text-center">
+                    {badgeFor(it)}
+                  </span>
+                )}
+              </span>
               <span className="font-label text-label-sm">{it.short}</span>
             </>
           )}

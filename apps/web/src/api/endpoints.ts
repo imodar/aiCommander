@@ -1,6 +1,24 @@
-import type { AgentActivityItem, AgentDefinition, AgentView, CreateProjectInput, Message, OpenSessionInput, Project, Session } from "@aicommander/contracts";
-import { get, getObserved, post, request, seg } from "./client";
-import type { AppendMessageRequest, LoginRequest, MeResponse, RuntimeRegistryView } from "./types";
+import type {
+  AgentActivityItem,
+  AgentDefinition,
+  AgentView,
+  Approval,
+  ApprovalSummary,
+  CreateProjectInput,
+  GitHubPull,
+  GitHubRepo,
+  GitHubStatus,
+  Message,
+  OpenSessionInput,
+  Project,
+  ProjectGitHub,
+  RuntimeAssignment,
+  RuntimeHealth,
+  RuntimeRegistry,
+  Session,
+} from "@aicommander/contracts";
+import { del, get, getObserved, post, put, request, seg } from "./client";
+import type { AppendMessageRequest, LoginRequest, MeResponse } from "./types";
 
 export const api = {
   login: (body: LoginRequest) => post<void>("/api/auth/login", body),
@@ -43,8 +61,26 @@ export const api = {
   updateAgent: (id: string, body: { name?: string; description?: string }) => request<AgentDefinition>(`/api/agents/${seg(id)}`, { method: "PATCH", body }).then((r) => r.data),
   deleteAgent: (id: string) => request<void>(`/api/agents/${seg(id)}`, { method: "DELETE" }).then(() => undefined),
 
-  /** Runtime registry (providers, models, who fills which role). 404 until the registry is installed. */
-  runtimes: (signal?: AbortSignal) => getObserved<RuntimeRegistryView>("/api/runtimes", signal),
   setAssignment: (role: string, body: { providerId: string; model: string | null }) =>
     request<unknown>(`/api/runtimes/assignments/${seg(role)}`, { method: "PUT", body }).then((r) => r.data),
+
+  approvalSummary: (signal?: AbortSignal) => getObserved<ApprovalSummary>("/api/approvals/summary", signal),
+  approvals: (pid: string, signal?: AbortSignal) => getObserved<Approval[]>(`/api/projects/${seg(pid)}/approvals`, signal),
+  /** Owner only. argsHash must be the hash shown to the owner; a changed request is refused. */
+  decideApproval: (pid: string, aid: string, decision: "approve" | "reject", argsHash: string, note?: string) =>
+    post<Approval>(`/api/projects/${seg(pid)}/approvals/${seg(aid)}/decision`, { decision, argsHash, ...(note ? { note } : {}) }).then((r) => r.data),
+
+  githubStatus: (signal?: AbortSignal) => getObserved<GitHubStatus>("/api/github/status", signal),
+  githubRepos: (signal?: AbortSignal) => getObserved<GitHubRepo[]>("/api/github/repos", signal),
+  githubPulls: (fullName: string, signal?: AbortSignal) => {
+    const [owner = "", repo = ""] = fullName.split("/");
+    return getObserved<GitHubPull[]>(`/api/github/repos/${seg(owner)}/${seg(repo)}/pulls`, signal);
+  },
+  projectGitHub: (pid: string, signal?: AbortSignal) => getObserved<ProjectGitHub>(`/api/projects/${seg(pid)}/github`, signal),
+
+  runtimes: (signal?: AbortSignal) => getObserved<RuntimeRegistry>("/api/runtimes", signal),
+  testRuntime: (providerId: string) => post<RuntimeHealth>(`/api/runtimes/${seg(providerId)}/test`).then((r) => r.data),
+  assignRuntime: (role: string, providerId: string, model: string | null) =>
+    put<RuntimeAssignment>(`/api/runtimes/assignments/${seg(role)}`, { providerId, model }).then((r) => r.data),
+  unassignRuntime: (role: string) => del<void>(`/api/runtimes/assignments/${seg(role)}`),
 };

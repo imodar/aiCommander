@@ -40,6 +40,7 @@ function useSessionsByProject(projects: Project[] | null) {
 export function Home() {
   const [projects, reload] = useObserved((s) => api.projects(s), []);
   const [servers] = useObserved((s) => api.infra<ServerSummary[]>("servers", s), []);
+  const [approvals] = useObserved((sig) => api.approvalSummary(sig), []);
   const list = projects.state === "ready" ? (projects.data ?? []) : null;
   const sessions = useSessionsByProject(list);
 
@@ -73,7 +74,13 @@ export function Home() {
         ) : (
           <Kpi label="Servers reachable" icon="dns" text="…" />
         )}
-        <Kpi label="Pending approvals" icon="verified_user" value={null} hint="approvals not connected" />
+        {approvals.state === "ready" && approvals.data ? (
+          <Kpi label="Pending approvals" icon="verified_user" value={approvals.data.pending} />
+        ) : approvals.state === "error" ? (
+          <Kpi label="Pending approvals" icon="verified_user" value={null} hint="approvals not reachable" />
+        ) : (
+          <Kpi label="Pending approvals" icon="verified_user" text="…" />
+        )}
       </KpiStrip>
 
       {projects.state === "loading" && <Loading />}

@@ -15,6 +15,13 @@ import { ChangeBus, ProjectFeed } from "./events/feed";
 import { HttpError, toApiError } from "./http/errors";
 import { registerAgents } from "./agents/routes";
 import { registerApiRoutes } from "./routes";
+import { ApprovalService } from "./approvals/service";
+import { registerApprovalRoutes } from "./approvals/routes";
+import { OwnerEvents, registerOwnerEvents } from "./events/owner";
+import { GitHubClient } from "./github/client";
+import { registerGitHubRoutes } from "./github/routes";
+import { RuntimeRegistryService, type RuntimesFile } from "./runtimes/registry";
+import { registerRuntimeRoutes } from "./runtimes/routes";
 
 declare module "fastify" {
   interface FastifyRequest {
@@ -35,6 +42,10 @@ export interface AppDeps {
   advisorRuntimes?: { advisor: Advisor; orchestrator: Orchestrator } | undefined;
   /** Runtime registry lookup for Agent Studio choices (provider and model per agent). */
   runtimeLookup?: RuntimeLookup | undefined;
+  /** Parsed AICOMMANDER_RUNTIMES_FILE (paths only, never keys). */
+  runtimesFile?: RuntimesFile;
+  /** Overridable for tests: outbound fetch for GitHub and provider health checks. */
+  fetch?: typeof fetch;
 }
 
 export interface AppContext {
@@ -47,6 +58,11 @@ export interface AppContext {
   sseHeartbeatMs: number;
   /** Advisor relay, or null when no advisor runtimes are configured. */
   relay: Relay | null;
+  ownerEvents: OwnerEvents;
+  approvals: ApprovalService;
+  runtimes: RuntimeRegistryService;
+  /** null when GitHub is not configured on this server. */
+  github: GitHubClient | null;
   requireScope(req: FastifyRequest, scope: Scope): Principal;
   /** Resolves the signed-in owner from a raw Cookie header without extending the session (for mounted sub-apps). */
   ownerFromCookieHeader(header: string | undefined): { id: string; displayName?: string } | null;
@@ -244,6 +260,10 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
     brain: new BrainService(store, config.importRoots),
     sessions,
     sseHeartbeatMs: deps.sseHeartbeatMs ?? 15_000,
+    ownerEvents: new OwnerEvents(),
+    approvals: new ApprovalService(store, (event, fields) => app.log.info({ audit: event, ...fields }, "approval audit"), deps.now),
+    runtimes: new RuntimeRegistryService(store, deps.runtimesFile ?? { providers: {} }, deps.fetch ? { fetch: deps.fetch } : {}),
+    github: config.github ? new GitHubClient(config.github, deps.fetch ? { fetch: deps.fetch } : {}) : null,
     requireScope,
     ownerFromCookieHeader: (header) => {
       if (!header) return null;
@@ -255,6 +275,10 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
   };
   registerApiRoutes(app, ctx);
   registerAgents(app, ctx, { runtimes: deps.advisorRuntimes, lookup: deps.runtimeLookup });
+  registerApprovalRoutes(app, ctx);
+  registerGitHubRoutes(app, ctx);
+  registerRuntimeRoutes(app, ctx);
+  registerOwnerEvents(app, ctx);
   return { app, ctx };
 }
 

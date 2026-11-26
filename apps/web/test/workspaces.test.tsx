@@ -53,10 +53,36 @@ describe("every workspace in the navigation", () => {
 describe("planned workspaces", () => {
   it("keep their actions disabled and say not connected", async () => {
     handler = (c) => (c.path === `/api/projects/${projectId}` ? json(200, obs(project)) : undefined);
+    renderAt(`/recovery`);
+    await screen.findByRole("heading", { name: "Backup, Recovery & Emergency Controls", level: 1 });
+    expect((screen.getByRole("button", { name: "Create backup" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getAllByText("not connected").length).toBeGreaterThan(0);
+  });
+});
+
+describe("Approval Center", () => {
+  const approval = (state: string) => ({
+    id: `apr_${"a".repeat(24)}`, projectId, action: "github.merge", target: "github:imodar/aiCommander#12", args: { method: "merge" }, argsHash: "b".repeat(64),
+    risk: "high", reason: "Merge the reviewed PR", requestedBy: { kind: "agent", id: "bridge" }, requestedAt: now, expiresAt: "2099-01-01T00:00:00.000Z", state,
+  });
+  it("approves exactly the shown request (sends its hash) and shows the new state", async () => {
+    let state = "pending";
+    handler = (c) => {
+      if (c.path === `/api/projects/${projectId}`) return json(200, obs(project));
+      if (c.path === `/api/projects/${projectId}/approvals` && c.method === "GET") return json(200, obs([approval(state)]));
+      if (c.path.endsWith("/decision")) {
+        state = "approved";
+        return json(200, approval(state));
+      }
+      return undefined;
+    };
+    const user = userEvent.setup();
     renderAt(`/p/${projectId}/approvals`);
     await screen.findByRole("heading", { name: "Approval Center", level: 1 });
-    expect((screen.getByRole("button", { name: "Approve" }) as HTMLButtonElement).disabled).toBe(true);
-    expect(screen.getAllByText("not connected").length).toBeGreaterThan(0);
+    expect(await screen.findByText("Merge the reviewed PR")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: /Approve exactly this/ }));
+    await waitFor(() => expect(calls.find((c) => c.path.endsWith("/decision"))?.body).toEqual({ decision: "approve", argsHash: "b".repeat(64) }));
+    expect(await screen.findByText("Recent decisions")).toBeTruthy();
   });
 });
 
@@ -156,11 +182,18 @@ describe("Connections", () => {
 });
 
 describe("Overview", () => {
-  it("shows pending approvals as Unknown, never zero", async () => {
+  it("shows pending approvals as Unknown, never zero, when the count is unavailable", async () => {
     handler = (c) => (c.path === "/api/projects" ? json(200, obs([project])) : c.path.endsWith("/sessions") ? json(200, obs([session("open")])) : undefined);
     renderAt("/");
     await screen.findByRole("heading", { name: "Overview", level: 1 });
     const tile = await screen.findByText("Pending approvals");
-    expect(within(tile.parentElement!).getByText("Unknown")).toBeTruthy();
+    expect(await within(tile.parentElement!).findByText("Unknown")).toBeTruthy();
+  });
+
+  it("shows the real pending approval count", async () => {
+    handler = (c) => (c.path === "/api/projects" ? json(200, obs([project])) : c.path === "/api/approvals/summary" ? json(200, obs({ pending: 3, byProject: { [projectId]: 3 } })) : c.path.endsWith("/sessions") ? json(200, obs([session("open")])) : undefined);
+    renderAt("/");
+    const tile = await screen.findByText("Pending approvals");
+    expect(await within(tile.parentElement!).findByText("3")).toBeTruthy();
   });
 });

@@ -1,4 +1,5 @@
 import { getWellKnown } from "../api/client";
+import { GitHubConnection } from "../components/GitHub";
 import { PlannedWorkspace } from "../components/Planned";
 import { Badge, Card, Icon, Loading } from "../components/ui";
 import { useEffect, useState } from "react";
@@ -75,13 +76,6 @@ export function Connections() {
           actions: ["Revoke"],
         },
         {
-          title: "GitHub",
-          icon: "merge",
-          shows: ["Repositories, branches, PRs and CI status, read-only first", "Which account and app installation are used"],
-          needs: "a read-only GitHub adapter.",
-          actions: ["Test connection"],
-        },
-        {
           title: "SSH and host bridges",
           icon: "dns",
           shows: ["Host bridges and least-privilege SSH accounts with pinned host keys", "Last reachability check"],
@@ -92,6 +86,7 @@ export function Connections() {
       ]}
     >
       <McpStatus />
+      <GitHubConnection />
     </PlannedWorkspace>
   );
 }

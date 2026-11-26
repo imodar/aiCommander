@@ -2,6 +2,7 @@ import { CommanderStore, isStoreError } from "@aicommander/filestore";
 import { InfraMonitor, loadInfraConfig } from "@aicommander/monitoring";
 import { type RoleAssignment, type RuntimeLookup, SwitchingAdvisor, SwitchingOrchestrator } from "@aicommander/relay";
 import { buildApp } from "./app";
+import { loadRuntimesFile } from "./runtimes/registry";
 import { registerStatic } from "./http/static";
 import { registerInfra } from "./integrations/infra";
 import { mountMcp, readSigningKey } from "./integrations/mcp";
@@ -14,11 +15,12 @@ async function main(): Promise<void> {
   const store = await CommanderStore.open(config.dataRoot);
   const r = store.report;
   const principals = config.servicePrincipalsFile ? await ServicePrincipals.load(config.servicePrincipalsFile) : ServicePrincipals.empty();
+  const runtimesFile = config.runtimesFile ? await loadRuntimesFile(config.runtimesFile) : undefined;
   // Agent Studio choices come from the runtime registry (ctx.runtimes) once it exists; until then the env defaults apply.
   const registry: { current?: RuntimeLookup | undefined } = {};
   const runtimeLookup: RuntimeLookup = { assignmentFor: async (role) => (await registry.current?.assignmentFor(role)) ?? null };
   const advisorRuntimes = runtimesFromEnv(process.env, runtimeLookup);
-  const { app, ctx } = await buildApp({ config, store, principals, advisorRuntimes, runtimeLookup });
+  const { app, ctx } = await buildApp({ config, store, principals, advisorRuntimes, runtimeLookup, ...(runtimesFile ? { runtimesFile } : {}) });
   registry.current = (ctx as { runtimes?: RuntimeLookup }).runtimes;
   if (advisorRuntimes) {
     app.log.info({ advisor: advisorRuntimes.advisor.status(), orchestrator: advisorRuntimes.orchestrator.status() }, "advisor relay enabled; the orchestrator is a local Claude Code session started by Commander");

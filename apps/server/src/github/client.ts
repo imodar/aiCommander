@@ -1,0 +1,235 @@
+import { createSign } from "node:crypto";
+import type { GitHubCheckSummary, GitHubChecks, GitHubPull, GitHubRepo, GitHubStatus, ProjectGitHub } from "@aicommander/contracts";
+import { HttpError } from "../http/errors";
+import { readSecretFile } from "../secrets";
+
+/*
+ * Read-only GitHub adapter. Authenticates with a token file or a GitHub App
+ * (app id + private key file + installation id), all configured on the
+ * server. Only GET requests are made, only to the configured API origin,
+ * redirects are refused, owner/repo names are validated before they reach a
+ * URL, and responses are cached briefly to respect rate limits.
+ */
+
+export type GitHubConfig =
+  | { mode: "token"; tokenFile: string; apiUrl: string }
+  | { mode: "app"; appId: string; privateKeyFile: string; installationId: number; apiUrl: string };
+
+const REPO_RE = /^([A-Za-z0-9-]{1,39})\/([A-Za-z0-9._-]{1,100})$/;
+const SHA_RE = /^[0-9a-f]{40}$/;
+const CACHE_MS = 30_000;
+const MAX_PULLS = 30;
+const MAX_PULLS_WITH_CHECKS = 10;
+
+export function parseRepo(fullName: string): { owner: string; repo: string } {
+  const m = REPO_RE.exec(fullName);
+  if (!m || m[2] === "." || m[2] === ".." ) throw new HttpError(400, "invalid_input", "invalid repository name");
+  return { owner: m[1]!, repo: m[2]! };
+}
+
+/** owner/repo from a git source URI on github.com (https, ssh or git@ form), else null. */
+export function githubRepoFromUri(uri: string): string | null {
+  const m = /^(?:https:\/\/github\.com\/|ssh:\/\/git@github\.com\/|git@github\.com:)([A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}?)(?:\.git)?\/?$/.exec(uri.trim());
+  return m ? m[1]! : null;
+}
+
+function b64url(b: Buffer | string): string {
+  return Buffer.from(b).toString("base64url");
+}
+
+interface Raw {
+  status: number;
+  body: unknown;
+  headers: Headers;
+}
+
+export class GitHubClient {
+  private readonly cache = new Map<string, { at: number; value: Raw }>();
+  private appToken: { token: string; expiresAt: number } | null = null;
+  private lastRate: GitHubStatus["rateLimit"];
+  private readonly origin: string;
+
+  constructor(
+    private readonly config: GitHubConfig,
+    private readonly opts: { fetch?: typeof fetch; now?: () => number; timeoutMs?: number } = {},
+  ) {
+    const u = new URL(config.apiUrl);
+    const loopback = /^(127\.0\.0\.1|localhost|\[::1\])$/.test(u.hostname);
+    if (u.protocol !== "https:" && !(loopback && u.protocol === "http:")) throw new Error("GitHub API URL must be https");
+    this.origin = u.origin + u.pathname.replace(/\/$/, "");
+  }
+
+  private now() {
+    return (this.opts.now ?? Date.now)();
+  }
+
+  private async fetchRaw(path: string, auth: string): Promise<Raw> {
+    let res: Response;
+    try {
+      res = await (this.opts.fetch ?? fetch)(`${this.origin}${path}`, {
+        method: path.includes("/access_tokens") ? "POST" : "GET",
+        headers: { authorization: auth, accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28", "user-agent": "aicommander" },
+        redirect: "error",
+        signal: AbortSignal.timeout(this.opts.timeoutMs ?? 10_000),
+      });
+    } catch (e) {
+      throw new HttpError(502, "unavailable", `GitHub request failed (${(e as Error).name})`, true);
+    }
+    const remaining = res.headers.get("x-ratelimit-remaining");
+    const limit = res.headers.get("x-ratelimit-limit");
+    const reset = res.headers.get("x-ratelimit-reset");
+    if (remaining && limit && reset) this.lastRate = { remaining: Number(remaining), limit: Number(limit), resetAt: new Date(Number(reset) * 1000).toISOString() };
+    const body = await res.json().catch(() => null);
+    return { status: res.status, body, headers: res.headers };
+  }
+
+  private appJwt(key: string): string {
+    const now = Math.floor(this.now() / 1000);
+    const head = b64url(JSON.stringify({ alg: "RS256", typ: "JWT" }));
+    const claims = b64url(JSON.stringify({ iat: now - 60, exp: now + 540, iss: (this.config as { appId: string }).appId }));
+    const sig = createSign("RSA-SHA256").update(`${head}.${claims}`).sign(key);
+    return `${head}.${claims}.${b64url(sig)}`;
+  }
+
+  private async auth(): Promise<string> {
+    if (this.config.mode === "token") return `Bearer ${await readSecretFile(this.config.tokenFile, "GitHub token")}`;
+    if (this.appToken && this.appToken.expiresAt - 5 * 60_000 > this.now()) return `Bearer ${this.appToken.token}`;
+    const key = await readSecretFile(this.config.privateKeyFile, "GitHub App private key", 64 * 1024);
+    const r = await this.fetchRaw(`/app/installations/${this.config.installationId}/access_tokens`, `Bearer ${this.appJwt(key)}`);
+    const b = r.body as { token?: string; expires_at?: string } | null;
+    if (r.status !== 201 || !b?.token) throw new HttpError(502, "unavailable", `GitHub App token request failed (HTTP ${r.status})`, true);
+    this.appToken = { token: b.token, expiresAt: Date.parse(b.expires_at ?? "") || this.now() + 30 * 60_000 };
+    return `Bearer ${b.token}`;
+  }
+
+  private async get(path: string): Promise<Raw> {
+    const hit = this.cache.get(path);
+    if (hit && this.now() - hit.at < CACHE_MS) return hit.value;
+    const r = await this.fetchRaw(path, await this.auth());
+    if (r.status === 401) throw new HttpError(502, "unavailable", "GitHub rejected the configured credential (401)");
+    if (r.status === 403 || r.status === 429) throw new HttpError(503, "unavailable", `GitHub refused the request (HTTP ${r.status}, likely rate limit or missing permission)`, true);
+    if (r.status === 404) throw new HttpError(404, "not_found", "not found on GitHub, or the configured account cannot see it");
+    if (r.status >= 400) throw new HttpError(502, "unavailable", `GitHub answered HTTP ${r.status}`, true);
+    if (this.cache.size > 500) this.cache.clear();
+    this.cache.set(path, { at: this.now(), value: r });
+    return r;
+  }
+
+  async status(): Promise<GitHubStatus> {
+    if (this.config.mode === "token") {
+      const r = await this.get("/user");
+      const scopes = r.headers.get("x-oauth-scopes");
+      return {
+        mode: "token",
+        account: String((r.body as { login?: string }).login ?? "unknown"),
+        ...(scopes !== null ? { scopes: scopes.split(",").map((s) => s.trim()).filter(Boolean) } : {}),
+        ...(this.lastRate ? { rateLimit: this.lastRate } : {}),
+      };
+    }
+    const key = await readSecretFile(this.config.privateKeyFile, "GitHub App private key", 64 * 1024);
+    const r = await this.fetchRaw("/app", `Bearer ${this.appJwt(key)}`);
+    if (r.status !== 200) throw new HttpError(502, "unavailable", `GitHub App lookup failed (HTTP ${r.status})`, true);
+    await this.auth();
+    return { mode: "app", account: String((r.body as { slug?: string }).slug ?? "app"), installationId: this.config.installationId, ...(this.lastRate ? { rateLimit: this.lastRate } : {}) };
+  }
+
+  private static repo(x: Record<string, unknown>): GitHubRepo {
+    return {
+      fullName: String(x.full_name),
+      private: Boolean(x.private),
+      defaultBranch: String(x.default_branch ?? "main"),
+      description: typeof x.description === "string" ? x.description.slice(0, 500) : null,
+      pushedAt: typeof x.pushed_at === "string" ? new Date(x.pushed_at).toISOString() : null,
+      htmlUrl: String(x.html_url),
+      openIssues: Number(x.open_issues_count ?? 0),
+    };
+  }
+
+  async repos(): Promise<GitHubRepo[]> {
+    if (this.config.mode === "token") {
+      const r = await this.get("/user/repos?per_page=100&sort=pushed");
+      return (r.body as Array<Record<string, unknown>>).map(GitHubClient.repo);
+    }
+    const r = await this.get("/installation/repositories?per_page=100");
+    return ((r.body as { repositories?: Array<Record<string, unknown>> }).repositories ?? []).map(GitHubClient.repo);
+  }
+
+  async repo(fullName: string): Promise<GitHubRepo> {
+    const { owner, repo } = parseRepo(fullName);
+    return GitHubClient.repo((await this.get(`/repos/${owner}/${repo}`)).body as Record<string, unknown>);
+  }
+
+  async checks(fullName: string, sha: string): Promise<GitHubChecks> {
+    const { owner, repo } = parseRepo(fullName);
+    if (!SHA_RE.test(sha)) throw new HttpError(400, "invalid_input", "invalid commit sha");
+    const [runs, status] = await Promise.all([
+      this.get(`/repos/${owner}/${repo}/commits/${sha}/check-runs?per_page=100`),
+      this.get(`/repos/${owner}/${repo}/commits/${sha}/status`),
+    ]);
+    const checks: GitHubChecks["checks"] = [];
+    for (const c of ((runs.body as { check_runs?: Array<Record<string, unknown>> }).check_runs ?? [])) {
+      checks.push({ name: String(c.name), kind: "check-run", status: String(c.status), conclusion: typeof c.conclusion === "string" ? c.conclusion : null, url: typeof c.html_url === "string" ? c.html_url : null });
+    }
+    for (const s of ((status.body as { statuses?: Array<Record<string, unknown>> }).statuses ?? [])) {
+      const st = String(s.state);
+      checks.push({ name: String(s.context), kind: "status", status: st === "pending" ? "in_progress" : "completed", conclusion: st === "pending" ? null : st, url: typeof s.target_url === "string" ? s.target_url : null });
+    }
+    return { sha, checks, summary: summarize(checks) };
+  }
+
+  async pulls(fullName: string): Promise<GitHubPull[]> {
+    const { owner, repo } = parseRepo(fullName);
+    const r = await this.get(`/repos/${owner}/${repo}/pulls?state=open&per_page=${MAX_PULLS}&sort=updated&direction=desc`);
+    const pulls: GitHubPull[] = (r.body as Array<Record<string, unknown>>).map((p) => {
+      const head = p.head as Record<string, unknown>;
+      const base = p.base as Record<string, unknown>;
+      return {
+        number: Number(p.number),
+        title: String(p.title).slice(0, 300),
+        author: String((p.user as { login?: string } | null)?.login ?? "unknown"),
+        draft: Boolean(p.draft),
+        headRef: String(head.ref),
+        headSha: String(head.sha),
+        baseRef: String(base.ref),
+        updatedAt: new Date(String(p.updated_at)).toISOString(),
+        htmlUrl: String(p.html_url),
+      };
+    });
+    await Promise.all(
+      pulls.slice(0, MAX_PULLS_WITH_CHECKS).map(async (p) => {
+        if (!SHA_RE.test(p.headSha)) return;
+        p.checks = (await this.checks(fullName, p.headSha).catch(() => null))?.summary;
+        if (!p.checks) delete p.checks;
+      }),
+    );
+    return pulls;
+  }
+
+  async branchHead(fullName: string, branch: string): Promise<string | null> {
+    const { owner, repo } = parseRepo(fullName);
+    if (!/^[A-Za-z0-9._/-]{1,200}$/.test(branch) || branch.includes("..")) return null;
+    const r = await this.get(`/repos/${owner}/${repo}/commits/${branch.split("/").map(encodeURIComponent).join("/")}`).catch(() => null);
+    const sha = (r?.body as { sha?: string } | null)?.sha;
+    return sha && SHA_RE.test(sha) ? sha : null;
+  }
+
+  async project(fullName: string): Promise<ProjectGitHub> {
+    const repo = await this.repo(fullName);
+    const [pulls, head] = await Promise.all([this.pulls(fullName), this.branchHead(fullName, repo.defaultBranch)]);
+    const defaultBranchChecks = head ? await this.checks(fullName, head).catch(() => null) : null;
+    return { repo, pulls, defaultBranchChecks };
+  }
+}
+
+export function summarize(checks: GitHubChecks["checks"]): GitHubCheckSummary {
+  const failing: string[] = [];
+  const pending: string[] = [];
+  let neutral = 0;
+  for (const c of checks) {
+    if (c.status !== "completed") pending.push(c.name);
+    else if (["failure", "error", "timed_out", "cancelled", "action_required", "startup_failure"].includes(c.conclusion ?? "")) failing.push(c.name);
+    else if (c.conclusion !== "success") neutral++;
+  }
+  const state = checks.length === 0 ? "none" : failing.length ? "failure" : pending.length ? "pending" : neutral === checks.length ? "neutral" : "success";
+  return { state, total: checks.length, failing: failing.slice(0, 50), pending: pending.slice(0, 50) };
+}
