@@ -1,0 +1,5 @@
+{
+  "servers": [
+    { "id": "main", "displayName": "Main host", "bridge": "unix:/run/aicommander-bridge/bridge.sock", "tokenFile": "/run/secrets/bridge_token" }
+  ]
+}
