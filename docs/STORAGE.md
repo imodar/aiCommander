@@ -12,50 +12,89 @@ Status: implemented and tested locally. Not yet wired to an HTTP/SSE server.
 ## On-disk layout
 
 ```text
-<data root>/
-  system/writer.lock                              exclusive single-writer lock
+<data root>/                                      must be chmod 700 (refused if group/other-writable)
+  system/locks/writer.<generation>.lock           single-writer lock
   system/quarantine/                              torn tails and corrupt projections, preserved
-  projects/<prj>/events/project.jsonl             AUTHORITATIVE  stream project/<prj>
+  projects/<prj>/events/project.jsonl             AUTHORITATIVE  project lifecycle + operation intent/result
   projects/<prj>/project.json                     projection (rebuildable)
-  projects/<prj>/sessions/<ses>/events.jsonl      AUTHORITATIVE  session/<ses>/events
-  projects/<prj>/sessions/<ses>/messages.jsonl    AUTHORITATIVE  session/<ses>/messages
+  projects/<prj>/sessions/<ses>/events.jsonl      AUTHORITATIVE  session lifecycle, status, runtime bindings
+  projects/<prj>/sessions/<ses>/messages.jsonl    AUTHORITATIVE  messages, delivery changes
   projects/<prj>/sessions/<ses>/session.json      projection (rebuildable)
   projects/<prj>/{brain,checkpoints}/<name>.md    Markdown documents (atomic replace)
 ```
 
-## Guarantees and how they are met
+## Durability guarantees (what is and is not claimed)
 
-- **One writer.** `system/writer.lock` is created with `O_EXCL`. A lock left by a dead pid on the same host is taken over; a live pid, another host, or an unreadable lock is never broken without the operator passing the exact `breakLockToken`. Before every write the store checks the lock file's inode still matches, so a writer whose lock was replaced stops writing (`LOCK_LOST`).
-- **Safe filesystem.** On Linux the root must be on ext4/xfs/btrfs/zfs/f2fs. NFS, SMB, FUSE mounts, tmpfs etc. are refused (`UNSAFE_FILESYSTEM`).
-- **One commit point per command.** Each command appends exactly one event to exactly one log, and resolves only after `fdatasync`. That is the acknowledgement. Projections are written afterwards and record `projectedThrough`; if they lag after a crash they are rebuilt by replay on open.
-- **Atomic snapshots.** temp file (`O_EXCL`, 0600) → fsync → rename → fsync parent dir. Leftover `.tmp.*` files are deleted on open.
-- **Checksummed JSONL.** Line format `{"seq":n,"sha256":"<hex of data bytes>","data":{...}}`. On open:
-  - bytes after the last newline (or a trailing NUL run) are an unacknowledged torn write: copied to `system/quarantine/`, then truncated;
-  - any complete line with a bad checksum, bad JSON, schema mismatch, sequence gap or wrong stream is corruption: the store **refuses to open** and changes nothing.
-- **Idempotent retries.** Clients may send their own message id. Same id + same content returns the stored message (`duplicate: true`); same id + different content is `CONFLICT`.
-- **Path safety.** Paths are built only from validated segments (ids, fixed names); symlinks anywhere under the root, a symlinked root, and unexpected entries under `projects/` are refused. Files 0600, directories 0700. Size limits on records, logs, snapshots and text.
+| Event | Guarantee | Evidence |
+|---|---|---|
+| Process crash (`kill -9`, OOM kill, `docker kill`) | No acknowledged write is lost; no partial record or snapshot is ever read back; projections recover by replay | crash tests (kill at 7 write boundaries + random kills), Docker runs below |
+| Power loss / kernel panic | **Not proven.** The code issues the syscalls POSIX requires (data fsync before ack, rename + parent-dir fsync); on ext4/xfs with honest disks that is what those filesystems document as sufficient. We have not tested it with a fault-injecting block device, and a disk that lies about its write cache defeats it. | syscall trace below |
+| Disk damage / manual edits | Detected (checksum, sequence, schema, stream checks); store refuses to open; nothing is auto-repaired except an unacknowledged torn tail, which is preserved in quarantine | damage tests |
 
-## Tests (54, all passing)
+"Acknowledged" means `appendMessage`, `beginOperation` etc. resolved. They resolve only after `fdatasync` on the log (and, for a new file, an fsync of its directory).
 
-`npm install && npm run check`
+## Verification (owner checklist, 2026-11-26)
 
-- `contracts.test.ts` (10): id format/order, strict objects, UTC timestamps, byte-based text limit, https-only refs, event discrimination, `Observed` unknown state.
-- `store.test.ts` (21): CRUD, slug conflict, idempotency, delivery events, closed/archived rules, cross-project isolation, 50 concurrent appends gapless, size limits, symlink escape, permissions, tmpfs refusal, projection rebuild.
-- `crash.test.ts` (23): a separate writer process SIGKILLs itself at each write boundary (mid-write, after write, after fsync, between commit and projection, three points inside the snapshot write) during append / create / update / open-session; 8 rounds of `kill -9` at random moments while appending (every acknowledged message survives, no gaps or duplicates); 6 rounds while rewriting a Markdown doc (always one complete version); torn tail, NUL tail, mid-file corruption, reordered records; lock held by a live process, stale lock takeover, foreign-host lock, lock replaced while running.
+1. **fsync and atomic replacement.** `scripts/verify-fsync.sh` straces one append and one document write. Output: [evidence/fsync-trace.txt](evidence/fsync-trace.txt). Order observed: append `pwrite64` → `fdatasync` → (projection) temp `openat O_EXCL` → `pwrite64` → `fsync` → `rename` → `fsync(dir)` → acknowledged.
+2. **Stale-lock recovery, no concurrent writers.** Lock is now a sequence of generation files created with `O_EXCL`; exactly one process can create any generation, nothing is renamed over a lock. A writer verifies before every mutation that its generation file is intact and no newer one exists (fencing). Staleness = pid dead **or** pid reused by a different process (start time from `/proc/<pid>/stat` differs). Tests: 8 processes starting at the same instant → exactly 1 writer; 8 processes racing to take over the same stale lock → exactly 1 writer (repeated 8×). *The first version of the lock failed this race (3 writers); that is what prompted the redesign.*
+3. **Durable acknowledgement.** See table above and the trace; every crash-test assertion checks that everything acknowledged before the kill is present after reopen.
+4. **Recovery after interrupted operations.** Crash at each boundary of append, create-project, update-project, open-session and begin-operation; torn tail, NUL tail, corrupt line, reordered lines, corrupt projection.
+5. **No duplicate external side effects.** `beginOperation` writes `operation.intent` (with a required idempotency key) *before* the effect. A second call with the same key never writes a second intent; it returns the existing one with its state. After a crash, `unresolvedOperations()` lists intents with no definitive result (`pending` or `unknown`); the caller must reconcile those with the external system, never re-run them blindly. Crash test: kill right after the intent is durable → reopen shows it pending, retry returns the same operation, exactly one intent on disk.
+6. **Permissions and secret isolation.** Files 0600, directories 0700 regardless of umask (tested with umask 0); data root refused if group/other-writable; symlinks anywhere under the root refused. The store has no secret fields or APIs: contracts carry references only, and secrets must live in separate storage (SECURITY.md). Redaction of secrets in message content is the backend's job before calling the store; the store does not inspect content.
 
-**Limit of these tests:** `kill -9` proves process-crash safety. It cannot simulate power loss or a lying disk cache; the torn-write and NUL-tail cases are simulated by writing the bytes directly. A power-loss test would need a fault-injecting block device (e.g. dm-flakey) and is not done.
+## Docker deployment (verified with Docker 29.9, node:22.12-bookworm-slim)
 
-## Guesses to confirm (marked `GUESS` in code)
+| Data location inside the container | Detected | Store |
+|---|---|---|
+| named volume (`-v aic-data:/data`) | ext4 (host fs) | accepted |
+| bind mount of a host ext4 dir | ext4 | accepted |
+| container writable layer | overlay | refused `UNSAFE_FILESYSTEM` |
+| `--tmpfs` | tmpfs | refused |
 
-1. Actor kinds: `owner | agent | service | external`.
-2. Message kinds: `chat | instruction | status | system`; delivery states `persisted | dispatched | delivered | failed | unknown`.
-3. Project status `active | paused | archived`; archived blocks new sessions and messages, paused does not.
-4. Source refs are read-only by construction (`readOnly: true` literal).
-5. Runtime names are free tokens (`claude-code`, `codex`, ...) until there is an adapter registry.
-6. Trusted filesystem list.
+Also verified: two containers on the same volume → second refused `LOCKED`; holder killed with `docker kill` and the app restarted as PID 1 again → stale lock taken over (this needed the pid-reuse check; before it, a PID-1 app would have been locked out permanently); restarted container with a **new hostname** → refused `LOCKED` (by design: a lock from another host is never broken automatically).
+
+So in Compose:
+
+```yaml
+services:
+  server:
+    hostname: aicommander          # stable, so a crashed writer's lock can be recovered
+    volumes:
+      - aic-data:/data             # named volume or ext4/xfs bind mount; never the container layer
+volumes:
+  aic-data: {}
+```
+
+and make `/data` owned by the app user with mode 700. Docker Desktop on macOS/Windows bind mounts (virtiofs/grpcfuse) are refused; use a named volume there. Only one server replica may mount the volume.
+
+Trusted list (conservative): ext4, ext3, xfs, btrfs, zfs, f2fs. Everything else is refused unless a test passes `allow-untrusted-for-tests`.
+
+## Session and project status (owner rulings)
+
+Implemented in `packages/contracts/src/policy.ts`; the store calls it on every write. Effective status = stricter of project and session.
+
+| Write class | open | paused | archived / closed |
+|---|---|---|---|
+| conversation (chat/instruction messages, new sessions) | ✓ | ✓ | ✗ |
+| dispatch (`beginOperation`) | ✓ | only with `dispatchAuthorized` | ✗ |
+| result (status/system message with `correlationId`, delivery changes, `completeOperation`) | ✓ | ✓ | ✓ |
+| checkpoint | ✓ | ✓ | ✓ (my call: never block saving recoverable work) |
+| audit | ✓ | ✓ | ✓ (no audit stream yet) |
+
+Actor, message and delivery kinds stay as proposed: provisional, versioned via `schemaVersion`; adding a value is a backwards-compatible change.
+
+## Tests
+
+`npm install && npm run check` (typecheck + 71 tests). Crash and race tests spawn real separate Node processes.
+
+- `contracts.test.ts`: ids, strict objects, timestamps, limits, event discrimination, `Observed`, write policy matrix.
+- `store.test.ts`: functional behaviour, isolation, limits, symlinks, permissions, tmpfs refusal, projection rebuild.
+- `policy.test.ts`: paused/archived rules, operation idempotency and reconciliation, root permissions, umask.
+- `crash.test.ts`: kill at every write boundary, random kills, on-disk damage, lock races and fencing, pid reuse, interrupted operations.
 
 ## Known follow-ups
 
 - Log segmentation/rotation: a single log is capped at 64 MiB and loaded into memory on open.
-- A lock left by a *different hostname* (e.g. container recreated with a new hostname) needs the operator token. If deployment keeps a stable hostname this never triggers; otherwise we should pin the hostname in Compose.
-- Not built here: queue/operations store, approvals, audit stream, backups, SSE server. The `operation.intent`/`operation.result` event types are in the contract for the queue to use.
+- A lock left by a different hostname needs the operator `breakLockToken`; pin `hostname:` in Compose (above).
+- Not built here: the job queue itself (leases, attempts), approvals, audit stream, backups. Operation intent/result is the primitive the queue should use.
+- Power-loss testing with a fault-injecting block device.

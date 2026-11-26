@@ -23,6 +23,20 @@ function crash(point: CrashPoint) {
 const out = (s: string) => process.stdout.write(s + "\n");
 
 async function main() {
+  if (env.MODE === "race") {
+    // Everyone waits for the same wall-clock instant, then tries to become the writer.
+    const at = Number(env.START_AT);
+    while (Date.now() < at) await new Promise((r) => setTimeout(r, 1));
+    try {
+      const s = await CommanderStore.open(root, { filesystemPolicy: "allow-untrusted-for-tests" });
+      out(`WRITER ${process.pid}`);
+      await new Promise((r) => setTimeout(r, 1500)); // hold while the others try
+      await s.close();
+    } catch (e) {
+      out(`REFUSED ${(e as { code?: string }).code ?? e}`);
+    }
+    return;
+  }
   const store = await CommanderStore.open(root, {
     filesystemPolicy: "allow-untrusted-for-tests",
     ...(crashAt ? { crash } : {}),
@@ -45,6 +59,9 @@ async function main() {
       } else if (env.OP === "open-session") {
         const s = await store.openSession(projectId, { title: "Crash session" }, owner);
         out(`ACK ${s.id}`);
+      } else if (env.OP === "begin-operation") {
+        const r = await store.beginOperation(projectId, { action: "agent.send", payloadHash: "c".repeat(64), idempotencyKey: env.KEY ?? "op-key" }, owner);
+        out(`ACK ${r.operation.intent.payload.operationId}`);
       } else if (env.OP === "append") {
         const r = await store.appendMessage(projectId, sessionId, {
           id: env.MESSAGE_ID as MessageId,

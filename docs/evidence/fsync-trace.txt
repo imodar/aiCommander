@@ -1,0 +1,23 @@
+write(2, "@@MARK append-begin\n", 20) = 20
+openat(AT_FDCWD, "<root>/projects/prj_01M8BQH3KAHS2HF3FSVTNG9BJ4/project.json", O_RDONLY|O_CLOEXEC) = 30
+openat(AT_FDCWD, "<root>/projects/prj_01M8BQH3KAHS2HF3FSVTNG9BJ4/sessions/ses_01M8BQH3MMZMZ84GRH1FSWK361/session.json", O_RDONLY|O_CLOEXEC) 
+pwrite64(29, "{\"seq\":2,\"sha256\":\"2baba6c450212"..., 799, 800) = 799
+fdatasync(29)                     = 0
+openat(AT_FDCWD, "<root>/projects/prj_01M8BQH3KAHS2HF3FSVTNG9BJ4/sessions/ses_01M8BQH3MMZMZ84GRH1FSWK361/session.json", O_RDONLY|O_CLOEXEC) 
+openat(AT_FDCWD, "<root>/projects/prj_01M8BQH3KAHS2HF3FSVTNG9BJ4/sessions/ses_01M8BQH3MMZMZ84GRH1FSWK361/.tmp.session.json.27e23c057d21", O_
+pwrite64(30, "{\n  \"schemaVersion\": 1,\n  \"kind\""..., 570, 0) = 570
+fsync(30)                         = 0
+rename("<root>/projects/prj_01M8BQH3KAHS2HF3FSVTNG9BJ4/sessions/ses_01M8BQH3MMZMZ84GRH1FSWK361/.tmp.session.json.27e23c057d21", "<root>/proj
+openat(AT_FDCWD, "<root>/projects/prj_01M8BQH3KAHS2HF3FSVTNG9BJ4/sessions/ses_01M8BQH3MMZMZ84GRH1FSWK361", O_RDONLY|O_CLOEXEC) = 30
+fsync(30)                         = 0
+write(2, "@@MARK append-acked\n", 20) = 20
+openat(AT_FDCWD, "<root>/projects/prj_01M8BQH3KAHS2HF3FSVTNG9BJ4/project.json", O_RDONLY|O_CLOEXEC) = 30
+openat(AT_FDCWD, "<root>/projects/prj_01M8BQH3KAHS2HF3FSVTNG9BJ4", O_RDONLY|O_CLOEXEC) = 30
+fsync(30)                         = 0
+openat(AT_FDCWD, "<root>/projects/prj_01M8BQH3KAHS2HF3FSVTNG9BJ4/brain/.tmp.doc.md.21aec96cd54d", O_WRONLY|O_CREAT|O_EXCL|O_TRUNC|O_CLOEXEC,
+pwrite64(30, "# traced\n", 9, 0)  = 9
+fsync(30)                         = 0
+rename("<root>/projects/prj_01M8BQH3KAHS2HF3FSVTNG9BJ4/brain/.tmp.doc.md.21aec96cd54d", "<root>/projects/prj_01M8BQH3KAHS2HF3FSVTNG9BJ4/brai
+openat(AT_FDCWD, "<root>/projects/prj_01M8BQH3KAHS2HF3FSVTNG9BJ4/brain", O_RDONLY|O_CLOEXEC) = 30
+fsync(30)                         = 0
+write(2, "@@MARK doc-done\n", 16) = 16

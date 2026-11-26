@@ -1,4 +1,4 @@
-export { CommanderStore, type AppendMessageResult, type RecoveryReport } from "./commander";
+export { CommanderStore, type AppendMessageResult, type RecoveryReport, type OperationState } from "./commander";
 export { FileStore, DEFAULT_LIMITS, type FileStoreOptions, type StoreLimits, type OpenReport } from "./store";
 export { AppendLog, encodeLine, type LogRecord, type LogRecovery } from "./log";
 export { WriterLock, type LockInfo } from "./lock";

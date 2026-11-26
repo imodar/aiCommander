@@ -11,6 +11,8 @@ import {
   streamKind,
   streams,
   ulid,
+  decideWrite,
+  effectiveStatus,
 } from "../src/index";
 import { z } from "zod";
 
@@ -80,14 +82,14 @@ describe("event envelope", () => {
       id: newId("event"),
       stream: streams.sessionEvents(sessionId),
       seq: 1,
-      type: "session.closed",
+      type: "session.status_changed",
       projectId: newId("project"),
       occurredAt: ts,
       recordedAt: ts,
       actor,
-      payload: { sessionId },
+      payload: { sessionId, to: "closed" },
     };
-    expect(EventEnvelope.parse(e).type).toBe("session.closed");
+    expect(EventEnvelope.parse(e).type).toBe("session.status_changed");
     expect(EventEnvelope.safeParse({ ...e, payload: { sessionId: "nope" } }).success).toBe(false);
     expect(EventEnvelope.safeParse({ ...e, type: "session.deleted" }).success).toBe(false);
     expect(EventEnvelope.safeParse({ ...e, seq: 0 }).success).toBe(false);
@@ -105,5 +107,29 @@ describe("observed wrapper", () => {
     const schema = Observed(z.object({ cpu: z.number() }));
     const r = schema.parse({ data: null, source: "adapter:docker", observedAt: ts, freshness: "unknown", confidence: "unknown", capability: "unsupported", errors: [{ code: "unsupported", message: "no metrics", retryable: false }] });
     expect(r.data).toBeNull();
+  });
+});
+
+describe("pause/archive write policy (owner rulings)", () => {
+  it("takes the stricter of project and session status", () => {
+    expect(effectiveStatus("active", "open")).toBe("open");
+    expect(effectiveStatus("paused", "open")).toBe("paused");
+    expect(effectiveStatus("active", "archived")).toBe("archived");
+    expect(effectiveStatus("archived", "paused")).toBe("archived");
+    expect(effectiveStatus("active", "closed")).toBe("archived");
+  });
+  it("paused: everything but unauthorized dispatch", () => {
+    expect(decideWrite("paused", "conversation").allowed).toBe(true);
+    expect(decideWrite("paused", "result").allowed).toBe(true);
+    expect(decideWrite("paused", "checkpoint").allowed).toBe(true);
+    expect(decideWrite("paused", "audit").allowed).toBe(true);
+    expect(decideWrite("paused", "dispatch").allowed).toBe(false);
+    expect(decideWrite("paused", "dispatch", { dispatchAuthorized: true }).allowed).toBe(true);
+  });
+  it("archived: no conversation or dispatch, even if authorized; results and audit still land", () => {
+    expect(decideWrite("archived", "conversation").allowed).toBe(false);
+    expect(decideWrite("archived", "dispatch", { dispatchAuthorized: true }).allowed).toBe(false);
+    expect(decideWrite("archived", "result").allowed).toBe(true);
+    expect(decideWrite("archived", "audit").allowed).toBe(true);
   });
 });
