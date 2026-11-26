@@ -10,13 +10,13 @@ import {
   type Session,
   type SessionId,
 } from "@aicommander/contracts";
-import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useReducer, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { ApiRequestError } from "../api/client";
 import { api } from "../api/endpoints";
 import { useActor } from "../auth/AuthContext";
 import { Badge, Button, Card, ErrorState, Icon, Loading, ObservedMeta, StateBox, type Tone } from "../components/ui";
-import { deliveryLabel, mergeServerMessages, PendingDelivery, replaceSnapshot, upsertLocal, type ChatItem } from "../lib/chat";
+import { chatReducer, deliveryLabel, initialChat, type ChatItem } from "../lib/chat";
 import { bytes, clockTime, relativeTime } from "../lib/format";
 import { useObserved, useProjectEvents } from "../lib/hooks";
 
@@ -203,16 +203,24 @@ function actorName(a: ActorRef) {
 
 function Conversation({ projectId, session }: { projectId: ProjectId; session: Session }) {
   const me = useActor();
-  const [items, setItems] = useState<ChatItem[]>([]);
-  const pendingDelivery = useRef(new PendingDelivery());
-  const merge = useCallback((cur: ChatItem[], msgs: Message[]) => pendingDelivery.current.flush(mergeServerMessages(cur, msgs)), []);
-  const [snap, reloadSnap] = useObserved((s) => api.messages(projectId, session.id, s), [projectId, session.id]);
+  const [chat, dispatch] = useReducer(chatReducer, initialChat);
+  const items = chat.items;
+  // Counts live delivery events as they arrive (in handlers, never in reducers),
+  // so a snapshot knows which events it may predate.
+  const rx = useRef(0);
+  const [snap, reloadSnap] = useObserved(
+    (s) => {
+      const startedRx = rx.current;
+      return api.messages(projectId, session.id, s).then((o) => ({ ...o, data: { messages: o.data ?? [], startedRx } }));
+    },
+    [projectId, session.id],
+  );
   const bottom = useRef<HTMLDivElement>(null);
   const stickToBottom = useRef(true);
   const scroller = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (snap.state === "ready") setItems((cur) => pendingDelivery.current.flush(replaceSnapshot(cur, snap.data ?? [])));
+    if (snap.state === "ready" && snap.data) dispatch({ type: "snapshot", messages: snap.data.messages, startedRx: snap.data.startedRx });
   }, [snap]);
 
   const msgStream = streams.sessionMessages(session.id);
@@ -220,8 +228,9 @@ function Conversation({ projectId, session }: { projectId: ProjectId; session: S
     onItem: (i) => {
       if (i.kind !== "platform" || i.event.stream !== msgStream) return;
       const ev = i.event;
-      if (ev.type === "message.appended") setItems((cur) => merge(cur, [ev.payload.message]));
-      else if (ev.type === "message.delivery_changed") setItems((cur) => pendingDelivery.current.apply(cur, ev.payload.messageId, ev.payload.to));
+      if (ev.type === "message.appended") dispatch({ type: "appended", message: ev.payload.message, seq: ev.seq, rx: ++rx.current });
+      else if (ev.type === "message.delivery_changed")
+        dispatch({ type: "delivery", event: { id: ev.payload.messageId, to: ev.payload.to, seq: ev.seq, rx: ++rx.current } });
     },
     onResync: reloadSnap,
   });
@@ -247,7 +256,8 @@ function Conversation({ projectId, session }: { projectId: ProjectId; session: S
         deliveryState: "persisted",
       };
       stickToBottom.current = true;
-      setItems((cur) => upsertLocal(cur, { local: true, status: "sending", message }));
+      dispatch({ type: "local", item: { local: true, status: "sending", message } });
+      const startedRx = rx.current;
       try {
         // Same id on retry: the server returns the stored copy instead of writing a duplicate.
         const saved = await api.appendMessage(projectId, session.id, {
@@ -256,13 +266,13 @@ function Conversation({ projectId, session }: { projectId: ProjectId; session: S
           kind: message.kind,
           content: message.content,
         });
-        setItems((cur) => merge(cur, [saved]));
+        dispatch({ type: "snapshot", messages: [saved], startedRx });
       } catch (err) {
         const msg = err instanceof ApiRequestError ? err.message : String(err);
-        setItems((cur) => upsertLocal(cur, { local: true, status: "failed", error: msg, message }));
+        dispatch({ type: "local", item: { local: true, status: "failed", error: msg, message } });
       }
     },
-    [me, merge, projectId, session.id],
+    [me, projectId, session.id],
   );
 
   const participants = session.participants.filter((p) => !(p.kind === me.kind && p.id === me.id));

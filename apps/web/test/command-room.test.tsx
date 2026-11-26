@@ -92,8 +92,12 @@ describe("Command Room", () => {
 
     // Delivery change arrives before the message itself: it must not be lost.
     const early = message({ sender: advisor, content: { type: "text", text: "Early delivery." } });
-    es.emit("message.delivery_changed", { ...appended(early), type: "message.delivery_changed", payload: { messageId: early.id, to: "delivered" } }, "cur-2");
-    es.emit("message.appended", appended(early), "cur-3");
+    // The append is recorded first (lower seq) but its delivery change reaches the client first.
+    const earlyAppend = appended(early);
+    const earlyDelivered = { ...appended(early), type: "message.delivery_changed", payload: { messageId: early.id, to: "delivered" } };
+    expect(earlyDelivered.seq).toBeGreaterThan(earlyAppend.seq);
+    es.emit("message.delivery_changed", earlyDelivered, "cur-2");
+    es.emit("message.appended", earlyAppend, "cur-3");
     const card = (await within(convo).findByText("Early delivery.")).closest("article")!;
     expect(within(card as HTMLElement).getByText("Delivered")).toBeTruthy();
   });

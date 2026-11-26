@@ -9,80 +9,127 @@ const order = (a: ChatItem, b: ChatItem) =>
   a.message.timestamp < b.message.timestamp ? -1 : a.message.timestamp > b.message.timestamp ? 1 : a.message.id < b.message.id ? -1 : 1;
 
 /*
- * Merge rules. The snapshot (GET messages) and the live stream (SSE) race:
- * an SSE event can arrive while an older snapshot is in flight, or after a
- * newer one. Both are applied with order-independent rules so whichever
- * lands last cannot lose data:
+ * Conversation state as a pure reducer (safe under React StrictMode, which
+ * runs updaters twice). Inputs race: the snapshot (GET messages), the send
+ * acknowledgement (POST), and the live stream (SSE) can land in any order.
+ *
  *  - Messages are append-only, so the set of server messages is a union.
- *    A snapshot never removes a message we already received.
- *  - Delivery state only moves forward (rank below); an older copy cannot
- *    downgrade it. Same-rank terminal states keep the later one.
+ *    Nothing ever removes a message we already received.
+ *  - Delivery state follows event order, not a fixed rank: delivery can go
+ *    failed -> dispatched on a retry. Every live event carries the stream
+ *    sequence number of session/<sid>/messages; a change applies only if its
+ *    seq is newer than the last one applied to that message.
+ *  - Snapshots and POST responses carry no sequence number. They reflect
+ *    every event the server had recorded when they were read, so they win
+ *    over events received before the request started, and events received
+ *    after it started are re-applied on top in seq order. If one of those is
+ *    older than the snapshot, the newer event follows on the stream, so the
+ *    state converges; a stream gap triggers a fresh snapshot (onResync).
+ *  - Delivery changes for a message not known yet stay in the event log and
+ *    are applied once the message arrives.
  */
-const deliveryRank: Record<DeliveryState, number> = { persisted: 0, dispatched: 1, unknown: 2, delivered: 3, failed: 3 };
 
-function newer(cur: DeliveryState, next: DeliveryState): DeliveryState {
-  return deliveryRank[next] >= deliveryRank[cur] ? next : cur;
+export interface DeliveryEvent {
+  id: MessageId;
+  to: DeliveryState;
+  /** Stream sequence number (session/<sid>/messages). */
+  seq: number;
+  /** Local receive counter, to tell which events a snapshot may predate. */
+  rx: number;
 }
 
-/** Server copies win over local placeholders with the same id; delivery never regresses. */
-export function mergeServerMessages(items: ChatItem[], incoming: Message[]): ChatItem[] {
-  const byId = new Map<string, ChatItem>(items.map((i) => [i.message.id, i]));
-  for (const m of incoming) {
-    const prev = byId.get(m.id);
-    const deliveryState = prev && !prev.local ? newer(prev.message.deliveryState, m.deliveryState) : m.deliveryState;
-    byId.set(m.id, { local: false, message: { ...m, deliveryState } });
+export interface ChatState {
+  readonly items: readonly ChatItem[];
+  /** Last applied stream seq per message. */
+  readonly seqOf: Readonly<Record<string, number>>;
+  /** Recent delivery events, oldest first. */
+  readonly log: readonly DeliveryEvent[];
+}
+
+export type ChatAction =
+  /** GET messages or a POST acknowledgement; `startedRx` = receive counter when the request began. */
+  | { type: "snapshot"; messages: readonly Message[]; startedRx: number }
+  | { type: "appended"; message: Message; seq: number; rx: number }
+  | { type: "delivery"; event: DeliveryEvent }
+  | { type: "local"; item: ChatItem & { local: true } };
+
+export const initialChat: ChatState = { items: [], seqOf: {}, log: [] };
+
+const LOG_LIMIT = 2000;
+
+function withServer(items: readonly ChatItem[], m: Message): ChatItem[] {
+  let found = false;
+  const out = items.map((i) => {
+    if (i.message.id !== m.id) return i;
+    found = true;
+    return { local: false as const, message: m };
+  });
+  if (!found) out.push({ local: false, message: m });
+  return out.sort(order);
+}
+
+/** Apply logged events for `ids` that pass `pick`, newest seq per message, if newer than what is applied. */
+function replay(state: ChatState, ids: ReadonlySet<string>, pick: (e: DeliveryEvent) => boolean): ChatState {
+  const latest = new Map<string, DeliveryEvent>();
+  for (const e of state.log) {
+    if (!ids.has(e.id) || !pick(e)) continue;
+    const cur = latest.get(e.id);
+    if (!cur || e.seq > cur.seq) latest.set(e.id, e);
   }
-  return [...byId.values()].sort(order);
+  if (latest.size === 0) return state;
+  const seqOf = { ...state.seqOf };
+  const items = state.items.map((i) => {
+    const e = latest.get(i.message.id);
+    if (!e || i.local) return i;
+    seqOf[e.id] = Math.max(seqOf[e.id] ?? 0, e.seq);
+    return { ...i, message: { ...i.message, deliveryState: e.to } };
+  });
+  return { ...state, items, seqOf };
 }
 
-/** Apply a (re)loaded snapshot: union with what we already have, including live-received and unsent local messages. */
-export function replaceSnapshot(items: ChatItem[], snapshot: Message[]): ChatItem[] {
-  return mergeServerMessages(items, snapshot);
-}
-
-export function setDelivery(items: ChatItem[], id: MessageId, to: DeliveryState): ChatItem[] {
-  return items.map((i) => (i.message.id === id ? { ...i, message: { ...i.message, deliveryState: newer(i.message.deliveryState, to) } } : i));
-}
-
-/**
- * Delivery changes can arrive before the message itself is known here (live
- * event while the snapshot is still loading). They are parked and applied as
- * soon as the message shows up, instead of being dropped.
- */
-export class PendingDelivery {
-  private readonly byId = new Map<string, DeliveryState>();
-
-  /** Apply now if the message is present, otherwise remember it. */
-  apply(items: ChatItem[], id: MessageId, to: DeliveryState): ChatItem[] {
-    if (items.some((i) => i.message.id === id && !i.local)) return setDelivery(items, id, to);
-    const prev = this.byId.get(id);
-    this.byId.set(id, prev ? newer(prev, to) : to);
-    return items;
-  }
-
-  /** Apply parked changes to server messages that are now present. */
-  flush(items: ChatItem[]): ChatItem[] {
-    if (this.byId.size === 0) return items;
-    let out = items;
-    for (const [id, to] of this.byId) {
-      if (out.some((i) => i.message.id === id && !i.local)) {
-        out = setDelivery(out, id as MessageId, to);
-        this.byId.delete(id);
-      }
+export function chatReducer(state: ChatState, action: ChatAction): ChatState {
+  switch (action.type) {
+    case "local": {
+      const { item } = action;
+      // Never downgrade a server-confirmed copy back to a local placeholder.
+      if (state.items.some((i) => i.message.id === item.message.id && !i.local)) return state;
+      const rest = state.items.filter((i) => i.message.id !== item.message.id);
+      return { ...state, items: [...rest, item].sort(order) };
     }
-    return out;
+    case "snapshot": {
+      let items = state.items;
+      const ids = new Set<string>();
+      for (const m of action.messages) {
+        items = withServer(items, m);
+        ids.add(m.id);
+      }
+      // A snapshot may predate events received after its request started: re-apply those (by seq).
+      return replay({ ...state, items }, ids, (e) => e.rx > action.startedRx);
+    }
+    case "appended": {
+      const { message, seq } = action;
+      const existing = state.items.find((i) => i.message.id === message.id && !i.local);
+      const applied = state.seqOf[message.id] ?? 0;
+      if (existing && applied >= seq) return state;
+      // The append itself carries the state at append time; a copy we already hold
+      // (snapshot or POST ack) is at least as new, so keep its delivery state.
+      const copy = existing ? { ...message, deliveryState: existing.message.deliveryState } : message;
+      const next: ChatState = { ...state, items: withServer(state.items, copy), seqOf: { ...state.seqOf, [message.id]: seq } };
+      return replay(next, new Set([message.id]), (e) => e.seq > seq);
+    }
+    case "delivery": {
+      const e = action.event;
+      const log = [...state.log, e].slice(-LOG_LIMIT);
+      const applied = state.seqOf[e.id] ?? 0;
+      const known = state.items.some((i) => i.message.id === e.id && !i.local);
+      if (!known || e.seq <= applied) return { ...state, log };
+      return {
+        log,
+        seqOf: { ...state.seqOf, [e.id]: e.seq },
+        items: state.items.map((i) => (i.message.id === e.id && !i.local ? { ...i, message: { ...i.message, deliveryState: e.to } } : i)),
+      };
+    }
   }
-
-  get size() {
-    return this.byId.size;
-  }
-}
-
-export function upsertLocal(items: ChatItem[], item: ChatItem & { local: true }): ChatItem[] {
-  const rest = items.filter((i) => i.message.id !== item.message.id);
-  // Never downgrade a server-confirmed copy back to a local placeholder.
-  if (items.some((i) => i.message.id === item.message.id && !i.local)) return items;
-  return [...rest, item].sort(order);
 }
 
 export const deliveryLabel: Record<DeliveryState, string> = {
