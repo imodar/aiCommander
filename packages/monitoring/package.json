@@ -1,0 +1,10 @@
+{
+  "name": "@aicommander/monitoring",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Backend-side read-only infrastructure monitoring: polls host bridges, serves Observed<T> snapshots and live events. Holds bridge tokens, never the Docker socket.",
+  "exports": { ".": "./src/index.ts" },
+  "dependencies": { "@aicommander/contracts": "0.1.0", "zod": "4.6.7" },
+  "devDependencies": { "@aicommander/hostbridge": "0.1.0" }
+}

@@ -1,0 +1,59 @@
+# Read-only monitoring for the host this Compose project runs on.
+#
+# Relative paths below are resolved against the PROJECT directory (the
+# repository root), not this file's directory. Run from the repository root:
+#   docker compose -f compose.yaml -f deploy/compose.monitoring.yaml up -d
+# or, without the main compose file:
+#   docker compose --project-directory . -f deploy/compose.monitoring.yaml up -d hostbridge
+#
+# Trust boundary: only `hostbridge` sees the Docker socket and host /proc.
+# It has NO network; the backend reaches it through a unix socket in the
+# `bridge-sock` volume and must present the shared token.
+# The bridge runs with cap_drop: ALL, so even as root it cannot bypass file
+# permissions or chown to a group it is not in. Hence:
+#   - group_add gives it the backend's group (BACKEND_GID, default 1000) so it
+#     can hand the socket to that group;
+#   - the token file must be owned by root and group-readable by that group,
+#     which lets both the bridge (owner) and the backend (group) read it.
+# Create the token once, from the repository root:
+#   mkdir -p secrets && head -c 32 /dev/urandom | base64 > secrets/bridge_token
+#   sudo chown 0:${BACKEND_GID:-1000} secrets/bridge_token && sudo chmod 640 secrets/bridge_token
+services:
+  hostbridge:
+    build: { context: ., dockerfile: deploy/hostbridge/Dockerfile }
+    restart: unless-stopped
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    group_add: ["${BACKEND_GID:-1000}"]
+    pids_limit: 64
+    mem_limit: 128m
+    environment:
+      BRIDGE_SERVER_ID: main
+      BRIDGE_LISTEN: unix:/run/aicommander-bridge/bridge.sock
+      BRIDGE_TOKEN_FILE: /run/secrets/bridge_token
+      BRIDGE_PROC_ROOT: /host/proc
+      BRIDGE_HOST_ROOT: /host
+      BRIDGE_FILESYSTEMS: /,/var/lib/docker
+      BRIDGE_SOCKET_GID: "${BACKEND_GID:-1000}"   # the backend container's gid; must match group_add
+      BRIDGE_LOGS: "off"          # "on" only after the owner approves sanitized log access
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro   # :ro does not make the API read-only; the bridge's GET-only allowlist does
+      - /proc:/host/proc:ro
+      - /:/host:ro
+      - bridge-sock:/run/aicommander-bridge
+      - ./secrets/bridge_token:/run/secrets/bridge_token:ro
+    tmpfs: [/tmp]
+
+  # The backend service (defined by the backend's compose file) adds:
+  # backend:
+  #   volumes:
+  #     - bridge-sock:/run/aicommander-bridge:ro   # :ro still allows connect()
+  #     - ./secrets/bridge_token:/run/secrets/bridge_token:ro
+  #     - ./deploy/infra.json:/etc/aicommander/infra.json:ro
+  #   environment:
+  #     AICOMMANDER_INFRA_CONFIG: /etc/aicommander/infra.json
+
+volumes:
+  bridge-sock: {}
