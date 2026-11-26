@@ -70,6 +70,7 @@ async function main() {
   switch (env.MODE) {
     case "hold":
       out("READY");
+      setInterval(() => {}, 1 << 30); // keep the event loop alive; a bare pending promise lets Node exit
       await new Promise(() => {});
       break;
     case "crash-op": {

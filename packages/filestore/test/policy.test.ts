@@ -176,9 +176,22 @@ describe("schema v1 compatibility for operations", () => {
         payload: { operationId, action: "agent.send", payloadHash: hash },
       }),
     );
+    // first-version keys could be empty, whitespace or non-ASCII
+    const oddOp = newId("operation");
+    await appendFile(
+      file,
+      encodeLine(seq + 1, {
+        schemaVersion: 1, id: newId("event"), stream: `project/${p.id}`, seq: seq + 1, type: "operation.intent", projectId: p.id,
+        occurredAt: new Date().toISOString(), recordedAt: new Date().toISOString(), actor: owner,
+        payload: { operationId: oddOp, action: "agent.send", payloadHash: hash, idempotencyKey: "مفتاح قديم " },
+      }),
+    );
     store = await openStore(root);
-    expect((await store.unresolvedOperations(p.id)).map((o) => o.intent.payload.operationId)).toEqual([operationId]);
+    expect((await store.unresolvedOperations(p.id)).map((o) => o.intent.payload.operationId)).toEqual([operationId, oddOp]);
     expect((await store.beginOperation(p.id, { action: "agent.send", payloadHash: hash, idempotencyKey: "new" }, owner)).existing).toBe(false);
+    // a client key that looks like the old synthetic key does not collide with the keyless record
+    expect((await store.beginOperation(p.id, { action: "agent.send", payloadHash: hash, idempotencyKey: `legacy:${operationId}` }, owner)).existing).toBe(false);
+    expect(await code(store.completeOperation(p.id, operationId, "unknown", agent))).toBe("ok");
     expect(await code(store.beginOperation(p.id, { action: "agent.send", payloadHash: hash, idempotencyKey: "bad key" }, owner))).toBe("VALIDATION");
   });
 });

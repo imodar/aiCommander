@@ -451,21 +451,22 @@ export class CommanderStore {
 
   // ---- operations (intent / result) ---------------------------------------
 
+  /** Operation states indexed by operation id (never by synthetic keys). */
   private static operationStates(events: readonly Envelope[]): Map<string, OperationState> {
-    const byKey = new Map<string, OperationState>();
-    const keyOf = new Map<string, string>();
+    const byOp = new Map<string, OperationState>();
     for (const e of events) {
-      if (e.type === "operation.intent") {
-        const key = e.payload.idempotencyKey ?? `legacy:${e.payload.operationId}`; // pre-key records never match a new key
-        byKey.set(key, { intent: e, outcome: "pending" });
-        keyOf.set(e.payload.operationId, key);
-      } else if (e.type === "operation.result") {
-        const key = keyOf.get(e.payload.operationId);
-        const st = key ? byKey.get(key) : undefined;
-        if (st) byKey.set(key!, { ...st, outcome: e.payload.outcome, result: e });
+      if (e.type === "operation.intent") byOp.set(e.payload.operationId, { intent: e, outcome: "pending" });
+      else if (e.type === "operation.result") {
+        const st = byOp.get(e.payload.operationId);
+        if (st) byOp.set(e.payload.operationId, { ...st, outcome: e.payload.outcome, result: e });
       }
     }
-    return byKey;
+    return byOp;
+  }
+
+  private static byIdempotencyKey(states: Map<string, OperationState>, key: string): OperationState | undefined {
+    for (const st of states.values()) if (st.intent.payload.idempotencyKey === key) return st;
+    return undefined;
   }
 
   /**
@@ -502,7 +503,7 @@ export class CommanderStore {
   ): Promise<{ operation: OperationState; existing: boolean }> {
     {
       const log = (await this.projectLog(projectId))!;
-      const prior = CommanderStore.operationStates(log.all().map((r) => r.data)).get(input.idempotencyKey);
+      const prior = CommanderStore.byIdempotencyKey(CommanderStore.operationStates(log.all().map((r) => r.data)), input.idempotencyKey);
       if (prior) {
         if (prior.intent.payload.payloadHash !== input.payloadHash || prior.intent.payload.action !== input.action) {
           throw new StoreError("CONFLICT", "idempotency key reused for a different operation", { idempotencyKey: input.idempotencyKey });
@@ -537,7 +538,7 @@ export class CommanderStore {
       const log = await this.projectLog(projectId);
       if (!log || log.lastSeq === 0) throw new StoreError("NOT_FOUND", "project not found", { projectId });
       const states = CommanderStore.operationStates(log.all().map((r) => r.data));
-      const st = [...states.values()].find((s) => s.intent.payload.operationId === operationId);
+      const st = states.get(operationId);
       if (!st) throw new StoreError("NOT_FOUND", "operation not found", { operationId });
       if (st.outcome === "succeeded" || st.outcome === "failed") throw new StoreError("CONFLICT", "operation already resolved", { operationId, outcome: st.outcome });
       const rec = await log.append((seq) =>

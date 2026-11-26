@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { newId, type MessageId, type ProjectId, type SessionId } from "@aicommander/contracts";
-import { isStoreError, type CrashPoint } from "../src/index";
+import { isStoreError, migrateLegacyLock, type CrashPoint } from "../src/index";
 import { procStartTime, processIdentity } from "../src/lock";
 import { openStore, owner, runChild, tempRoot } from "./helpers";
 
@@ -454,59 +454,53 @@ describe("lock identity, turnover and legacy lock", () => {
     }
   }, 90_000);
 
-  it("honors a legacy system/writer.lock and holds one as a barrier for old builds", async () => {
+  it("refuses to start while a legacy system/writer.lock exists, even with a token, until migrated offline", async () => {
     await seedSession(0);
     const legacy = path.join(root, "system", "writer.lock");
     const token = "a".repeat(32);
-    // Legacy format has no identity fields, so it can't be proven stale.
-    await writeFile(legacy, JSON.stringify({ pid: 2 ** 22 + 7, hostname: os.hostname(), token, startedAt: new Date().toISOString() }));
-    expect(isStoreError(await openStore(root).catch((err: unknown) => err), "LOCKED")).toBe(true);
-    const store = await openStore(root, { breakLockToken: token });
-    try {
-      const barrier = JSON.parse(await readFile(legacy, "utf8")) as { token: string; pid: number };
-      expect(barrier.pid).toBe(process.pid);
-      expect((await readdir(path.join(root, "system", "locks"))).some((n) => n.startsWith("legacy-writer.lock."))).toBe(true);
-    } finally {
-      await store.close();
+    // Even a provably dead holder: no online takeover of the legacy file.
+    await writeFile(legacy, JSON.stringify({ ...processIdentity(), pid: 2 ** 22 + 7, hostname: os.hostname(), token, startedAt: new Date().toISOString() }));
+    for (const opts of [{}, { breakLockToken: token }]) {
+      const e = await openStore(root, opts).catch((err: unknown) => err);
+      expect(isStoreError(e, "LOCKED")).toBe(true);
+      expect((e as { details: { state: string } }).details.state).toBe("legacy");
     }
-    await expect(stat(legacy)).rejects.toThrow(/ENOENT/); // barrier removed on clean release
+    expect(JSON.parse(await readFile(legacy, "utf8")).token).toBe(token); // untouched
+    expect(isStoreError(await migrateLegacyLock(root, "b".repeat(32)).catch((err: unknown) => err), "CONFLICT")).toBe(true);
+    const kept = await migrateLegacyLock(root, token);
+    expect(path.basename(kept)).toMatch(/^legacy-writer\.lock\..*\.bak$/);
+    const store = await openStore(root);
+    await store.close();
+    await expect(stat(legacy)).rejects.toThrow(/ENOENT/); // new builds never create it
   });
 });
 
-describe("legacy lock takeover race (Codex round 2)", () => {
-  it("does not move away a fresh legacy lock that an old build acquired after we read the stale one", async () => {
+describe("lock generations are published complete (Codex round 4)", () => {
+  it("never auto-breaks an empty or unreadable generation, however old", async () => {
     await seedSession(0);
-    const legacy = path.join(root, "system", "writer.lock");
-    // Stale legacy lock with full identity (as left by a crashed new build): auto-stale.
-    await writeFile(legacy, JSON.stringify({ ...processIdentity(), pid: 2 ** 22 + 3, hostname: os.hostname(), token: "b".repeat(32), startedAt: "x" }));
-    const fresh = JSON.stringify({ pid: process.pid, hostname: os.hostname(), token: "c".repeat(32), startedAt: new Date().toISOString() });
-    const { writeFileSync, renameSync, statSync } = await import("node:fs");
-    let freshIno = 0;
-    // Old build wins the race: between our read and our move it replaces the file with its own lock.
-    const crash = (p: CrashPoint) => {
-      if (p !== "lock:legacy-before-move") return;
-      writeFileSync(legacy + ".tmp", fresh);
-      renameSync(legacy + ".tmp", legacy);
-      freshIno = statSync(legacy).ino;
-    };
-    const e = await openStore(root, { crash }).catch((err: unknown) => err);
+    const locks = path.join(root, "system", "locks");
+    const gen = path.join(locks, "writer.000000000009.lock");
+    await writeFile(gen, ""); // what a paused pre-fix writer could leave
+    const { utimesSync } = await import("node:fs");
+    utimesSync(gen, new Date(0), new Date(0));
+    const e = await openStore(root).catch((err: unknown) => err);
     expect(isStoreError(e, "LOCKED")).toBe(true);
-    // The old build's lock is back in place, same inode (its inode fencing still passes).
-    expect(statSync(legacy).ino).toBe(freshIno);
-    expect(JSON.parse(await readFile(legacy, "utf8")).token).toBe("c".repeat(32));
+    expect((e as { details: { state: string } }).details.state).toBe("unknown");
+    // Operator recovery after confirming the holder is gone: mark that generation released (never delete it).
+    await writeFile(path.join(locks, "writer.000000000009.released"), "");
+    const store = await openStore(root);
+    await store.close();
   });
 
-  it("takes over a provably stale legacy lock and keeps it as evidence", async () => {
+  it("leaves no pending files and only complete generation files", async () => {
     await seedSession(0);
-    const legacy = path.join(root, "system", "writer.lock");
-    await writeFile(legacy, JSON.stringify({ ...processIdentity(), pid: 2 ** 22 + 4, hostname: os.hostname(), token: "d".repeat(32), startedAt: "x" }));
-    const store = await openStore(root);
-    try {
-      expect(JSON.parse(await readFile(legacy, "utf8")).pid).toBe(process.pid);
-      const bak = (await readdir(path.join(root, "system", "locks"))).filter((n) => n.startsWith("legacy-writer.lock."));
-      expect(bak.length).toBe(1);
-    } finally {
-      await store.close();
+    for (let i = 0; i < 3; i++) await (await openStore(root)).close();
+    const names = await readdir(path.join(root, "system", "locks"));
+    expect(names.filter((n) => n.startsWith(".pending."))).toEqual([]);
+    for (const n of names.filter((x) => x.endsWith(".lock"))) {
+      const info = JSON.parse(await readFile(path.join(root, "system", "locks", n), "utf8")) as { token: string; generation: number };
+      expect(info.token).toMatch(/^[0-9a-f]{32}$/);
+      expect(n).toBe(`writer.${String(info.generation).padStart(12, "0")}.lock`);
     }
   });
 });

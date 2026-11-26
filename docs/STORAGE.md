@@ -14,7 +14,7 @@ Status: implemented and tested locally. Not yet wired to an HTTP/SSE server.
 ```text
 <data root>/                                      must be chmod 700 (refused if group/other-writable)
   system/locks/writer.<generation>.lock|.released single-writer lock generations (never deleted)
-  system/writer.lock                              legacy lock name, held as a barrier against old builds
+  system/writer.lock                              legacy (first version); if present, startup refused until migrated offline
   system/quarantine/                              torn tails and corrupt projections, preserved
   projects/<prj>/events/project.jsonl             AUTHORITATIVE  project lifecycle + operation intent/result
   projects/<prj>/project.json                     projection (rebuildable)
@@ -39,6 +39,7 @@ Status: implemented and tested locally. Not yet wired to an HTTP/SSE server.
 1. **fsync and atomic replacement.** `scripts/verify-fsync.sh` straces one append and one document write. Output: [evidence/fsync-trace.txt](evidence/fsync-trace.txt). Order observed: append `pwrite64` → `fdatasync` → (projection) temp `openat O_EXCL` → `pwrite64` → `fsync` → `rename` → `fsync(dir)` → acknowledged.
 2. **Stale-lock recovery, no concurrent writers.**
    - **Generations:** the lock is a sequence of generation files, created with `O_EXCL` as top+1 only when the top generation is released or provably stale. Lock files are never deleted or renamed, so a generation can never be created twice. A contender that paused with an old view of the top gets `EEXIST` and starts over.
+   - **Atomic publication:** each generation's full metadata is written and fsynced to a private `.pending.*` file, then `link()`ed to the generation name. `link` is exclusive (EEXIST) and the file is never visible empty. An empty or unreadable generation is treated as damage (`unknown`) and never auto-broken. The operator recovers by creating `writer.<gen>.released` after confirming the holder is gone.
    - **Fencing:** before every mutation a writer checks that its file is intact, that it has not been released, and that no generation+1 exists.
    - **Automatic takeover only when the holder is provably gone:** same hostname, and either a different kernel boot, or the same pid namespace with the pid dead or reused (its start time differs). Another host, another pid namespace (for example another container), or missing identity fields count as `unknown`. Those are never broken without the operator's `breakLockToken`.
    - **Tests:**
@@ -49,7 +50,7 @@ Status: implemented and tested locally. Not yet wired to an HTTP/SSE server.
      - other namespace and no identity → refused;
      - pid reuse → stale.
    - **Review history:** the first version (rename-aside) let 3 of 8 racers win. The second deleted old generations, which Codex showed could be reused after turnover.
-   - **Legacy:** a `system/writer.lock` from main @ 0baea57 is honored. It has no identity fields, so it needs `breakLockToken`, and it is kept as `.bak` evidence. Taking it over is compare-and-move: move to a unique name, check it is the same file (inode and token) we judged stale, otherwise put it back and refuse, so a fresh lock an old build just took is never moved away. While running, the writer holds `system/writer.lock` itself so an old build refuses to start beside it.
+   - **Legacy:** there is no online takeover of the first version's `system/writer.lock`. Any rename or replace of it races an old build, as Codex showed twice. If that file exists, startup is refused with `LOCKED`, state `legacy`, even with `breakLockToken`. The operator stops every writer, then calls `migrateLegacyLock(root, token)` offline. It moves the file to `system/locks/legacy-writer.lock.<ts>.bak` as evidence. New builds never create `system/writer.lock`, so an old build must not be run against a store after migration.
 3. **Durable acknowledgement.** See table above and the trace; every crash-test assertion checks that everything acknowledged before the kill is present after reopen.
 4. **Recovery after interrupted operations.** Crash at each boundary of append, create-project, update-project, open-session and begin-operation; torn tail, NUL tail, corrupt line, reordered lines, corrupt projection.
 5. **No duplicate external side effects.** Status check and write happen in one critical section: `beginOperation`, `appendMessage` and `openSession` hold the project lock, and the session lock where relevant, across reading status, enforcing policy and appending. Lock order is always project → session. Test: 20 rounds of archive racing message + dispatch, and nothing is recorded after the archive.

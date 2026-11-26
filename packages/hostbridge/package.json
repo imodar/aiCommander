@@ -1,0 +1,10 @@
+{
+  "name": "@aicommander/hostbridge",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Restricted, read-only host bridge: host metrics from procfs and Docker state over a fixed GET-only API. The only component that touches the Docker socket.",
+  "exports": { ".": "./src/index.ts" },
+  "scripts": { "start": "tsx src/main.ts" },
+  "dependencies": { "@aicommander/contracts": "0.1.0", "zod": "4.6.7" }
+}
