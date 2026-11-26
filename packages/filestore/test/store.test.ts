@@ -1,8 +1,8 @@
-import { mkdir, readFile, rm, stat, symlink, writeFile, readdir } from "node:fs/promises";
+import { appendFile, mkdir, readFile, rm, stat, symlink, writeFile, readdir } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { newId, type ProjectId } from "@aicommander/contracts";
-import { CommanderStore, isStoreError, detectFilesystem, type StoreErrorCode } from "../src/index";
+import { CommanderStore, isStoreError, detectFilesystem, encodeLine, type StoreErrorCode } from "../src/index";
 import { agent, openStore, owner, tempRoot } from "./helpers";
 
 async function expectCode(p: Promise<unknown>, code: StoreErrorCode) {
@@ -255,3 +255,26 @@ describe("projections", () => {
   });
 });
 
+
+describe("schema v1 compatibility", () => {
+  it("still opens stores containing the legacy session.closed event", async () => {
+    const { project, session } = await seed();
+    await store.close();
+    const file = path.join(root, "projects", project.id, "sessions", session.id, "events.jsonl");
+    const legacy = {
+      schemaVersion: 1,
+      id: newId("event"),
+      stream: `session/${session.id}/events`,
+      seq: 2,
+      type: "session.closed",
+      projectId: project.id,
+      occurredAt: new Date().toISOString(),
+      recordedAt: new Date().toISOString(),
+      actor: owner,
+      payload: { sessionId: session.id, reason: "written by main @ 0baea57" },
+    };
+    await appendFile(file, encodeLine(2, legacy));
+    store = await openStore(root);
+    expect((await store.getSession(project.id, session.id))?.status).toBe("closed");
+  });
+});
