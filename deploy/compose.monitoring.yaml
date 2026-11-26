@@ -1,0 +1,47 @@
+# Read-only monitoring for the host this Compose project runs on.
+# Merge with the main compose file:
+#   docker compose -f compose.yaml -f deploy/compose.monitoring.yaml up -d
+#
+# Trust boundary: only `hostbridge` sees the Docker socket and host /proc.
+# It has NO network; the backend reaches it through a unix socket in the
+# `bridge-sock` volume and must present the shared token.
+# Create the token once on the host:
+#   install -m 600 /dev/null ./secrets/bridge_token && head -c 32 /dev/urandom | base64 > ./secrets/bridge_token
+services:
+  hostbridge:
+    build: { context: .., dockerfile: deploy/hostbridge/Dockerfile }
+    restart: unless-stopped
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 64
+    mem_limit: 128m
+    environment:
+      BRIDGE_SERVER_ID: main
+      BRIDGE_LISTEN: unix:/run/aicommander-bridge/bridge.sock
+      BRIDGE_TOKEN_FILE: /run/secrets/bridge_token
+      BRIDGE_PROC_ROOT: /host/proc
+      BRIDGE_HOST_ROOT: /host
+      BRIDGE_FILESYSTEMS: /,/var/lib/docker
+      BRIDGE_SOCKET_GID: "1000"   # the backend container's gid
+      BRIDGE_LOGS: "off"          # "on" only after the owner approves sanitized log access
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro   # :ro does not make the API read-only; the bridge's GET-only allowlist does
+      - /proc:/host/proc:ro
+      - /:/host:ro
+      - bridge-sock:/run/aicommander-bridge
+      - ../secrets/bridge_token:/run/secrets/bridge_token:ro
+    tmpfs: [/tmp]
+
+  # The backend service (defined by the backend's compose file) adds:
+  # backend:
+  #   volumes:
+  #     - bridge-sock:/run/aicommander-bridge:ro   # :ro still allows connect()
+  #     - ../secrets/bridge_token:/run/secrets/bridge_token:ro
+  #     - ./infra.json:/etc/aicommander/infra.json:ro
+  #   environment:
+  #     AICOMMANDER_INFRA_CONFIG: /etc/aicommander/infra.json
+
+volumes:
+  bridge-sock: {}
