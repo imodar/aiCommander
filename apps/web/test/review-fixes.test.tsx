@@ -54,7 +54,7 @@ describe("sign-out", () => {
   });
 
   function renderApp() {
-    return render(<AuthProvider><MemoryRouter initialEntries={["/"]}><AppRoutes /></MemoryRouter></AuthProvider>);
+    return render(<AuthProvider><MemoryRouter initialEntries={["/projects"]}><AppRoutes /></MemoryRouter></AuthProvider>);
   }
 
   it("stays signed in and offers a retry when the server does not confirm", async () => {

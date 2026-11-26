@@ -19,9 +19,12 @@ export function Projects() {
         title="Projects"
         subtitle="Persistent projects under supervision."
         actions={
+          <span className="flex gap-gutter-sm">
+          <Link to="/import" className="flex items-center gap-gutter-xs px-gutter-md py-2 rounded border border-outline-variant font-label text-label-md hover:bg-surface-container"><Icon name="upload_file" /> Import wizard</Link>
           <Button variant="primary" onClick={() => setCreating((c) => !c)} aria-expanded={creating}>
             <Icon name="add" /> New project
           </Button>
+          </span>
         }
       />
       {creating && <CreateProject onDone={() => { setCreating(false); reload(); }} />}
@@ -59,7 +62,7 @@ export function Projects() {
   );
 }
 
-function slugify(s: string) {
+export function slugify(s: string) {
   return s.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 64);
 }
 

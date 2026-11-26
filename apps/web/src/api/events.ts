@@ -48,7 +48,7 @@ export class ProjectEventStream {
   constructor(
     readonly url: string,
     private readonly factory: EventSourceFactory = (u) => new EventSource(u) as unknown as ESLike,
-    private readonly schedule: (fn: () => void, ms: number) => ReturnType<typeof setTimeout> = setTimeout,
+    private readonly schedule: (fn: () => void, ms: number) => ReturnType<typeof setTimeout> = (fn, ms) => setTimeout(fn, ms),
   ) {}
 
   subscribe(l: StreamListener): () => void {

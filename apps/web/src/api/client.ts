@@ -94,3 +94,24 @@ export const post = <T>(path: string, body?: unknown) =>
 
 /** Encode a single path segment (ids are validated server-side; never trust them for path building). */
 export const seg = (s: string) => encodeURIComponent(s);
+
+/**
+ * Public, unauthenticated same-origin metadata (OAuth/MCP discovery). Only
+ * /.well-known/ paths; never sends credentials.
+ */
+export async function getWellKnown<T>(path: string, signal?: AbortSignal): Promise<{ status: number; data: T | null }> {
+  if (!path.startsWith("/.well-known/") || path.includes("..")) throw new Error("getWellKnown() only accepts /.well-known/ paths");
+  let res: Response;
+  try {
+    res = await fetch(path, { credentials: "omit", cache: "no-store", redirect: "error", headers: { Accept: "application/json" }, ...(signal ? { signal } : {}) });
+  } catch (e) {
+    if (e instanceof DOMException && e.name === "AbortError") throw e;
+    return { status: 0, data: null };
+  }
+  if (!res.ok) return { status: res.status, data: null };
+  try {
+    return { status: res.status, data: (await res.json()) as T };
+  } catch {
+    return { status: res.status, data: null };
+  }
+}

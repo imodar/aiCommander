@@ -55,3 +55,16 @@
 /* Command Room fills the viewport between the top bar (3rem) and, below lg, the bottom nav. */
 .room-h { height: calc(100dvh - 3rem - 64px - env(safe-area-inset-bottom)); }
 @media (min-width: 1024px) { .room-h { height: calc(100dvh - 3rem); } }
+
+/*
+ * The UI copy is English for now. In RTL layout, let each text block take its
+ * direction from its own content so punctuation stays at the end of English
+ * sentences and Arabic text still reads right-to-left.
+ */
+[dir="rtl"] :is(p, h1, h2, h3, li, dd, td, th, label > span, .bidi-plain) {
+  unicode-bidi: plaintext;
+}
+[dir="rtl"] time {
+  direction: ltr;
+  unicode-bidi: isolate;
+}

@@ -16,26 +16,73 @@ interface NavItem {
   needsProject?: boolean;
 }
 
-function navItems(pid: string | undefined): { group: string; items: NavItem[] }[] {
+export interface NavGroup {
+  group: string;
+  items: NavItem[];
+}
+
+export function navItems(pid: string | undefined): NavGroup[] {
   const p = pid ? `/p/${encodeURIComponent(pid)}` : "";
   return [
     {
       group: "Workspace",
       items: [
-        { to: "/", icon: "folder_managed", label: "Projects", short: "Projects" },
+        { to: "/", icon: "home", label: "Overview", short: "Home" },
+        { to: "/projects", icon: "folder_managed", label: "Projects", short: "Projects" },
         { to: `${p}/chat`, icon: "forum", label: "Command Room", short: "Chat", needsProject: true },
+        { to: `${p}/sessions`, icon: "chat", label: "Sessions", short: "Sessions", needsProject: true },
         { to: `${p}/ops`, icon: "monitoring", label: "Live Operations", short: "Live Ops", needsProject: true },
       ],
     },
     {
       group: "Intelligence",
-      items: [{ to: `${p}/brain`, icon: "menu_book", label: "Project Brain", short: "Brain", needsProject: true }],
+      items: [
+        { to: `${p}/brain`, icon: "menu_book", label: "Project Brain", short: "Brain", needsProject: true },
+        { to: `${p}/instructions`, icon: "rule", label: "Effective Instructions", short: "Instructions", needsProject: true },
+        { to: `${p}/agents`, icon: "smart_toy", label: "Agent Studio", short: "Agents", needsProject: true },
+      ],
     },
     {
       group: "Infrastructure",
-      items: [{ to: "/infra", icon: "dns", label: "Servers & Docker", short: "Infra" }],
+      items: [
+        { to: "/infra", icon: "dns", label: "Servers & Docker", short: "Infra" },
+        { to: `${p}/environments`, icon: "stacks", label: "Environments", short: "Environments", needsProject: true },
+        { to: `${p}/endpoints`, icon: "account_tree", label: "Endpoints", short: "Endpoints", needsProject: true },
+        { to: "/connections", icon: "hub", label: "Connections", short: "Connections" },
+        { to: "/providers", icon: "swap_horiz", label: "Providers & Runtimes", short: "Providers" },
+      ],
+    },
+    {
+      group: "Governance",
+      items: [
+        { to: `${p}/approvals`, icon: "verified_user", label: "Approval Center", short: "Approvals", needsProject: true },
+        { to: "/security", icon: "shield", label: "Security & Audit", short: "Audit" },
+        { to: "/recovery", icon: "backup", label: "Backup & Recovery", short: "Recovery" },
+        { to: `${p}/analytics`, icon: "analytics", label: "Analytics", short: "Analytics", needsProject: true },
+        { to: "/states", icon: "grid_view", label: "Interface states", short: "States" },
+      ],
     },
   ];
+}
+
+/** Bottom bar on phones (PRODUCT.md: Projects, Chat, Live Ops, Approvals, More). */
+function mobileItems(pid: string | undefined): NavItem[] {
+  const p = pid ? `/p/${encodeURIComponent(pid)}` : "";
+  const items: NavItem[] = [{ to: "/", icon: "home", label: "Overview", short: "Home" }];
+  if (pid) {
+    items.push(
+      { to: `${p}/chat`, icon: "forum", label: "Command Room", short: "Chat" },
+      { to: `${p}/ops`, icon: "monitoring", label: "Live Operations", short: "Live Ops" },
+      { to: `${p}/approvals`, icon: "verified_user", label: "Approval Center", short: "Approvals" },
+    );
+  } else {
+    items.push(
+      { to: "/projects", icon: "folder_managed", label: "Projects", short: "Projects" },
+      { to: "/infra", icon: "dns", label: "Servers & Docker", short: "Infra" },
+    );
+  }
+  items.push({ to: pid ? `${p}/more` : "/more", icon: "more_horiz", label: "More", short: "More" });
+  return items;
 }
 
 export const streamTone: Record<StreamStatus, Tone> = { live: "success", connecting: "neutral", reconnecting: "warning", offline: "error" };
@@ -144,19 +191,21 @@ export function Shell() {
           </div>
           {!mini && <ProjectPicker current={current} />}
           <nav aria-label="Primary navigation" className="flex flex-col gap-gutter-md">
-            {groups.map((g) => (
-              <div key={g.group} className="flex flex-col gap-0.5">
-                {!mini && <span className="font-label text-label-sm text-on-surface-variant px-gutter-sm pb-1">{g.group}</span>}
-                {g.items.map((it) =>
-                  it.needsProject && !projectId ? null : (
+            {groups.map((g) => {
+              const visible = g.items.filter((it) => !it.needsProject || projectId);
+              if (!visible.length) return null;
+              return (
+                <div key={g.group} className="flex flex-col gap-0.5">
+                  {!mini && <span className="font-label text-label-sm text-on-surface-variant px-gutter-sm pb-1">{g.group}</span>}
+                  {visible.map((it) => (
                     <NavLink key={it.label} to={it.to} end={it.to === "/"} className={linkCls} title={mini ? it.label : undefined}>
                       <Icon name={it.icon} />
                       {!mini && <span>{it.label}</span>}
                     </NavLink>
-                  ),
-                )}
-              </div>
-            ))}
+                  ))}
+                </div>
+              );
+            })}
           </nav>
         </div>
         <div className="p-gutter-md border-t border-outline-variant flex flex-col gap-gutter-xs">
@@ -208,7 +257,7 @@ export function Shell() {
         </main>
       </div>
 
-      <MobileNav items={groups.flatMap((g) => g.items).filter((i) => !i.needsProject || projectId)} />
+      <MobileNav items={mobileItems(projectId)} />
     </div>
   );
 }
