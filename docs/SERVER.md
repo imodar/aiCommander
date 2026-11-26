@@ -81,9 +81,9 @@ data: <EventEnvelope JSON>
 ```
 
 - History is replayed first, then new events are pushed as they commit.
-- Reconnect with `Last-Event-ID` (EventSource does this) or `?cursor=`: delivery resumes exactly after the last frame received. The cursor holds the last seq per stream, so it does not depend on clocks. Malformed cursors restart from the beginning; clients should dedupe on `EventEnvelope.id`. Cursors over 12 KiB are refused (400): that is roughly 250 sessions in one project, beyond which a server-side cursor is needed.
+- Reconnect with `Last-Event-ID` (EventSource does this) or `?cursor=`: delivery resumes exactly after the last frame received. The cursor holds the last seq per stream, so it does not depend on clocks. Up to about 90 sessions it is self-contained (`c1.`); beyond that it is a reference to a snapshot the server keeps in memory plus the sessions that moved since (`c2.`), so it stays a few KiB for any project size. A `c2.` cursor from before a restart, or a malformed one, replays from the beginning; clients dedupe on `EventEnvelope.id`. Cursors over 12 KiB are refused (400).
 - Order: each stream (project, session events, session messages) is in seq order; across streams the merge is by `recordedAt` and only approximate.
-- Heartbeat comment every 15 s. The stream ends when the login session expires or is logged out. At most 8 open streams per identity. A client that does not drain its buffer within 30 s is disconnected and resumes with its cursor.
+- Heartbeat comment every 15 s. The stream ends when the login session expires or is logged out, and on server shutdown (so SIGTERM closes the store cleanly). At most 8 open streams per identity. A client that does not drain its buffer within 30 s is disconnected and resumes with its cursor.
 - In-process writers must call `ctx.bus.notify(projectId)` after a commit; the heartbeat also re-checks, so a missed notify delays delivery by at most one heartbeat.
 
 ## Project brain import (read-only)

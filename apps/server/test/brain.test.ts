@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promis
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { classify, readGitHead } from "../src/brain/importer";
+import { classify, IMPORT_LIMITS, readGitHead } from "../src/brain/importer";
 import { redactSecrets } from "../src/brain/redact";
 import { createProject, login, startServer, type TestServer } from "./helpers";
 
@@ -94,9 +94,59 @@ describe("classification and redaction", () => {
     redactSecrets(evil);
     expect(performance.now() - t0).toBeLessThan(300);
   });
+
+  it("stays linear on adversarial input at the importer's per-file limit", () => {
+    const n = IMPORT_LIMITS.maxFileBytes;
+    const inputs = {
+      underscores: "_".repeat(n),
+      keyThenUnderscores: `password${"_".repeat(n)}`,
+      hyphens: "-".repeat(n),
+      openQuotes: "token = '".repeat(n / 9),
+      shortValues: "token=abc ".repeat(n / 10),
+      jsonKeys: '"token": "'.repeat(n / 10),
+      jwtPrefixes: "eyJ".repeat(n / 3),
+      urlColons: `a://${"b:".repeat(n / 2)}`,
+      bearers: "Bearer abc ".repeat(n / 11),
+    };
+    for (const [name, text] of Object.entries(inputs)) {
+      const t0 = performance.now();
+      redactSecrets(text);
+      expect(performance.now() - t0, name).toBeLessThan(500);
+    }
+  });
+
+  it("keeps key, quote and separator around a redacted assignment", () => {
+    expect(redactSecrets("x-api-key: abcdefghijkl").text).toBe("x-api-key: [REDACTED:assignment]");
+    expect(redactSecrets('"secret" = "a b c d e f g h"').text).toBe('"secret" = "[REDACTED:assignment]"');
+    expect(redactSecrets("password=short").count).toBe(0);
+    expect(redactSecrets("token: 'unterminated value").count).toBe(0);
+  });
 });
 
 describe("brain import", () => {
+  it("reads git metadata only from inside .git, never through a symlinked directory or file", async () => {
+    const { repo, outside } = await fixtureTree();
+    const git = path.join(repo, ".git");
+    expect(await readGitHead(repo)).toEqual({ commit: "a".repeat(40), branch: "main" });
+
+    // refs/heads is a symlink to a directory outside the source: the 64-hex "secret" must not leak.
+    const evilRefs = path.join(outside, "refs-heads");
+    await mkdir(evilRefs, { recursive: true });
+    await writeFile(path.join(evilRefs, "main"), `${"f".repeat(64)}\n`);
+    await rm(path.join(git, "refs", "heads"), { recursive: true });
+    await symlink(evilRefs, path.join(git, "refs", "heads"));
+    expect(await readGitHead(repo)).toEqual({ commit: null, branch: "main" });
+
+    // packed-refs and HEAD as symlinks are refused too.
+    await writeFile(path.join(outside, "packed"), `${"e".repeat(40)} refs/heads/main\n`);
+    await symlink(path.join(outside, "packed"), path.join(git, "packed-refs"));
+    expect(await readGitHead(repo)).toEqual({ commit: null, branch: "main" });
+    await writeFile(path.join(outside, "HEAD"), `${"d".repeat(40)}\n`);
+    await rm(path.join(git, "HEAD"));
+    await symlink(path.join(outside, "HEAD"), path.join(git, "HEAD"));
+    expect(await readGitHead(repo)).toEqual({ commit: null, branch: null });
+  });
+
   it("imports read-only with hashes and commit, skips symlinks and vendored copies, redacts secrets", async () => {
     const { roots, repo } = await fixtureTree();
     const before = await readFile(path.join(repo, "CLAUDE.md"));

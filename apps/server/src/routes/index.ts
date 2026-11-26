@@ -13,7 +13,7 @@ import {
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { AppContext } from "../app";
 import { canAccessProject } from "../auth/principals";
-import { decodeCursor, MAX_CURSOR_CHARS } from "../events/feed";
+import { MAX_CURSOR_CHARS } from "../events/feed";
 import { serveProjectEvents } from "../events/sse";
 import { fromStore, HttpError } from "../http/errors";
 
@@ -24,6 +24,9 @@ type Params = { pid?: string; sid?: string; docId?: string };
 export function registerApiRoutes(app: FastifyInstance, ctx: AppContext): void {
   const { store, bus } = ctx;
   const sseCount = new Map<string, number>();
+  // Open event streams are hijacked, so app.close() would wait for them forever; end them first.
+  const shutdown = new AbortController();
+  app.addHook("preClose", async () => shutdown.abort());
 
   /** Validates :pid and the caller's access. Inaccessible projects look exactly like missing ones. */
   const projectParam = (req: FastifyRequest): ProjectIdT => {
@@ -123,7 +126,7 @@ export function registerApiRoutes(app: FastifyInstance, ctx: AppContext): void {
     const q = (req.query as { cursor?: string }).cursor;
     const rawCursor = typeof header === "string" ? header : q;
     if (rawCursor && rawCursor.length > MAX_CURSOR_CHARS) throw new HttpError(400, "invalid_input", "resume cursor too large");
-    const cursor = decodeCursor(rawCursor);
+    const cursor = ctx.feed.cursors.decode(pid, rawCursor);
     const token = req.loginToken;
     sseCount.set(key, open + 1);
     reply.hijack();
@@ -133,6 +136,7 @@ export function registerApiRoutes(app: FastifyInstance, ctx: AppContext): void {
         drainTimeoutMs: 30_000,
         stillAuthorized: () => (token ? ctx.sessions.peek(token) !== null : true),
         onError: (e) => req.log.error({ err: e }, "event stream failed"),
+        shutdown: shutdown.signal,
       });
     } finally {
       const n = (sseCount.get(key) ?? 1) - 1;

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
-import { lstat, open, readdir, readFile, readlink, realpath } from "node:fs/promises";
+import { lstat, open, readdir, readlink, realpath } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -95,21 +95,22 @@ export async function readGitHead(root: string): Promise<{ commit: string | null
   const gitDir = path.join(root, ".git");
   const st = await lstat(gitDir).catch(() => null);
   if (!st?.isDirectory()) return unknown; // worktrees/submodules (".git" file) are reported as unknown
-  const read = async (p: string) => {
-    const s = await lstat(p).catch(() => null);
-    if (!s?.isFile() || s.size > 4 * 1024 * 1024) return null;
-    return readFile(p, "utf8");
+  // Every read goes through the same descriptor check as documents: a symlinked
+  // HEAD, refs/heads directory or packed-refs must not pull a file from outside.
+  const read = async (p: string, maxBytes: number) => {
+    const res = await readContained(gitDir, p, maxBytes);
+    return typeof res === "string" ? null : res.toString("utf8");
   };
-  const head = (await read(path.join(gitDir, "HEAD")))?.trim();
+  const head = (await read(path.join(gitDir, "HEAD"), 4096))?.trim();
   if (!head) return unknown;
   if (SHA_RE.test(head)) return { commit: head, branch: null };
   const m = /^ref: (refs\/[A-Za-z0-9._\/-]{1,240})$/.exec(head);
   if (!m || m[1]!.includes("..")) return unknown;
   const ref = m[1]!;
   const branch = ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : null;
-  const loose = (await read(path.join(gitDir, ...ref.split("/"))))?.trim();
+  const loose = (await read(path.join(gitDir, ...ref.split("/")), 4096))?.trim();
   if (loose && SHA_RE.test(loose)) return { commit: loose, branch };
-  const packed = await read(path.join(gitDir, "packed-refs"));
+  const packed = await read(path.join(gitDir, "packed-refs"), 4 * 1024 * 1024);
   for (const line of packed?.split("\n") ?? []) {
     const [sha, name] = line.split(" ");
     if (name === ref && sha && SHA_RE.test(sha)) return { commit: sha, branch };
@@ -131,10 +132,12 @@ async function readContained(root: string, abs: string, maxBytes: number): Promi
     const st = await fh.stat();
     if (!st.isFile()) return "not_regular_file";
     if (st.size > maxBytes) return "too_large";
-    if (process.platform === "linux") {
-      const real = await readlink(`/proc/self/fd/${fh.fd}`).catch(() => null);
-      if (!real || !isInside(root, real)) return "symlink";
-    }
+    // Linux: the descriptor's real path. Elsewhere: the path's realpath (racy, best effort).
+    const real =
+      process.platform === "linux"
+        ? await readlink(`/proc/self/fd/${fh.fd}`).catch(() => null)
+        : await realpath(abs).catch(() => null);
+    if (!real || !isInside(root, real)) return "symlink";
     const buf = Buffer.alloc(st.size);
     const { bytesRead } = await fh.read(buf, 0, st.size, 0);
     return buf.subarray(0, bytesRead);
