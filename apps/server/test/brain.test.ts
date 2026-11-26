@@ -107,12 +107,29 @@ describe("classification and redaction", () => {
       jwtPrefixes: "eyJ".repeat(n / 3),
       urlColons: `a://${"b:".repeat(n / 2)}`,
       bearers: "Bearer abc ".repeat(n / 11),
+      // Codex round 2: overlapping assignment suffixes and JWT starts at every hyphen.
+      redactedValues: "token=[REDACTED:".repeat(n / 16),
+      jwtHyphens: "eyJaaaaaaaa-".repeat(n / 12),
+      jwtTwoParts: "eyJaaaaaaaa.eyJaaaaaaaa-".repeat(n / 24),
+      jwtDots: "eyJaaaaaaaa.".repeat(n / 12),
     };
     for (const [name, text] of Object.entries(inputs)) {
       const t0 = performance.now();
       redactSecrets(text);
       expect(performance.now() - t0, name).toBeLessThan(500);
     }
+  });
+
+  it("redacts JWTs at word boundaries only", () => {
+    const jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U";
+    for (const t of [jwt, `auth=${jwt}`, `x-${jwt}-`, `(${jwt}).`, `a.b.${jwt}`]) {
+      const r = redactSecrets(t);
+      expect(r.text, t).not.toContain("dozjgNry");
+      expect(r.text, t).toContain("[REDACTED:");
+    }
+    expect(redactSecrets(`x-${jwt}-`).text).toBe("x-[REDACTED:jwt]-");
+    expect(redactSecrets("eyJshort.eyJshort.sig").count).toBe(0);
+    expect(redactSecrets("noteyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3").count).toBe(0);
   });
 
   it("keeps key, quote and separator around a redacted assignment", () => {
