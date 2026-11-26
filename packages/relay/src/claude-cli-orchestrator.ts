@@ -43,6 +43,12 @@ export interface ClaudeCliOrchestratorConfig {
   maxResultChars?: number;
   /** Environment for the CLI. Defaults to an allowlist of the current environment. */
   env?: Record<string, string> | undefined;
+  /** Built-in tools the session gets. Defaults to Read, Glob, Grep; [] means no tools at all. */
+  tools?: readonly string[] | undefined;
+  /** Replaces the default orchestrator system prompt addition. */
+  systemAppend?: string | undefined;
+  /** JSON Schema for structured output (`--json-schema`); the result text is then that JSON. */
+  jsonSchema?: object | undefined;
 }
 
 export type SpawnFn = (command: string, args: string[], options: SpawnOptions) => ChildProcess;
@@ -75,7 +81,7 @@ const API_KEY_SOURCES = new Set(["ANTHROPIC_API_KEY", "apiKeyHelper"]);
 
 export class ClaudeCliOrchestrator implements Orchestrator {
   readonly runtime = "claude-code";
-  private readonly cfg: { workdir: string | undefined; claudePath: string; model: string | undefined; maxTurns: number; maxBudgetUsd: number; timeoutMs: number; maxResultChars: number; env: Record<string, string> };
+  private readonly cfg: { workdir: string | undefined; claudePath: string; model: string | undefined; maxTurns: number; maxBudgetUsd: number; timeoutMs: number; maxResultChars: number; env: Record<string, string>; tools: readonly string[]; systemAppend: string; jsonSchema: object | undefined };
   private readonly reason: string | undefined;
   /** Credential source the CLI reported on its last run, for status display. */
   lastCredentialSource: string | null = null;
@@ -95,6 +101,9 @@ export class ClaudeCliOrchestrator implements Orchestrator {
       timeoutMs: config.timeoutMs ?? 10 * 60_000,
       maxResultChars: config.maxResultChars ?? 24_000,
       env,
+      tools: config.tools ?? READ_ONLY_TOOLS,
+      systemAppend: config.systemAppend ?? SYSTEM_APPEND,
+      jsonSchema: config.jsonSchema,
     };
     const missing: string[] = [];
     if (!this.cfg.workdir) missing.push("CLAUDE_ORCHESTRATOR_WORKDIR");
@@ -120,7 +129,7 @@ export class ClaudeCliOrchestrator implements Orchestrator {
 
   /** Exposed for tests: the exact CLI arguments. The prompt goes on stdin, never on the command line. */
   buildArgs(req: Pick<OrchestratorRequest, "resumeNativeSessionId">): string[] {
-    const tools = READ_ONLY_TOOLS.join(",");
+    const tools = this.cfg.tools.join(",");
     const args = [
       "-p",
       "--output-format", "stream-json",
@@ -131,8 +140,9 @@ export class ClaudeCliOrchestrator implements Orchestrator {
       "--max-budget-usd", String(this.cfg.maxBudgetUsd),
       "--setting-sources", "",
       "--strict-mcp-config",
-      "--append-system-prompt", SYSTEM_APPEND,
+      "--append-system-prompt", this.cfg.systemAppend,
     ];
+    if (this.cfg.jsonSchema) args.push("--json-schema", JSON.stringify(this.cfg.jsonSchema));
     if (this.cfg.model) args.push("--model", this.cfg.model);
     if (req.resumeNativeSessionId) args.push("--resume", req.resumeNativeSessionId);
     return args;

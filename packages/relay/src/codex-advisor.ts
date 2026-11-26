@@ -57,7 +57,7 @@ export const ADVISOR_OUTPUT_SCHEMA = {
   },
 } as const;
 
-const PROTOCOL = [
+export const PROTOCOL = [
   "You are the owner's strategic advisor in the AI Command Center (Commander).",
   "Your role is analysis, architecture challenge and independent assurance, not product coding. You are read-only.",
   "Reply ONLY with JSON matching the given schema:",
@@ -102,7 +102,7 @@ export function parseDecision(raw: string): Decision | null {
   return null;
 }
 
-function transcript(turns: ConversationTurn[]): string {
+export function transcript(turns: ConversationTurn[]): string {
   return turns.map((t) => `${t.role === "user" ? "Owner" : "Advisor"}: ${t.text}`).join("\n\n");
 }
 
