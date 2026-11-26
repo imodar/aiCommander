@@ -48,6 +48,13 @@ const ep = await createMcpEndpoint(store, {
 
 const app = express();
 app.disable("x-powered-by");
+// Dev only: a tunnel (cloudflared, ngrok) may connect with Host set to this local origin. We listen on
+// loopback only, so treat that as the public host; any other Host is still refused by the endpoint.
+const publicHost = new URL(publicBase).host;
+app.use((req, _res, next) => {
+  if (req.headers.host === `127.0.0.1:${port}` || req.headers.host === `localhost:${port}`) req.headers.host = publicHost;
+  next();
+});
 app.get("/dev-login", (req, res) => {
   const ret = typeof req.query.return === "string" ? req.query.return : "/";
   const key = typeof req.query.key === "string" ? req.query.key : "";

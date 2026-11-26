@@ -45,6 +45,17 @@ app.use(mcp.app); // at the root: it owns /.well-known/*, /authorize, /token, /r
 2. ChatGPT web → Settings → Apps & Connectors → Advanced → Developer mode → Create. URL `https://<host>/mcp`, authentication OAuth.
 3. ChatGPT opens the consent page; approve. Then ask it to "list my aiCommander projects".
 
+### Testing from localhost with a tunnel (no public address yet)
+
+Commander currently runs on localhost, so ChatGPT cannot reach it directly. The simplest test path is a temporary tunnel; nothing here sets one up for you.
+
+```sh
+cloudflared tunnel --url http://127.0.0.1:8787        # prints https://<random>.trycloudflare.com
+DATA_DIR=... MCP_SIGNING_KEY_FILE=... PUBLIC_BASE_URL=https://<random>.trycloudflare.com \
+  npx tsx packages/mcp/dev/serve.ts
+```
+Open the printed one-time login link in the browser you use for ChatGPT, then add `https://<random>.trycloudflare.com/mcp` as the connector. Stop the tunnel afterwards: while it runs, the OAuth endpoints are public (data still needs your consent and login). A quick-tunnel hostname changes every run, so ChatGPT's connector has to be re-created each time; a named tunnel or your real domain avoids that.
+
 Plan limits (OpenAI help center, not verified here): custom MCP connectors are web-only; Pro allows read-only tools, Business/Enterprise/Edu allow write tools.
 
 ## Not done
