@@ -28,6 +28,8 @@ export async function startServer(opts: {
   config?: Partial<ServerConfig>;
   principals?: (tokens: Record<string, string>) => unknown[];
   sseHeartbeatMs?: number;
+  /** Registers extra routes/mounts before the app boots. */
+  setup?: (t: { app: FastifyInstance; ctx: AppContext; store: CommanderStore }) => Promise<void> | void;
 } = {}): Promise<TestServer> {
   cachedHash ??= await hashPassword(PASSWORD);
   const root = await mkdtemp(path.join(os.tmpdir(), "aic-server-"));
@@ -45,6 +47,9 @@ export async function startServer(opts: {
     sessionAbsoluteMs: 24 * 3_600_000,
     servicePrincipalsFile: null,
     importRoots: [],
+    webDist: null,
+    infraConfigFile: null,
+    mcp: null,
     allowUntrustedFilesystem: true,
     ...opts.config,
   };
@@ -52,6 +57,7 @@ export async function startServer(opts: {
   const principals = opts.principals ? ServicePrincipals.fromJson(opts.principals(tokens)) : ServicePrincipals.empty();
   const clock = { t: Date.now() };
   const { app, ctx } = await buildApp({ config, store, principals, now: () => clock.t, sseHeartbeatMs: opts.sseHeartbeatMs ?? 15_000 });
+  await opts.setup?.({ app, ctx, store });
   await app.ready();
   return {
     app,

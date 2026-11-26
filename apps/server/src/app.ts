@@ -1,4 +1,5 @@
 import { createHash, timingSafeEqual } from "node:crypto";
+import type { IncomingMessage, ServerResponse } from "node:http";
 import cookie from "@fastify/cookie";
 import { LoginRequest, type MeResponse, nowTimestamp } from "@aicommander/contracts";
 import type { CommanderStore } from "@aicommander/filestore";
@@ -39,10 +40,18 @@ export interface AppContext {
   sessions: SessionStore;
   sseHeartbeatMs: number;
   requireScope(req: FastifyRequest, scope: Scope): Principal;
+  /** Resolves the signed-in owner from a raw Cookie header without extending the session (for mounted sub-apps). */
+  ownerFromCookieHeader(header: string | undefined): { id: string; displayName?: string } | null;
+  /**
+   * Hands matching requests, untouched (no body parsing, no Fastify auth), to a raw Node handler that
+   * does its own authentication, e.g. the MCP/OAuth app. Matching is on the exact raw path.
+   */
+  mountRaw(match: (path: string) => boolean, handler: (req: IncomingMessage, res: ServerResponse) => void): void;
 }
 
 const BODY_LIMIT = 256 * 1024;
-const PUBLIC_ROUTES = new Set(["GET /api/health", "POST /api/auth/login"]);
+// "/*" is the static frontend (registered only when a web build is configured); it never serves /api/.
+const PUBLIC_ROUTES = new Set(["GET /api/health", "POST /api/auth/login", "GET /*", "HEAD /*"]);
 
 function sha(s: string): Buffer {
   return createHash("sha256").update(s).digest();
@@ -88,7 +97,8 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
     reply.header("x-content-type-options", "nosniff");
     reply.header("referrer-policy", "no-referrer");
     reply.header("x-frame-options", "DENY");
-    reply.header("content-security-policy", "default-src 'none'; frame-ancestors 'none'");
+    // The static frontend sets its own, stricter-for-pages CSP; API responses get "none".
+    if (!reply.hasHeader("content-security-policy")) reply.header("content-security-policy", "default-src 'none'; frame-ancestors 'none'");
     reply.header("cross-origin-resource-policy", "same-origin");
     if (!reply.hasHeader("cache-control")) reply.header("cache-control", "no-store");
   });
@@ -111,7 +121,17 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
     if (site === "cross-site" || (site === "same-site" && origin === undefined)) throw new HttpError(403, "forbidden", "cross-site request refused");
   };
 
-  app.addHook("onRequest", async (req) => {
+  const rawMounts: Array<{ match: (path: string) => boolean; handler: (req: IncomingMessage, res: ServerResponse) => void }> = [];
+  app.addHook("onRequest", async (req, reply) => {
+    const rawPath = req.raw.url?.split("?")[0] ?? "";
+    const mount = rawMounts.find((m) => m.match(rawPath));
+    if (!mount) return;
+    reply.hijack();
+    mount.handler(req.raw, reply.raw);
+  });
+
+  app.addHook("onRequest", async (req, reply) => {
+    if (reply.sent) return; // handled by a raw mount
     const routeKey = `${req.method} ${req.routeOptions.url ?? req.url.split("?")[0]}`;
     // Every request is authenticated unless its *matched route* is public. Do not test the raw
     // URL: the router percent-decodes paths, so "/%61pi/..." would slip past a prefix check.
@@ -205,6 +225,13 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
     sessions,
     sseHeartbeatMs: deps.sseHeartbeatMs ?? 15_000,
     requireScope,
+    ownerFromCookieHeader: (header) => {
+      if (!header) return null;
+      const token = app.parseCookie(header)[cookieName];
+      const s = token ? sessions.peek(token) : null;
+      return s ? { id: s.actor.id, ...(s.actor.displayName ? { displayName: s.actor.displayName } : {}) } : null;
+    },
+    mountRaw: (match, handler) => void rawMounts.push({ match, handler }),
   };
   registerApiRoutes(app, ctx);
   return { app, ctx };

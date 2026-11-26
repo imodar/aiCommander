@@ -1,5 +1,9 @@
 import { CommanderStore, isStoreError } from "@aicommander/filestore";
+import { InfraMonitor, loadInfraConfig } from "@aicommander/monitoring";
 import { buildApp } from "./app";
+import { registerStatic } from "./http/static";
+import { registerInfra } from "./integrations/infra";
+import { mountMcp, readSigningKey } from "./integrations/mcp";
 import { ServicePrincipals } from "./auth/principals";
 import { loadConfig } from "./config";
 
@@ -9,7 +13,21 @@ async function main(): Promise<void> {
   const store = await CommanderStore.open(config.dataRoot);
   const r = store.report;
   const principals = config.servicePrincipalsFile ? await ServicePrincipals.load(config.servicePrincipalsFile) : ServicePrincipals.empty();
-  const { app } = await buildApp({ config, store, principals });
+  const { app, ctx } = await buildApp({ config, store, principals });
+
+  const monitor = config.infraConfigFile ? new InfraMonitor({ servers: await loadInfraConfig(config.infraConfigFile) }) : null;
+  registerInfra(app, ctx, monitor);
+  if (config.mcp) {
+    await mountMcp(ctx, store, {
+      publicBaseUrl: config.mcp.publicBaseUrl,
+      signingKey: await readSigningKey(config.mcp.signingKeyFile),
+      trustProxyHops: typeof config.trustProxy === "number" ? config.trustProxy : 0,
+      log: app.log,
+    });
+  }
+  if (config.webDist) await registerStatic(app, config.webDist);
+  monitor?.start();
+  app.log.info({ web: Boolean(config.webDist), monitoring: Boolean(monitor), mcp: Boolean(config.mcp) }, "integrations");
   app.log.info(
     {
       filesystem: r.filesystem,
@@ -33,6 +51,7 @@ async function main(): Promise<void> {
     // Event streams end in preClose; the timer is only a last resort.
     const t = setTimeout(() => process.exit(1), 10_000);
     t.unref();
+    monitor?.stop();
     let code = 0;
     try {
       await app.close();

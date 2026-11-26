@@ -30,6 +30,10 @@ Local http development: add `AICOMMANDER_INSECURE_DEV_COOKIES=1` and use `http:/
 | `AICOMMANDER_SERVICE_PRINCIPALS_FILE` | none | 0600 JSON file of service tokens (digests only), see below |
 | `AICOMMANDER_IMPORT_ROOTS` | none (import disabled) | Colon-separated directories under which workspace sources may be imported |
 | `AICOMMANDER_LOG_LEVEL` | `info` | pino level |
+| `AICOMMANDER_WEB_DIST` | none | Built frontend (`apps/web/dist`) to serve at `/` |
+| `AICOMMANDER_INFRA_CONFIG` | none | Monitoring bridge config (docs/MONITORING.md); without it `/api/infra/*` report `capability: "disabled"` |
+| `AICOMMANDER_MCP_SIGNING_KEY_FILE` + `AICOMMANDER_PUBLIC_BASE_URL` | none | Both set = MCP endpoint for external ChatGPT mounted (read-only tools). Key file: ≥32 random bytes, chmod 600, owned by the server user |
+| `AICOMMANDER_ALLOW_NON_LOOPBACK_BIND` | `0` | Commander is localhost-only for now; `1` only inside a container whose port is published on 127.0.0.1 |
 
 ## Authentication
 
@@ -97,9 +101,28 @@ Imports instruction Markdown from a project's `workspace` source ref: a checkout
 - Stored copies are content-addressed and the manifest is written last, so a crash mid-import leaves the previous import intact. A stored copy whose hash no longer matches is refused (500 `storage_corrupt`).
 - Verified against the real plusINTRANET checkout at 8ed5d7a: 43 documents, 0 skipped, source tree unchanged afterwards.
 
+## Localhost demo (one process)
+
+```sh
+npm install && npm run build:web
+mkdir -p -m 700 ~/aic-data ~/aic-secrets
+head -c 32 /dev/urandom > ~/aic-secrets/mcp_key && chmod 600 ~/aic-secrets/mcp_key
+export AICOMMANDER_DATA_ROOT=~/aic-data AICOMMANDER_OWNER_USERNAME=modar \
+  AICOMMANDER_OWNER_PASSWORD_HASH="$(printf '%s' "$PW" | npm run -s -w @aicommander/server hash-password)" \
+  AICOMMANDER_ALLOWED_ORIGINS=http://127.0.0.1:8787 AICOMMANDER_INSECURE_DEV_COOKIES=1 \
+  AICOMMANDER_WEB_DIST=$PWD/apps/web/dist AICOMMANDER_IMPORT_ROOTS=$HOME/code \
+  AICOMMANDER_MCP_SIGNING_KEY_FILE=~/aic-secrets/mcp_key AICOMMANDER_PUBLIC_BASE_URL=http://127.0.0.1:8787
+npm start   # http://127.0.0.1:8787
+```
+
+What one process serves:
+- `/` and everything not under `/api/`: the frontend, with `script-src 'self'` and no inline scripts or styles.
+- `/api/infra/*` and `GET /api/infra/events` (owner only): monitoring from `packages/monitoring`. The events stream has no durable cursor; it sends `event: ready` on every connect so clients re-fetch the REST routes.
+- `/mcp`, `/authorize`, `/token`, `/register`, `/revoke`, `/oauth/consent`, `/.well-known/oauth-*`: the MCP app from `packages/mcp`, handed the raw request (it does its own auth and body parsing). Its consent page sends a signed-out browser to `/login?return=<path>`. ChatGPT cannot reach a localhost URL; see docs/MCP.md for tunnels.
+- `POST /api/projects/:pid/sessions/:sid/status {to, reason?}` (owner only): paused keeps conversation and stops new dispatch; archived refuses new conversation and dispatch (rules in `packages/contracts/src/policy.ts`).
+
 ## Not built yet
 
-- Session status changes (paused/archived) over HTTP: waiting for the storage PR's `setSessionStatus` and `decideWrite`; the store already refuses writes to archived projects.
-- Static serving of the built frontend, mounting the MCP endpoint, Docker image.
+- Docker image and Compose service for the server.
 - Audit stream for sign-ins and imports (currently structured log lines only).
 - Cleanup of superseded brain snapshots (old content-addressed files are kept).
