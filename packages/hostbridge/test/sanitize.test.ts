@@ -56,5 +56,33 @@ describe("sanitizeLogText", () => {
     expect(r.text).not.toContain("ghp_");
     expect(r.text.endsWith("…[truncated]")).toBe(true);
   });
+
+  it("redacts the whole value however long it is", () => {
+    const long = "Q".repeat(600);
+    for (const line of [`password=${long}`, `cookie: "${"c".repeat(513)}"`, `Authorization: Bearer ${long}`, `token ${long}`, `url https://u:${long}@h`, `k ghp_${long}`, `k sk-ant-${long}`]) {
+      const r = sanitizeLogText(line);
+      expect(r.text, line.slice(0, 20)).not.toMatch(/[Qc]{8}/);
+    }
+  });
+
+  it("finds secret assignments embedded in non-secret values", () => {
+    for (const line of [
+      '{"message":"password=hunter2"}',
+      'msg="login ok api_key=abc123def"',
+      "detail: token=zzz9 user=bob",
+      "a=b=c password=hunter2",
+    ]) {
+      const r = sanitizeLogText(line);
+      expect(r.text, line).not.toMatch(/hunter2|abc123def|zzz9/);
+      expect(r.redactions, line).toBeGreaterThan(0);
+    }
+    expect(sanitizeLogText('{"message":"password=hunter2"}').text).toBe('{"message":"password=[REDACTED]"}');
+  });
+
+  it("keeps quoting intact and leaves non-secret assignments alone", () => {
+    expect(sanitizeLogText('{"user":"bob","password":"p w d","n":1}').text).toBe('{"user":"bob","password":"[REDACTED]","n":1}');
+    expect(sanitizeLogText("status=200 path=/x").text).toBe("status=200 path=/x");
+    expect(sanitizeLogText("password='unterminated value here").text).toBe("password='[REDACTED]'");
+  });
 });
 
