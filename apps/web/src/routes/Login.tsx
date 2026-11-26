@@ -1,8 +1,24 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { Navigate, useLocation } from "react-router-dom";
 import { ApiRequestError } from "../api/client";
 import { useAuth } from "../auth/AuthContext";
-import { Button, Icon } from "../components/ui";
+import { Button, Icon, Loading } from "../components/ui";
+
+/**
+ * Same-origin path to continue to after sign-in, or null. Accepts only a
+ * single leading "/" (not "//" or "/\\", which browsers treat as another
+ * origin) and no control characters.
+ */
+export function safeReturnPath(v: string | null | undefined): string | null {
+  if (!v || v.length > 2048 || !v.startsWith("/") || v.startsWith("//") || v.startsWith("/\\")) return null;
+  if (/[\x00-\x1f\x7f\\]/.test(v)) return null;
+  try {
+    const u = new URL(v, window.location.origin);
+    return u.origin === window.location.origin ? u.pathname + u.search + u.hash : null;
+  } catch {
+    return null;
+  }
+}
 
 export function Login() {
   const { auth, login } = useAuth();
@@ -12,9 +28,17 @@ export function Login() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
+  // `?return=` comes from backend-served pages (e.g. the MCP consent screen at /authorize),
+  // so it is followed with a full page load, not a client-side route change.
+  const returnTo = safeReturnPath(new URLSearchParams(loc.search).get("return"));
+  useEffect(() => {
+    if (auth.status === "signed-in" && returnTo) window.location.assign(returnTo);
+  }, [auth.status, returnTo]);
+
   if (auth.status === "signed-in") {
-    const from = (loc.state as { from?: string } | null)?.from;
-    return <Navigate to={from && from.startsWith("/") && !from.startsWith("//") ? from : "/"} replace />;
+    if (returnTo) return <Loading label="Continuing…" />;
+    const from = safeReturnPath((loc.state as { from?: string } | null)?.from);
+    return <Navigate to={from ?? "/"} replace />;
   }
 
   async function submit(e: FormEvent) {
