@@ -13,7 +13,8 @@ import { Home } from "./routes/Home";
 import { ImportWizard } from "./routes/ImportWizard";
 import { Instructions } from "./routes/Instructions";
 import { More } from "./routes/More";
-import { AgentDetail, AgentStudio, Analytics, Approvals, Endpoints, Providers, Recovery, Security } from "./routes/planned";
+import { AgentDetail, AgentStudio } from "./routes/AgentStudio";
+import { Analytics, Approvals, Endpoints, Providers, Recovery, Security } from "./routes/planned";
 import { Projects } from "./routes/Projects";
 import { Sessions } from "./routes/Sessions";
 import { States } from "./routes/States";
@@ -51,6 +52,8 @@ export function AppRoutes() {
         <Route path="infra" element={<Infra />} />
         <Route path="connections" element={<Connections />} />
         <Route path="providers" element={<Providers />} />
+        <Route path="agents" element={<AgentStudio />} />
+        <Route path="agents/:agentId" element={<AgentDetail />} />
         <Route path="security" element={<Security />} />
         <Route path="recovery" element={<Recovery />} />
         <Route path="states" element={<States />} />

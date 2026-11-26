@@ -193,21 +193,6 @@ const endpoints: PlannedSection[] = [
 export const Approvals = () => (
   <PlannedWorkspace title="Approval Center" subtitle="Privileged operations wait here for an explicit owner decision." sections={approvals} scope="Project" />
 );
-export function AgentStudio() {
-  const { projectId = "" } = useParams();
-  return (
-    <PlannedWorkspace title="Agent Studio" subtitle="Persistent roles, their runtimes, permissions and history." sections={agents} scope="Project">
-      <p className="font-body text-body-sm text-on-surface-variant">
-        No agents are registered, so there is no agent to open. The{" "}
-        <Link className="text-primary hover:underline" to={`/p/${encodeURIComponent(projectId)}/agents/detail`}>agent and task detail</Link>{" "}
-        workspace shows what each agent page will contain.
-      </p>
-    </PlannedWorkspace>
-  );
-}
-export const AgentDetail = () => (
-  <PlannedWorkspace title="Agent and task detail" subtitle="Live identity, task and output for one agent or worker." sections={agentDetail} scope="Project" />
-);
 export const Providers = () => (
   <PlannedWorkspace title="Providers, Accounts & Runtimes" subtitle="Which accounts and runtimes the platform may use, and how to switch safely." sections={providers} />
 );

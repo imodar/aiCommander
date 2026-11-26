@@ -1,6 +1,6 @@
-import type { CreateProjectInput, Message, OpenSessionInput, Project, Session } from "@aicommander/contracts";
-import { get, getObserved, post, seg } from "./client";
-import type { AppendMessageRequest, LoginRequest, MeResponse } from "./types";
+import type { AgentActivityItem, AgentDefinition, AgentView, CreateProjectInput, Message, OpenSessionInput, Project, Session } from "@aicommander/contracts";
+import { get, getObserved, post, request, seg } from "./client";
+import type { AppendMessageRequest, LoginRequest, MeResponse, RuntimeRegistryView } from "./types";
 
 export const api = {
   login: (body: LoginRequest) => post<void>("/api/auth/login", body),
@@ -35,4 +35,16 @@ export const api = {
   importBrain: (pid: string, sourceIndex = 0) => post<unknown>(`/api/projects/${seg(pid)}/brain/import`, { sourceIndex }).then((r) => r.data),
 
   infra: <T>(path: string, signal?: AbortSignal) => getObserved<T>(`/api/infra/${path}`, signal),
+
+  /** Agent Studio (owner only): the team, where each agent works, and its recent activity. */
+  agents: (signal?: AbortSignal) => getObserved<AgentView[]>("/api/agents", signal),
+  agentActivity: (id: string, signal?: AbortSignal) => getObserved<AgentActivityItem[]>(`/api/agents/${seg(id)}/activity`, signal),
+  createAgent: (body: { id: string; name: string; description?: string }) => post<AgentDefinition>("/api/agents", body).then((r) => r.data),
+  updateAgent: (id: string, body: { name?: string; description?: string }) => request<AgentDefinition>(`/api/agents/${seg(id)}`, { method: "PATCH", body }).then((r) => r.data),
+  deleteAgent: (id: string) => request<void>(`/api/agents/${seg(id)}`, { method: "DELETE" }).then(() => undefined),
+
+  /** Runtime registry (providers, models, who fills which role). 404 until the registry is installed. */
+  runtimes: (signal?: AbortSignal) => getObserved<RuntimeRegistryView>("/api/runtimes", signal),
+  setAssignment: (role: string, body: { providerId: string; model: string | null }) =>
+    request<unknown>(`/api/runtimes/assignments/${seg(role)}`, { method: "PUT", body }).then((r) => r.data),
 };
