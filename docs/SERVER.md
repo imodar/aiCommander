@@ -116,7 +116,7 @@ npm start   # http://127.0.0.1:8787
 ```
 
 What one process serves:
-- `/` and everything not under `/api/`: the frontend, with `script-src 'self'` and no inline scripts or styles (`font-src` also allows `data:` for Vite-inlined font subsets).
+- `/` and everything not under `/api/`: the frontend, with `script-src 'self'` and no inline scripts or styles.
 - `/api/infra/*` and `GET /api/infra/events` (owner only): monitoring from `packages/monitoring`. The events stream has no durable cursor; it sends `event: ready` on every connect so clients re-fetch the REST routes.
 - `/mcp`, `/authorize`, `/token`, `/register`, `/revoke`, `/oauth/consent`, `/.well-known/oauth-*`: the MCP app from `packages/mcp`, handed the raw request (it does its own auth and body parsing). Its consent page sends a signed-out browser to `/login?return=<path>`. ChatGPT cannot reach a localhost URL; see docs/MCP.md for tunnels.
 - `POST /api/projects/:pid/sessions/:sid/status {to, reason?}` (owner only): paused keeps conversation and stops new dispatch; archived refuses new conversation and dispatch (rules in `packages/contracts/src/policy.ts`).
