@@ -3,7 +3,14 @@ import { ActorRef } from "./actor";
 import { DisplayText, ExternalToken, SchemaVersion, Timestamp } from "./common";
 import { ProjectId, SessionId } from "./ids";
 
-export const SessionStatus = z.enum(["open", "closed"]);
+/**
+ * open     normal operation
+ * paused   messages, results, checkpoints and audit allowed; no new execution dispatch
+ * archived no new conversation or dispatch; late results of earlier operations and audit allowed
+ * closed   terminal; treated like archived
+ * See policy.ts for the exact rules.
+ */
+export const SessionStatus = z.enum(["open", "paused", "archived", "closed"]);
 export type SessionStatus = z.infer<typeof SessionStatus>;
 
 /**

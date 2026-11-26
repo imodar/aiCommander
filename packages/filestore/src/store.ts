@@ -61,8 +61,13 @@ export class FileStore {
   static async open(rootPath: string, opts: FileStoreOptions = {}): Promise<FileStore> {
     const root = await SafeRoot.create(rootPath);
     const filesystem = await assertFilesystem(root.root, opts.filesystemPolicy ?? "require-trusted");
-    await root.ensureDir("system");
-    const lock = await WriterLock.acquire(root.join("system", "writer.lock"), { breakLockToken: opts.breakLockToken, crash: opts.crash });
+    // Other users must not be able to plant or swap files in the data root.
+    const rootMode = (await lstat(root.root)).mode & 0o777;
+    if (rootMode & 0o022) {
+      throw new StoreError("UNSAFE_PATH", `store root is writable by group/others (mode ${rootMode.toString(8)}); chmod 700 it`, { root: root.root });
+    }
+    await root.ensureDir("system", "locks");
+    const lock = await WriterLock.acquire(root.join("system", "locks"), { breakLockToken: opts.breakLockToken, crash: opts.crash });
     try {
       await root.ensureDir("system", "quarantine");
       const tempFilesRemoved = await removeTempFiles(root.root);

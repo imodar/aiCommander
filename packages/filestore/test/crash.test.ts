@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { newId, type MessageId, type ProjectId, type SessionId } from "@aicommander/contracts";
 import { isStoreError, type CrashPoint } from "../src/index";
+import { procStartTime } from "../src/lock";
 import { openStore, owner, runChild, tempRoot } from "./helpers";
 
 let root: string;
@@ -25,6 +26,11 @@ async function seedSession(messages = 2) {
 
 function messagesFile(p: ProjectId, s: SessionId) {
   return path.join(root, "projects", p, "sessions", s, "messages.jsonl");
+}
+
+async function lockFile(): Promise<string> {
+  const names = (await readdir(path.join(root, "system", "locks"))).filter((n) => n.endsWith(".lock")).sort();
+  return path.join(root, "system", "locks", names.at(-1)!);
 }
 
 async function quarantined(): Promise<string[]> {
@@ -277,7 +283,7 @@ describe("single writer lock", () => {
     const e = await openStore(root).catch((err: unknown) => err);
     expect(isStoreError(e, "LOCKED")).toBe(true);
     // kill the holder
-    const lock = JSON.parse(await readFile(path.join(root, "system", "writer.lock"), "utf8")) as { pid: number };
+    const lock = JSON.parse(await readFile(await lockFile(), "utf8")) as { pid: number };
     process.kill(lock.pid, "SIGKILL");
     release();
     await childP;
@@ -286,12 +292,25 @@ describe("single writer lock", () => {
     await store.close();
   });
 
+  it.runIf(process.platform === "linux")("treats a reused pid with a different start time as stale (container restart as pid 1)", async () => {
+    await seedSession(0);
+    const lockDir = path.join(root, "system", "locks");
+    const base = { pid: process.pid, hostname: os.hostname(), startedAt: new Date().toISOString() };
+    // Same pid as a live process (us), same start time: genuinely live -> refused.
+    await writeFile(path.join(lockDir, "writer.000000000005.lock"), JSON.stringify({ ...base, token: "1".repeat(32), generation: 5, procStart: procStartTime(process.pid) }));
+    expect(isStoreError(await openStore(root).catch((e: unknown) => e), "LOCKED")).toBe(true);
+    // Same pid, different start time: an earlier process that happened to have this pid -> stale, taken over.
+    await writeFile(path.join(lockDir, "writer.000000000006.lock"), JSON.stringify({ ...base, token: "2".repeat(32), generation: 6, procStart: "1" }));
+    const store = await openStore(root);
+    await store.close();
+  });
+
   it("does not break a lock from another host without the operator's token", async () => {
     await seedSession(0);
     const token = "f".repeat(32);
     await writeFile(
-      path.join(root, "system", "writer.lock"),
-      JSON.stringify({ pid: 1, hostname: `${os.hostname()}-elsewhere`, token, startedAt: new Date().toISOString() }),
+      path.join(root, "system", "locks", "writer.000000000007.lock"),
+      JSON.stringify({ pid: 1, hostname: `${os.hostname()}-elsewhere`, token, startedAt: new Date().toISOString(), generation: 7 }),
     );
     const e = await openStore(root).catch((err: unknown) => err);
     expect(isStoreError(e, "LOCKED")).toBe(true);
@@ -302,7 +321,7 @@ describe("single writer lock", () => {
   it("stops writing when its lock is replaced underneath it (fencing)", async () => {
     const { projectId, sessionId } = await seedSession(0);
     const store = await openStore(root);
-    const lockPath = path.join(root, "system", "writer.lock");
+    const lockPath = await lockFile();
     const before = await stat(lockPath);
     await writeFile(lockPath + ".new", "{}");
     await import("node:fs/promises").then((fs) => fs.rename(lockPath + ".new", lockPath));
@@ -312,5 +331,78 @@ describe("single writer lock", () => {
       .catch((err: unknown) => err);
     expect(isStoreError(e, "LOCK_LOST")).toBe(true);
     await store.close();
+  });
+
+  it("stops writing when a newer generation appears (superseded writer)", async () => {
+    const { projectId, sessionId } = await seedSession(0);
+    const store = await openStore(root);
+    const gen = Number(/writer\.(\d+)\.lock$/.exec(await lockFile())![1]);
+    await writeFile(path.join(root, "system", "locks", `writer.${String(gen + 1).padStart(12, "0")}.lock`), "{}");
+    const e = await store
+      .appendMessage(projectId, sessionId, { sender: owner, kind: "chat", content: { type: "text", text: "x" } })
+      .catch((err: unknown) => err);
+    expect(isStoreError(e, "LOCK_LOST")).toBe(true);
+    await store.close();
+  });
+});
+
+describe("interrupted external operations", () => {
+  it("crash right after the intent is durable: reopen reports it pending, a retry does not create a second intent", async () => {
+    const { projectId } = await seedSession(0);
+    const res = await runChild({ ROOT: root, MODE: "crash-op", OP: "begin-operation", CRASH_AT: "commit:after-log", PROJECT: projectId, KEY: "send-1" });
+    expect(res.signal, res.stderr).toBe("SIGKILL");
+    const store = await openStore(root);
+    try {
+      const pending = await store.unresolvedOperations(projectId);
+      expect(pending.map((p) => [p.intent.payload.idempotencyKey, p.outcome])).toEqual([["send-1", "pending"]]);
+      const retry = await store.beginOperation(projectId, { action: "agent.send", payloadHash: "c".repeat(64), idempotencyKey: "send-1" }, owner);
+      expect(retry.existing).toBe(true); // caller must reconcile, not re-send
+      const intents = (await store.readProjectStream(projectId)).filter((e) => e.type === "operation.intent");
+      expect(intents.length).toBe(1);
+    } finally {
+      await store.close();
+    }
+  });
+
+  it("crash mid-write of the intent: no intent exists, so the effect was never started", async () => {
+    const { projectId } = await seedSession(0);
+    const res = await runChild({ ROOT: root, MODE: "crash-op", OP: "begin-operation", CRASH_AT: "log:mid-write", PROJECT: projectId, KEY: "send-2" });
+    expect(res.signal).toBe("SIGKILL");
+    const store = await openStore(root);
+    try {
+      expect(await store.unresolvedOperations(projectId)).toEqual([]);
+      expect((await store.beginOperation(projectId, { action: "agent.send", payloadHash: "c".repeat(64), idempotencyKey: "send-2" }, owner)).existing).toBe(false);
+    } finally {
+      await store.close();
+    }
+  });
+});
+
+describe("concurrent writers", () => {
+  async function race(n: number) {
+    const startAt = Date.now() + 1500;
+    const results = await Promise.all(Array.from({ length: n }, () => runChild({ ROOT: root, MODE: "race", START_AT: String(startAt) })));
+    const lines = results.flatMap((r) => r.lines);
+    return { writers: lines.filter((l) => l.startsWith("WRITER")), refused: lines.filter((l) => l.startsWith("REFUSED")), results };
+  }
+
+  it("8 processes starting at the same instant: exactly one becomes the writer", async () => {
+    await seedSession(0);
+    const { writers, refused, results } = await race(8);
+    expect(writers.length, results.map((r) => r.stderr).join("\n")).toBe(1);
+    expect(refused).toEqual(Array(7).fill("REFUSED LOCKED"));
+  });
+
+  it("8 processes racing to take over the same stale lock: exactly one wins", async () => {
+    await seedSession(0);
+    // A lock from a pid that is certainly dead, on this host.
+    await writeFile(
+      path.join(root, "system", "locks", "writer.000000000003.lock"),
+      JSON.stringify({ pid: 2 ** 22 + 12345, hostname: os.hostname(), token: "0".repeat(32), startedAt: new Date().toISOString(), generation: 3 }),
+    );
+    const { writers, refused } = await race(8);
+    expect(writers.length).toBe(1);
+    expect(refused.length).toBe(7);
+    expect(refused.every((r) => r === "REFUSED LOCKED")).toBe(true);
   });
 });
