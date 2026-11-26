@@ -10,13 +10,14 @@
  * Exit codes: 0 answered with at least one real Claude hop, 1 failed,
  * 2 not configured (nothing was sent). It never reports success it did not observe.
  */
-import { mkdtemp } from "node:fs/promises";
+import { mkdir, mkdtemp } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { CommanderStore } from "@aicommander/filestore";
 import { type Advisor, ClaudeCliOrchestrator, ClaudeOrchestrator, CodexAdvisor, type Orchestrator, OpenAIAdvisor, Relay } from "../src/index";
 
-const root = process.argv[2] ?? (await mkdtemp(path.join(os.tmpdir(), "aic-smoke-")));
+const root = process.argv[2] ? path.resolve(process.argv[2]) : await mkdtemp(path.join(os.tmpdir(), "aic-smoke-"));
+await mkdir(root, { recursive: true, mode: 0o700 });
 const env = { ...process.env, CLAUDE_ORCHESTRATOR_CONFIG_DIR: process.env.CLAUDE_ORCHESTRATOR_CONFIG_DIR ?? path.join(root, "runtimes", "claude-code") };
 // COMMANDER_ADVISOR=codex (default: the owner's signed-in Codex CLI, no API key) or openai (Responses API key).
 const advisor: Advisor = (env.COMMANDER_ADVISOR ?? "codex") === "openai" ? OpenAIAdvisor.fromEnv(env) : CodexAdvisor.fromEnv(env);
