@@ -1,0 +1,104 @@
+# Advisor → Claude relay (workstream D, slice 2)
+
+Status: implemented and tested with fake providers. The default Claude path (the owner's own Claude Code CLI) has been run for real: a read-only tool call, resume, and a refused write (see "What was verified"). **The full Codex ↔ Claude round trip has not yet run on the owner's machine.** No API key is needed for the default path.
+
+## Advisors
+
+| Advisor | Runtime | Auth | How it consults Claude |
+|---|---|---|---|
+| `CodexAdvisor` (**default**) | Owner's installed Codex CLI through the Codex SDK (`codex exec`) | Whatever login the CLI holds, e.g. Sign in with ChatGPT. No API key. Commander never opens the CLI's credential file; `probeLogin()` only runs `codex login status`. | Structured output `{"action":"ask_orchestrator"|"answer","text":...}`; the relay dispatches each request |
+| `OpenAIAdvisor` (optional) | Responses API | OpenAI Platform API key | `ask_orchestrator` function tool |
+
+The Codex thread is `read-only`, `approvalPolicy: never`, with no network and no web search. MCP servers from the owner's own `~/.codex/config.toml` are switched off for the advisor (`-c mcp_servers={}`), and its shell tool inherits no environment (`shell_environment_policy.inherit="none"`). **Open (owner decision): Codex's read-only sandbox still allows reads anywhere the OS user can read.** The real fix is OS-level: run the advisor (and orchestrator) as a dedicated local user whose home holds only its own CLI sign-ins, with the working directory readable to it. Until then, so run Commander under a user account that has nothing sensitive beyond what the advisor may see, or give it a dedicated machine user. Only allowlisted environment variables reach the CLI. Its thread id is bound to the platform session (`runtime: codex`) and resumed, so the advisor keeps one persistent conversation per session. Orchestrator replies reach it fenced and labelled as untrusted data.
+
+## Orchestrators
+
+| Orchestrator | Runtime | Auth |
+|---|---|---|
+| `ClaudeCliOrchestrator` (**default**) | Owner's unmodified Claude Code CLI, headless: `claude -p --output-format stream-json` | Whatever login the CLI holds (the owner's Claude subscription). No API key: `ANTHROPIC_API_KEY` is never passed through, and the run is refused if the CLI reports an API-key credential source. |
+| `ClaudeOrchestrator` (optional) | Claude Agent SDK | Anthropic Console API key only (Anthropic does not allow subscription login in products built on the Agent SDK) |
+
+Both are read-only and scoped to their working directory: only `Read`, `Glob` and `Grep` exist, and they are deliberately **not** pre-approved (a blanket `allowedTools` rule lets them read anywhere on the machine). Without one, Claude Code allows reads inside the working directory and `dontAsk` denies the rest, including absolute paths and symlinks that point outside. This was verified against the real CLI 2.1.332: with the blanket rule an outside file was readable, without it Read, Grep and Glob outside were all denied. No settings files, hooks or MCP servers are loaded. The CLI run is capped with `--max-turns 12` and `--max-budget-usd 2`; the working directory is resolved to its canonical path. The CLI gets the prompt on stdin (never on the command line), runs in `CLAUDE_ORCHESTRATOR_WORKDIR` with an allowlisted environment, and its session id is bound and resumed with `--resume`.
+
+**This is a LOCAL Claude Code session that Commander starts itself. It is not the existing plusINTRANET orchestrator and is never presented as one.** `status()` reports it as "local Claude Code session". Reaching the running orchestrator needs a supported mechanism discovered on the server (a factory inbox/bridge, or Claude Code channels with the owner's approval to restart it once).
+
+## Flow
+
+```text
+owner ──chat──▶ advisor ──────ask_orchestrator──────▶ Claude orchestrator
+  ▲              (Codex CLI)   (structured reply)     (local Claude Code CLI, read-only)
+  └──── chat ◀── advisor answer ◀──── chat reply ◀──────────┘
+```
+
+Each hop is a persisted message in the platform session, all with one `correlationId`:
+
+| # | Sender | Kind | Recipients | Delivery states |
+|---|---|---|---|---|
+| 1 | owner | `chat` | advisor | `persisted` → `dispatched` → `delivered` / `failed` |
+| 2 | `openai:advisor` | `instruction` | orchestrator | `persisted` → `dispatched` → `delivered` / `failed` |
+| 3 | `claude-code:orchestrator` | `chat` | advisor | reply text |
+| 4 | `openai:advisor` | `chat` | owner | final answer |
+| – | `service:relay` | `system` | – | notices: not configured, paused, failed |
+
+The Claude native session id is recorded as a `session.runtime_bound` event, and the next request in the same platform session resumes it. The advisor's context is rebuilt from the persisted owner/advisor messages each time (`store: false` at OpenAI), so continuity does not depend on either provider, and history survives a browser close or a server restart.
+
+## Safety rules
+
+- **Credentials.** By default both sides use the owner's own signed-in CLIs (Codex, Claude Code). Commander never reads, copies or forwards their credentials, and passes no API keys to them. The optional API adapters use API keys only: the Agent SDK run is **aborted** if the SDK reports any other credential source, because Anthropic does not allow subscription login in products built on the Agent SDK.
+- **Claude is read-only in this slice.** `tools: [Read, Glob, Grep]`, `permissionMode: "dontAsk"`, no MCP servers, `settingSources: []` (no hooks, settings or CLAUDE.md auto-loaded from disk), and a dedicated `CLAUDE_CONFIG_DIR`. The subprocess environment is **replaced**: only `PATH`, `HOME`, `CLAUDE_CONFIG_DIR`, `ANTHROPIC_API_KEY` and a client tag are passed through. The working directory should be an isolated checkout.
+- **Bounded.** At most 3 orchestrator calls and 6 advisor rounds per owner message, 12 Claude turns, $1 Claude budget and 10 minutes per call, 20 minutes per request. One request per session at a time (`RelayBusyError`). The owner can cancel.
+- **No fake success.** A missing key or model reports `not_configured`, records a visible system notice, and contacts nobody. Provider errors are recorded as `failed` with a reason that never includes request bodies or headers.
+- **Paused projects and sessions** keep the owner's messages but dispatch nothing. The status is checked again before every orchestrator call, so pausing while the advisor is thinking stops the next hop. A request that is already cancelled never starts a CLI, and a run that finishes after cancel is reported as cancelled. Closed sessions refuse new messages (store rule).
+- **Atomic dispatch.** Every external call (advisor turn, orchestrator run) is first recorded as an operation intent with `beginOperation`, keyed by the hop's message id, under the store's session lock. The store refuses it if the project or session is paused or archived at that instant, so a pause can't slip in between the check and the dispatch. The outcome is recorded with `completeOperation`. The text dispatched is exactly the stored (possibly truncated) text.
+- **Late output is kept.** If a session is archived or closed while a provider works, its reply is stored as a correlated `status` message (a late result), not dropped.
+- **No duplicate side effects.** A message goes durably to `dispatched` *before* the provider call. On startup, `Relay.reconcile()` marks anything still `persisted` or `dispatched` as `unknown`, with the reason, and **never re-sends it**. A client retry with the same message id is recognised and not run twice.
+
+## Configuration
+
+Set these through the deployment's secret store. Never put them in the repository or the chat.
+
+| Variable | Required | Purpose |
+|---|---|---|
+| `CODEX_ADVISOR_WORKDIR` | yes (Codex) | Read-only working directory for the advisor |
+| `CODEX_PATH` | no | Owner's `codex` binary; defaults to the SDK's bundled CLI |
+| `CODEX_ADVISOR_MODEL` | no | Defaults to the CLI's configured model |
+| `COMMANDER_ADVISOR` | no | `codex` (default) or `openai` |
+| `OPENAI_API_KEY` | only for `openai` | OpenAI Platform key (project-scoped, with a spend limit) |
+| `OPENAI_ADVISOR_MODEL` | only for `openai` | Responses API model id. No default: it depends on the account. |
+| `COMMANDER_ORCHESTRATOR` | no | `cli` (default, owner's Claude Code login) or `sdk` (Agent SDK + API key) |
+| `CLAUDE_ORCHESTRATOR_WORKDIR` | yes | Directory Claude may read (an isolated checkout) |
+| `CLAUDE_PATH` | no | Absolute path to the owner's `claude` binary; defaults to `claude` on PATH |
+| `CLAUDE_ORCHESTRATOR_MODEL` | no | CLI: the CLI's default; SDK: `claude-opus-5-5` |
+| `ANTHROPIC_API_KEY` | only for `sdk` | Anthropic Console key (dedicated workspace with a spend limit) |
+| `CLAUDE_ORCHESTRATOR_CONFIG_DIR` | only for `sdk` | Native session store for resume, for example `<data root>/runtimes/claude-code` (0700) |
+
+## In the server
+
+Set `AICOMMANDER_ADVISOR=codex` (or `openai`) to enable it; `AICOMMANDER_ORCHESTRATOR` is `cli` (default) or `sdk`. The adapters read the variables above. Then an owner `chat` message in an **open** session that names no recipient, or only the advisor, goes through the relay: `POST …/messages` answers `201` as soon as the owner's message is stored, the advisor and orchestrator hops follow over the session's event stream, and a second message while one is running gets `409`. Messages to other recipients, and messages in paused sessions, take the plain store path. On startup the server reconciles every non-closed session (interrupted hops become `unknown`, never re-sent).
+
+## Live check
+
+Default path, no API keys (the owner's signed-in Codex and Claude Code CLIs):
+
+```sh
+CODEX_ADVISOR_WORKDIR=~/code/aiCommander CODEX_PATH="$(command -v codex)" \
+CLAUDE_ORCHESTRATOR_WORKDIR=~/code/aiCommander CLAUDE_PATH="$(command -v claude)" \
+npx tsx packages/relay/scripts/smoke.ts ~/.local/share/aicommander-smoke
+```
+
+Optional API path: `COMMANDER_ADVISOR=openai OPENAI_API_KEY=… OPENAI_ADVISOR_MODEL=… COMMANDER_ORCHESTRATOR=sdk ANTHROPIC_API_KEY=… …`.
+
+It prints the full persisted transcript. It exits 0 only when the advisor answered **and** a Claude hop was delivered, 1 on failure, and 2 when it is not configured (nothing sent).
+
+## What was verified
+
+- 36 unit tests (`packages/relay/test`), including the Codex advisor protocol and the Claude CLI adapter (arguments, stdin prompt, stream parsing, resume, API-key refusal, exit errors with redaction, cancel kills the process, environment allowlist): the advisor function-call loop, budgets and failures; orchestrator options, environment isolation, credential-source refusal, results, cancellation and clipping; relay ordering, correlation, delivery states, resume binding, restart durability, not-configured and paused blocking, busy rejection, idempotent retry, crash reconciliation, and closed sessions.
+- Real Claude Code CLI 2.1.332 through `ClaudeCliOrchestrator` (no API key, credential source `none`): it listed an empty working directory with `Glob`; a second request resumed the same session and recalled a word from the first; asked to create a file, it reported that it only has Read, Glob and Grep, and no file was created.
+- Real Claude Agent SDK 0.3.332 with a deliberately invalid key: the SDK started, reported `apiKeySource: ANTHROPIC_API_KEY` (the policy check passed), reached the Anthropic API, and the adapter recorded `Claude run failed: Invalid API key`.
+- Real OpenAI SDK: the build environment's proxy blocks `api.openai.com`, so the adapter recorded `could not connect`. A live OpenAI test has to run where that host is reachable.
+
+## Not done yet
+
+- HTTP/SSE endpoints (backend workstream). The backend should call `Relay.reconcile()` per session on startup, then `submit()` from the message POST handler, and stream the session's message log.
+- Streaming advisor tokens and live Claude tool events to the UI. The orchestrator emits `session`, `tool_use` and `text` events, but they are not persisted yet.
+- Write-capable Claude tools, which need approvals (slice 5).
