@@ -1,5 +1,6 @@
-import { type ActorRef, type CorrelationId, type Message, MAX_INLINE_TEXT_BYTES, newId, type ProjectId, type SessionId } from "@aicommander/contracts";
-import type { CommanderStore } from "@aicommander/filestore";
+import { type ActorRef, type CorrelationId, type EventOf, type Message, MAX_INLINE_TEXT_BYTES, newId, type ProjectId, type SessionId } from "@aicommander/contracts";
+import { createHash } from "node:crypto";
+import { type CommanderStore, isStoreError } from "@aicommander/filestore";
 import type { Advisor, ConversationTurn, Orchestrator } from "./adapters";
 
 /**
@@ -19,6 +20,8 @@ import type { Advisor, ConversationTurn, Orchestrator } from "./adapters";
  * anything `dispatched` has an unknown effect; `reconcile()` marks both
  * `unknown` and never re-sends automatically.
  */
+
+type OperationId = EventOf<"operation.intent">["payload"]["operationId"];
 
 export const ACTORS = {
   advisor: { kind: "agent", id: "openai:advisor", displayName: "Advisor" },
@@ -141,6 +144,9 @@ export class Relay {
 
     const history = await this.history(projectId, sessionId);
     const advisorBinding = await this.activeBinding(projectId, sessionId, this.advisor.runtime);
+    const ownerText = ownerMessage.content.type === "text" ? ownerMessage.content.text : "";
+    const advisorOp = await this.authorize(projectId, sessionId, "relay.advisor_respond", ownerMessage.id, ownerText);
+    if ("refused" in advisorOp) return this.blocked(projectId, sessionId, ownerMessage, correlationId, advisorOp.refused);
     await this.store.setDeliveryState(projectId, sessionId, ownerMessage.id, "dispatched", ACTORS.relay);
 
     const result = await this.advisor.respond({
@@ -150,6 +156,7 @@ export class Relay {
       askOrchestrator: (question) => this.askOrchestrator(projectId, sessionId, correlationId, question, signal),
     });
 
+    await this.complete(projectId, advisorOp.operationId, result.ok ? "succeeded" : "failed", result.error);
     if (result.nativeSessionId && result.nativeSessionId !== advisorBinding?.nativeSessionId) {
       await this.bind(projectId, sessionId, this.advisor.runtime, result.nativeSessionId);
     }
@@ -160,7 +167,7 @@ export class Relay {
       return { status: "failed", correlationId, ownerMessage, notice, reason: result.error ?? "unknown error" };
     }
 
-    const { message: answer } = await this.store.appendMessage(projectId, sessionId, {
+    const answer = await this.appendResult(projectId, sessionId, {
       sender: ACTORS.advisor,
       recipients: [ownerMessage.sender],
       kind: "chat",
@@ -172,12 +179,14 @@ export class Relay {
   }
 
   /** Executes one `ask_orchestrator` call; always resolves with text for the advisor. */
-  private async askOrchestrator(projectId: ProjectId, sessionId: SessionId, correlationId: CorrelationId, question: string, signal: AbortSignal): Promise<string> {
+  private async askOrchestrator(projectId: ProjectId, sessionId: SessionId, correlationId: CorrelationId, rawQuestion: string, signal: AbortSignal): Promise<string> {
+    // Exactly what is stored is what is dispatched.
+    const question = fitInline(rawQuestion);
     const { message: instruction } = await this.store.appendMessage(projectId, sessionId, {
       sender: ACTORS.advisor,
       recipients: [ACTORS.orchestrator],
       kind: "instruction",
-      content: { type: "text", text: fitInline(question) },
+      content: { type: "text", text: question },
       correlationId,
     });
 
@@ -201,9 +210,16 @@ export class Relay {
 
     const binding = await this.activeBinding(projectId, sessionId, this.orchestrator.runtime);
 
-    // Durable intent before the side effect.
+    // Authorize and record the intent atomically under the store's session lock (refused if the
+    // project or session was paused or archived meanwhile), durably, before the side effect.
+    const op = await this.authorize(projectId, sessionId, "relay.orchestrator_run", instruction.id, question);
+    if ("refused" in op) {
+      await this.store.setDeliveryState(projectId, sessionId, instruction.id, "failed", ACTORS.relay, op.refused.slice(0, 900));
+      return `${op.refused} The orchestrator request was not sent.`;
+    }
     await this.store.setDeliveryState(projectId, sessionId, instruction.id, "dispatched", ACTORS.relay);
     const res = await this.orchestrator.run({ prompt: question, resumeNativeSessionId: binding?.nativeSessionId, signal });
+    await this.complete(projectId, op.operationId, res.ok ? "succeeded" : "failed", res.error);
 
     if (res.nativeSessionId && res.nativeSessionId !== binding?.nativeSessionId) {
       await this.bind(projectId, sessionId, this.orchestrator.runtime, res.nativeSessionId);
@@ -218,6 +234,37 @@ export class Relay {
     await this.reply(projectId, sessionId, correlationId, res.text || "(no text)");
     await this.store.setDeliveryState(projectId, sessionId, instruction.id, "delivered", ACTORS.orchestrator, `turns=${res.numTurns ?? "?"} tools=${res.toolUses.length}`);
     return res.text || "(the orchestrator returned no text)";
+  }
+
+  /**
+   * Records a provider's output. If the session was archived or closed while the provider worked,
+   * conversation writes are refused; the output is then kept as a correlated status message,
+   * which the store accepts as a late result, so nothing is lost.
+   */
+  private async appendResult(projectId: ProjectId, sessionId: SessionId, input: Parameters<CommanderStore["appendMessage"]>[2]): Promise<Message> {
+    try {
+      return (await this.store.appendMessage(projectId, sessionId, input)).message;
+    } catch (e) {
+      if (!isStoreError(e) || e.code !== "CONFLICT" || !input.correlationId) throw e;
+      return (await this.store.appendMessage(projectId, sessionId, { ...input, kind: "status" })).message;
+    }
+  }
+
+  /** Atomic dispatch authorization: one operation intent per hop, keyed by the hop's message id. */
+  private async authorize(projectId: ProjectId, sessionId: SessionId, action: string, key: string, payload: string): Promise<{ operationId: OperationId } | { refused: string }> {
+    try {
+      const payloadHash = createHash("sha256").update(payload).digest("hex");
+      const { operation, existing } = await this.store.beginOperation(projectId, { action, payloadHash, idempotencyKey: key, sessionId }, ACTORS.relay);
+      if (existing) return { refused: "This request was already dispatched once; it is not sent again." };
+      return { operationId: operation.intent.payload.operationId };
+    } catch (e) {
+      if (isStoreError(e) && e.code === "CONFLICT") return { refused: `Not dispatched: ${e.message}.` };
+      throw e;
+    }
+  }
+
+  private async complete(projectId: ProjectId, operationId: OperationId, outcome: "succeeded" | "failed", detail?: string) {
+    await this.store.completeOperation(projectId, operationId, outcome, ACTORS.relay, detail?.slice(0, 500));
   }
 
   /** Returns why nothing may be dispatched now, or null. Checked before every external call. */
@@ -239,7 +286,7 @@ export class Relay {
   }
 
   private reply(projectId: ProjectId, sessionId: SessionId, correlationId: CorrelationId, text: string) {
-    return this.store.appendMessage(projectId, sessionId, {
+    return this.appendResult(projectId, sessionId, {
       sender: ACTORS.orchestrator,
       recipients: [ACTORS.advisor],
       kind: "chat",

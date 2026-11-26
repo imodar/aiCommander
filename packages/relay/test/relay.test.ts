@@ -157,6 +157,53 @@ describe("Relay", () => {
     expect(msgs.at(-1)!.text).toMatch(/Session is paused/);
   });
 
+  it("authorizes dispatch atomically: a pause committed during the binding lookup stops the hop", async () => {
+    const orch = new FakeOrchestrator();
+    let pauseNext = false;
+    const racing = new Proxy(store, {
+      get(t, prop, r) {
+        const v = Reflect.get(t, prop, r);
+        if (prop !== "getSession") return typeof v === "function" ? v.bind(t) : v;
+        return async (...a: Parameters<CommanderStore["getSession"]>) => {
+          const res = await t.getSession(...a);
+          if (pauseNext) {
+            pauseNext = false;
+            await t.setSessionStatus(projectId, sessionId, "paused", owner);
+          }
+          return res;
+        };
+      },
+    });
+    const advisor: Advisor = { runtime: "openai", status: () => ready("openai"), respond: async (req) => ((pauseNext = true), { ok: true, text: await req.askOrchestrator("q"), orchestratorCalls: 1 }) };
+    await new Relay(racing, advisor, orch).submit(projectId, sessionId, owner, "hello");
+    expect(orch.runs).toHaveLength(0);
+    expect((await summary())[1]).toMatchObject({ kind: "instruction", state: "failed" });
+  });
+
+  it("keeps provider output as a late result when the session is archived mid-run", async () => {
+    const orch = new FakeOrchestrator();
+    const archiving: Orchestrator = { runtime: "claude-code", status: () => ready("claude-code"), run: async (req) => (await store.setSessionStatus(projectId, sessionId, "archived", owner), orch.run(req)) };
+    const out = await new Relay(store, new ScriptedAdvisor(["q"]), archiving).submit(projectId, sessionId, owner, "hello");
+    expect(out.status).toBe("answered");
+    const msgs = await summary();
+    expect(msgs.map(({ from, kind }) => [from, kind])).toEqual([
+      ["owner-1", "chat"],
+      ["openai:advisor", "instruction"],
+      ["claude-code:orchestrator", "status"],
+      ["openai:advisor", "status"],
+    ]);
+    expect(msgs[0]!.state).toBe("delivered");
+    expect(msgs[1]!.state).toBe("delivered");
+  });
+
+  it("dispatches exactly the stored instruction text", async () => {
+    const orch = new FakeOrchestrator();
+    await new Relay(store, new ScriptedAdvisor(["x".repeat(70_000)]), orch).submit(projectId, sessionId, owner, "hello");
+    const stored = (await summary())[1]!.text;
+    expect(stored).toMatch(/\[truncated by Commander\]$/);
+    expect(orch.runs[0]!.prompt).toBe(stored);
+  });
+
   it("rejects a second request while one is running in the same session", async () => {
     let release!: () => void;
     const gate = new Promise<void>((r) => (release = r));
