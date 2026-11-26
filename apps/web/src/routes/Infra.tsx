@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { api } from "../api/endpoints";
 import { Badge, Card, ErrorState, Loading, ObservedMeta, PageHeader, StateBox, type Tone } from "../components/ui";
 import { bytes, duration, num } from "../lib/format";
-import { useObserved } from "../lib/hooks";
+import { useInfraEvents, useObserved } from "../lib/hooks";
 
 /*
  * Mirrors packages/contracts/src/infrastructure.ts on feat/infra-monitoring
@@ -64,6 +64,7 @@ export function Infra() {
   const list = servers.state === "ready" ? (servers.data ?? []) : [];
   const [picked, setPicked] = useState<string | null>(null);
   const serverId = picked ?? list[0]?.id ?? null;
+  useInfraEvents({ onItem: (i) => i.kind === "infra" && i.type === "infra.server.reachability" && reloadServers() });
 
   return (
     <div className="max-w-6xl mx-auto flex flex-col gap-gutter-lg">
@@ -103,14 +104,26 @@ function ServerPanel({ server }: { server: ServerSummary }) {
   const [containers, reloadContainers] = useObserved((s) => api.infra<ContainerSummary[]>(`containers?serverId=${id}`, s), [serverId]);
   const [stacks, reloadStacks] = useObserved((s) => api.infra<ComposeStack[]>(`stacks?serverId=${id}`, s), [serverId]);
 
-  // Poll while visible (metrics are sampled every 10s server-side). Infra SSE hints can replace this
-  // once the backend exposes a non-project event stream for canonical infrastructure.
+  // Live hints from /api/infra/events; the REST snapshot stays authoritative.
+  const live = useInfraEvents({
+    onLive: () => { reloadMetrics(); reloadContainers(); reloadStacks(); },
+    onItem: (i) => {
+      if (i.kind !== "infra") return;
+      const sid = (i.data as { serverId?: unknown } | undefined)?.serverId;
+      if (sid !== serverId) return;
+      if (i.type === "infra.server.metrics") reloadMetrics();
+      else if (i.type === "infra.container.changed") { reloadContainers(); reloadStacks(); }
+    },
+  });
+
+  // Fallback polling while the live stream is down and the page is visible.
   useEffect(() => {
+    if (live === "live") return;
     const tick = (fn: () => void, ms: number) => setInterval(() => document.visibilityState === "visible" && fn(), ms);
     const a = tick(reloadMetrics, 10_000);
     const b = tick(reloadContainers, 30_000);
     return () => { clearInterval(a); clearInterval(b); };
-  }, [reloadMetrics, reloadContainers]);
+  }, [live, reloadMetrics, reloadContainers]);
 
   const m = metrics.state === "ready" ? metrics.data : null;
   return (

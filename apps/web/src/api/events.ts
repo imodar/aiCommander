@@ -150,9 +150,7 @@ export class ProjectEventStream {
 
 const streams = new Map<string, ProjectEventStream>();
 
-/** One shared stream per project for the whole app. */
-export function projectStream(projectId: string): ProjectEventStream {
-  const url = `/api/projects/${encodeURIComponent(projectId)}/events`;
+function shared(url: string): ProjectEventStream {
   let s = streams.get(url);
   if (!s) {
     s = new ProjectEventStream(url);
@@ -160,3 +158,9 @@ export function projectStream(projectId: string): ProjectEventStream {
   }
   return s;
 }
+
+/** One shared stream per project for the whole app. */
+export const projectStream = (projectId: string) => shared(`/api/projects/${encodeURIComponent(projectId)}/events`);
+
+/** Global infrastructure telemetry (not project-scoped, no replay: re-fetch on every (re)connect). */
+export const infraStream = () => shared("/api/infra/events");
