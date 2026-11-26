@@ -23,6 +23,43 @@ function crash(point: CrashPoint) {
 const out = (s: string) => process.stdout.write(s + "\n");
 
 async function main() {
+  if (env.MODE === "turnover") {
+    // Acquire, write one message, release; repeat. Contend with siblings doing the same.
+    const cycles = Number(env.CYCLES ?? 10);
+    for (let done = 0; done < cycles; ) {
+      let s: CommanderStore;
+      try {
+        s = await CommanderStore.open(root, { filesystemPolicy: "allow-untrusted-for-tests" });
+      } catch (e) {
+        if ((e as { code?: string }).code !== "LOCKED") throw e;
+        await new Promise((r) => setTimeout(r, Math.random() * 5));
+        continue;
+      }
+      const r = await s.appendMessage(env.PROJECT as ProjectId, env.SESSION as SessionId, {
+        sender: owner,
+        kind: "chat",
+        content: { type: "text", text: `turnover ${process.pid} ${done}` },
+      });
+      out(`ACK ${r.message.id}`);
+      await s.close();
+      done++;
+    }
+    return;
+  }
+  if (env.MODE === "race") {
+    // Everyone waits for the same wall-clock instant, then tries to become the writer.
+    const at = Number(env.START_AT);
+    while (Date.now() < at) await new Promise((r) => setTimeout(r, 1));
+    try {
+      const s = await CommanderStore.open(root, { filesystemPolicy: "allow-untrusted-for-tests" });
+      out(`WRITER ${process.pid}`);
+      await new Promise((r) => setTimeout(r, 1500)); // hold while the others try
+      await s.close();
+    } catch (e) {
+      out(`REFUSED ${(e as { code?: string }).code ?? e}`);
+    }
+    return;
+  }
   const store = await CommanderStore.open(root, {
     filesystemPolicy: "allow-untrusted-for-tests",
     ...(crashAt ? { crash } : {}),
@@ -33,6 +70,7 @@ async function main() {
   switch (env.MODE) {
     case "hold":
       out("READY");
+      setInterval(() => {}, 1 << 30); // keep the event loop alive; a bare pending promise lets Node exit
       await new Promise(() => {});
       break;
     case "crash-op": {
@@ -45,6 +83,9 @@ async function main() {
       } else if (env.OP === "open-session") {
         const s = await store.openSession(projectId, { title: "Crash session" }, owner);
         out(`ACK ${s.id}`);
+      } else if (env.OP === "begin-operation") {
+        const r = await store.beginOperation(projectId, { action: "agent.send", payloadHash: "c".repeat(64), idempotencyKey: env.KEY ?? "op-key" }, owner);
+        out(`ACK ${r.operation.intent.payload.operationId}`);
       } else if (env.OP === "append") {
         const r = await store.appendMessage(projectId, sessionId, {
           id: env.MESSAGE_ID as MessageId,
