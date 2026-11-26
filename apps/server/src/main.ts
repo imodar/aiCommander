@@ -3,6 +3,7 @@ import { InfraMonitor, loadInfraConfig } from "@aicommander/monitoring";
 import { type RoleAssignment, type RuntimeLookup, SwitchingAdvisor, SwitchingOrchestrator } from "@aicommander/relay";
 import { buildApp } from "./app";
 import { loadRuntimesFile } from "./runtimes/registry";
+import { SecretVault } from "./accounts/vault";
 import { registerStatic } from "./http/static";
 import { registerInfra } from "./integrations/infra";
 import { mountMcp, readSigningKey } from "./integrations/mcp";
@@ -20,7 +21,8 @@ async function main(): Promise<void> {
   const registry: { current?: RuntimeLookup | undefined } = {};
   const runtimeLookup: RuntimeLookup = { assignmentFor: async (role) => (await registry.current?.assignmentFor(role)) ?? null };
   const advisorRuntimes = runtimesFromEnv(process.env, runtimeLookup);
-  const { app, ctx } = await buildApp({ config, store, principals, advisorRuntimes, runtimeLookup, ...(runtimesFile ? { runtimesFile } : {}) });
+  const vault = config.secretsDir ? await SecretVault.open(config.secretsDir, config.dataRoot) : null;
+  const { app, ctx } = await buildApp({ config, store, principals, advisorRuntimes, runtimeLookup, vault, ...(runtimesFile ? { runtimesFile } : {}) });
   registry.current = (ctx as { runtimes?: RuntimeLookup }).runtimes;
   if (advisorRuntimes) {
     app.log.info({ advisor: advisorRuntimes.advisor.status(), orchestrator: advisorRuntimes.orchestrator.status() }, "advisor relay enabled; the orchestrator is a local Claude Code session started by Commander");
@@ -38,7 +40,7 @@ async function main(): Promise<void> {
   }
   if (config.webDist) await registerStatic(app, config.webDist);
   monitor?.start();
-  app.log.info({ web: Boolean(config.webDist), monitoring: Boolean(monitor), mcp: Boolean(config.mcp) }, "integrations");
+  app.log.info({ web: Boolean(config.webDist), monitoring: Boolean(monitor), mcp: Boolean(config.mcp), secretStore: Boolean(vault) }, "integrations");
   app.log.info(
     {
       filesystem: r.filesystem,

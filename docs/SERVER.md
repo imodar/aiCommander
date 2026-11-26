@@ -37,6 +37,7 @@ Local http development: add `AICOMMANDER_INSECURE_DEV_COOKIES=1` and use `http:/
 | `AICOMMANDER_GITHUB_APP_ID` + `_APP_KEY_FILE` + `_APP_INSTALLATION_ID` | none | GitHub App instead of a token (all three or none; not together with the token). Key file: the App's PEM, 0600 |
 | `AICOMMANDER_GITHUB_API_URL` | `https://api.github.com` | GitHub Enterprise API base |
 | `AICOMMANDER_RUNTIMES_FILE` | none | JSON runtime overrides (below); not group/world writable |
+| `AICOMMANDER_SECRETS_DIR` | none (Accounts and MCP servers read-only) | Encrypted secret store for the Accounts & Keys page and MCP servers. A chmod 700 folder owned by the server user, **outside** the data root; `master.key` is created in it on first start. Back it up separately from the data root |
 | `AICOMMANDER_ALLOW_NON_LOOPBACK_BIND` | `0` | Commander is localhost-only for now; `1` only inside a container whose port is published on 127.0.0.1 |
 
 ## Authentication
@@ -102,10 +103,29 @@ Runtimes file (`AICOMMANDER_RUNTIMES_FILE`), every field optional:
   "codex":         { "command": "/usr/local/bin/codex" },
   "glm":           { "keyFile": "/home/modar/aic-secrets/zai_key" },
   "anthropic-api": { "keyFile": "/home/modar/aic-secrets/anthropic_key", "models": ["claude-sonnet-5-5"] },
-  "openai-api":    { "disabled": true } } }
+  "openai-api":    { "disabled": true } },
+  "mcpCommands": ["/usr/local/bin/mcp-server-filesystem"] }
 ```
 
 CLI runtimes use the owner's own logins (nothing is extracted); API keys are read only from 0600 files at check time. Role assignments are stored in the data root (`settings/runtimes.json`).
+
+Accounts and MCP servers (all owner only; no route ever returns a secret value):
+
+| Method and path | Body → response |
+|---|---|
+| `GET /api/accounts` | → `Observed<AccountsView {storeConfigured, accounts}>`; always lists this machine's own Claude and Codex sign-ins (read only) |
+| `POST /api/accounts` | `CreateAccountRequest`: `{kind: github-token \| *-api-key, label, secret}` (verified with the service first; 400 if refused, nothing stored) or `{kind: claude-cli \| codex-cli, label}` (new private profile) → 201 `Account` |
+| `PATCH /api/accounts/:id` | `{label?, secret?, active?: true}`: rename, replace a secret (verified first), or make a GitHub token the one the GitHub views use |
+| `DELETE /api/accounts/:id` | → 204; deletes the encrypted secret or the profile folder |
+| `POST /api/accounts/:id/check` | re-checks: `GET /user` for GitHub, the models list for API keys, `claude auth status` / `codex login status` for sign-ins |
+| `POST /api/accounts/:id/login`, `GET` same, `POST .../login/code {code}`, `DELETE .../login` | official CLI sign-in (`claude auth login`, `codex login --device-auth`) in the account's profile; the UI gets only the sign-in URL (allowlisted hosts) and device code; a pasted code goes to the CLI's stdin and is not stored |
+| `POST /api/accounts/:id/logout` | signs an isolated profile out (never this machine's own sign-in) |
+| `GET /api/mcp-servers` | → `Observed<McpServersView {storeConfigured, allowedCommands, servers}>` |
+| `POST /api/mcp-servers` | `{name, transport: "http", url, headers?, roles?}` (https, or http on localhost) or `{name, transport: "stdio", command, args?, env?, roles?}` (command must be listed in the runtimes file `mcpCommands`) → 201 |
+| `PATCH /api/mcp-servers/:id` / `DELETE` | `{name?, enabled?, roles?, headers?, env?}` / 204 |
+| `POST /api/mcp-servers/:id/test` | MCP `initialize` + `tools/list`; stores server name, version and tool names |
+
+Runtime assignments take an optional `accountId` (an account of the runtime's kind). Server code gets what a runtime needs with `ctx.runtimes.envFor(role)` (`CLAUDE_CONFIG_DIR` / `CODEX_HOME` for a profile, or the API key) and `ctx.mcpServers.configFor(role)` (an `mcpServers` object with secrets resolved). CLI binaries resolve as: runtimes file `command`, then `CLAUDE_PATH` / `CODEX_PATH`, then `PATH` without `node_modules/.bin`.
 
 A message is acknowledged (201) only after its event is fsynced; `deliveryState: "persisted"` means exactly that, nothing about delivery to a runtime.
 

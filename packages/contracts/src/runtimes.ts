@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { AccountId } from "./accounts";
 import { Timestamp } from "./common";
 
 /**
@@ -44,6 +45,8 @@ export const RuntimeProvider = z.strictObject({
   roles: z.array(RoleClass),
   health: RuntimeHealth,
   models: z.array(RuntimeModel).max(64),
+  /** Managed accounts this runtime can run as (Accounts page). */
+  accounts: z.array(z.strictObject({ id: AccountId, label: z.string(), state: z.string() })).max(64).optional(),
 });
 export type RuntimeProvider = z.infer<typeof RuntimeProvider>;
 
@@ -51,6 +54,8 @@ export const RuntimeAssignment = z.strictObject({
   providerId: ProviderId,
   /** null = the runtime's own default model. */
   model: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,99}$/).nullable(),
+  /** Which managed account the runtime runs as (Accounts page). Absent = this machine's own sign-in or the key file. */
+  accountId: AccountId.optional(),
   updatedAt: Timestamp,
 });
 export type RuntimeAssignment = z.infer<typeof RuntimeAssignment>;
@@ -64,6 +69,7 @@ export type RuntimeRegistry = z.infer<typeof RuntimeRegistry>;
 export const SetAssignmentRequest = z.strictObject({
   providerId: ProviderId,
   model: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,99}$/).nullable().default(null),
+  accountId: AccountId.optional(),
 });
 export type SetAssignmentRequest = z.infer<typeof SetAssignmentRequest>;
 

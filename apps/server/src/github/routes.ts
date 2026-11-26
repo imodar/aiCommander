@@ -15,7 +15,7 @@ const observed = <T>(data: T | null, capability: "supported" | "disabled" = "sup
   errors,
 });
 
-const DISABLED = { code: "unsupported", message: "GitHub is not configured on this server (AICOMMANDER_GITHUB_TOKEN_FILE or AICOMMANDER_GITHUB_APP_*)", retryable: false };
+const DISABLED = { code: "unsupported", message: "GitHub is not connected: add a token on the Accounts page, or set AICOMMANDER_GITHUB_TOKEN_FILE or AICOMMANDER_GITHUB_APP_* on the server", retryable: false };
 
 /**
  * Read-only GitHub routes. Account-wide views are owner-only; a project's
@@ -30,26 +30,30 @@ export function registerGitHubRoutes(app: FastifyInstance, ctx: AppContext): voi
 
   app.get("/api/github/status", async (req) => {
     ctx.requireScope(req, "admin");
-    if (!ctx.github) return observed(null, "disabled", [DISABLED]);
-    return observed(await ctx.github.status());
+    const gh = await ctx.githubClient();
+    if (!gh) return observed(null, "disabled", [DISABLED]);
+    return observed(await gh.status());
   });
 
   app.get("/api/github/repos", async (req) => {
     ctx.requireScope(req, "admin");
-    if (!ctx.github) return observed(null, "disabled", [DISABLED]);
-    return observed(await ctx.github.repos());
+    const gh = await ctx.githubClient();
+    if (!gh) return observed(null, "disabled", [DISABLED]);
+    return observed(await gh.repos());
   });
 
   app.get("/api/github/repos/:owner/:repo/pulls", async (req) => {
     ctx.requireScope(req, "admin");
-    if (!ctx.github) return observed(null, "disabled", [DISABLED]);
-    return observed(await ctx.github.pulls(repoParam(req)));
+    const gh = await ctx.githubClient();
+    if (!gh) return observed(null, "disabled", [DISABLED]);
+    return observed(await gh.pulls(repoParam(req)));
   });
 
   app.get("/api/github/repos/:owner/:repo/commits/:sha/checks", async (req) => {
     ctx.requireScope(req, "admin");
-    if (!ctx.github) return observed(null, "disabled", [DISABLED]);
-    return observed(await ctx.github.checks(repoParam(req), (req.params as { sha: string }).sha));
+    const gh = await ctx.githubClient();
+    if (!gh) return observed(null, "disabled", [DISABLED]);
+    return observed(await gh.checks(repoParam(req), (req.params as { sha: string }).sha));
   });
 
   app.get("/api/projects/:pid/github", async (req) => {
@@ -61,7 +65,8 @@ export function registerGitHubRoutes(app: FastifyInstance, ctx: AppContext): voi
     if (!project) throw new HttpError(404, "not_found", "project not found");
     const repo = project.sourceRefs.map((s) => (s.kind === "git" ? githubRepoFromUri(s.uri) : null)).find(Boolean) ?? null;
     if (!repo) return { ...observed(null, "unsupported" as never, [{ code: "unsupported", message: "this project has no github.com git source", retryable: false }]), capability: "unsupported" };
-    if (!ctx.github) return observed(null, "disabled", [DISABLED]);
-    return observed(await ctx.github.project(repo));
+    const gh = await ctx.githubClient();
+    if (!gh) return observed(null, "disabled", [DISABLED]);
+    return observed(await gh.project(repo));
   });
 }

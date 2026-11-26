@@ -17,6 +17,7 @@ import { AgentDetail, AgentStudio } from "./routes/AgentStudio";
 import { Analytics, Endpoints, Recovery, Security } from "./routes/planned";
 import { Approvals } from "./routes/Approvals";
 import { Providers } from "./routes/Providers";
+import { Accounts } from "./routes/Accounts";
 import { Projects } from "./routes/Projects";
 import { Sessions } from "./routes/Sessions";
 import { States } from "./routes/States";
@@ -54,6 +55,7 @@ export function AppRoutes() {
         <Route path="infra" element={<Infra />} />
         <Route path="connections" element={<Connections />} />
         <Route path="providers" element={<Providers />} />
+        <Route path="accounts" element={<Accounts />} />
         <Route path="agents" element={<AgentStudio />} />
         <Route path="agents/:agentId" element={<AgentDetail />} />
         <Route path="security" element={<Security />} />

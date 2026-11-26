@@ -103,7 +103,7 @@ export function usePersistentState<T extends string>(key: string, initial: T): [
   return [v, set];
 }
 
-export type OwnerEventType = "ready" | "runtimes.changed" | "approvals.changed" | "github.changed";
+export type OwnerEventType = "ready" | "runtimes.changed" | "approvals.changed" | "github.changed" | "accounts.changed" | "mcp.changed";
 
 /**
  * Owner-wide change hints (GET /api/events): runtime assignments and
@@ -116,7 +116,7 @@ export function useOwnerEvents(onEvent: (type: OwnerEventType, data: unknown) =>
   useEffect(() => {
     if (typeof EventSource === "undefined") return;
     const es = new EventSource("/api/events");
-    const types: OwnerEventType[] = ["ready", "runtimes.changed", "approvals.changed", "github.changed"];
+    const types: OwnerEventType[] = ["ready", "runtimes.changed", "approvals.changed", "github.changed", "accounts.changed", "mcp.changed"];
     const handlers = types.map((t) => {
       const h = (e: MessageEvent) => {
         let data: unknown = null;

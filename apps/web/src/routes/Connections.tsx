@@ -1,5 +1,6 @@
 import { getWellKnown } from "../api/client";
 import { GitHubConnection } from "../components/GitHub";
+import { McpServers } from "../components/McpServers";
 import { PlannedWorkspace } from "../components/Planned";
 import { Badge, Card, Icon, Loading } from "../components/ui";
 import { useEffect, useState } from "react";
@@ -86,6 +87,7 @@ export function Connections() {
       ]}
     >
       <McpStatus />
+      <McpServers />
       <GitHubConnection />
     </PlannedWorkspace>
   );
