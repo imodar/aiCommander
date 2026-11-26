@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { readFileSync, readlinkSync } from "node:fs";
-import { link, open, readdir, readFile, rename, stat, unlink } from "node:fs/promises";
+import { open, readdir, readFile, rename, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { CrashHook } from "./crash";
@@ -24,7 +24,7 @@ export interface LockInfo {
 const NAME = /^writer\.(\d{12})\.lock$/;
 const lockName = (gen: number) => `writer.${String(gen).padStart(12, "0")}.lock`;
 const releasedName = (gen: number) => `writer.${String(gen).padStart(12, "0")}.released`;
-/** File used by the first lock version (main @ 0baea57). Still created as a barrier so old builds see the store as locked. */
+/** File used by the first lock version (main @ 0baea57). Its presence blocks startup until migrated offline. */
 export const LEGACY_LOCK = "writer.lock";
 /** A lock file still empty this long after creation belongs to a writer that died while creating it (fencing covers a paused one). */
 const EMPTY_LOCK_GRACE_MS = 10_000;
@@ -142,31 +142,35 @@ function locked(what: string, state: HolderState, info: LockInfo | null): StoreE
  * EEXIST and starts over. Release writes `writer.<gen>.released`.
  *
  * Fencing: before every mutation `verify()` checks our generation file
- * (same inode) and the legacy barrier are intact and that generation+1 does
- * not exist. Since every generation g > 1 is created only after g-1 existed
- * and nothing is deleted, "gen+1 absent" means nobody superseded us.
+ * (same inode) is intact, not released, and that generation+1 does not
+ * exist. Every generation g > 1 is created only after g-1 existed and
+ * nothing is deleted, so "gen+1 absent" means nobody superseded us.
  *
- * Legacy: builds from main @ 0baea57 used `system/writer.lock`. We honor an
- * existing one with the same identity rules, and hold one ourselves as a
- * barrier so an old build refuses to start next to us.
+ * Legacy: builds from main @ 0baea57 used `system/writer.lock`. There is no
+ * online takeover of it (any rename/replace races an old build). If it
+ * exists, startup is refused until an operator runs `migrateLegacyLock`
+ * with all writers stopped.
  */
 export class WriterLock {
   private constructor(
     readonly dir: string,
     readonly info: LockInfo,
     private readonly ino: number,
-    private barrierIno: number | null,
   ) {}
 
   get path(): string {
     return path.join(this.dir, lockName(this.info.generation));
   }
 
-  private get legacyPath(): string {
-    return path.join(this.dir, "..", LEGACY_LOCK);
-  }
-
   static async acquire(dir: string, opts: { breakLockToken?: string | undefined; crash?: CrashHook | undefined } = {}): Promise<WriterLock> {
+    const legacy = path.join(dir, "..", LEGACY_LOCK);
+    if (await exists(legacy)) {
+      const held = parseInfo((await readIfExists(legacy))?.raw ?? "");
+      throw new StoreError("LOCKED", "legacy system/writer.lock present: stop every writer, then run migrateLegacyLock (offline)", {
+        state: "legacy",
+        holder: held ? { pid: held.pid, hostname: held.hostname, startedAt: held.startedAt, token: held.token } : null,
+      });
+    }
     const me = processIdentity();
     for (let attempt = 0; attempt < 5; attempt++) {
       const top = (await generations(dir)).at(-1) ?? 0;
@@ -199,10 +203,9 @@ export class WriterLock {
       }
       await fsyncDir(dir);
       opts.crash?.("lock:after-create");
-      const lock = new WriterLock(dir, info, ino, null);
+      const lock = new WriterLock(dir, info, ino);
       try {
         await lock.verify();
-        await lock.takeLegacyBarrier(opts.breakLockToken, me, opts.crash);
       } catch (e) {
         await lock.release().catch(() => {});
         throw e;
@@ -212,73 +215,39 @@ export class WriterLock {
     throw new StoreError("LOCKED", "could not acquire writer lock (contention)", { dir });
   }
 
-  /** Only the current generation holder ever touches the legacy file. */
-  private async takeLegacyBarrier(breakLockToken: string | undefined, me: ReturnType<typeof processIdentity>, crash?: CrashHook): Promise<void> {
-    const legacyDir = path.dirname(this.legacyPath);
-    const content = JSON.stringify({ pid: this.info.pid, hostname: this.info.hostname, token: this.info.token, startedAt: this.info.startedAt, ...me, generation: this.info.generation });
-    for (let attempt = 0; attempt < 2; attempt++) {
-      try {
-        const fh = await open(this.legacyPath, "wx", 0o600);
-        try {
-          await fh.writeFile(content);
-          await fh.sync();
-          this.barrierIno = (await fh.stat()).ino;
-        } finally {
-          await fh.close();
-        }
-        await fsyncDir(legacyDir);
-        return;
-      } catch (e) {
-        if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
-      }
-      const f = await readIfExists(this.legacyPath);
-      if (!f) continue;
-      const held = parseInfo(f.raw);
-      const state: HolderState = held && breakLockToken !== undefined && held.token === breakLockToken ? "stale" : held ? holderState(held, me) : "unknown";
-      if (state !== "stale") throw locked(LEGACY_LOCK, state, held);
-      // Compare-and-move: an old build may have replaced the stale file with
-      // its own fresh lock since we read it. Move whatever is there to a
-      // unique name, then check it is the file we judged stale; if not, put
-      // it back (link fails if the slot was taken again) and refuse.
-      crash?.("lock:legacy-before-move");
-      const aside = path.join(this.dir, `legacy-writer.lock.${Date.now()}.${randomBytes(4).toString("hex")}.bak`);
-      try {
-        await rename(this.legacyPath, aside);
-      } catch (e) {
-        if ((e as NodeJS.ErrnoException).code === "ENOENT") continue;
-        throw e;
-      }
-      const moved = await readIfExists(aside);
-      if (!moved || moved.ino !== f.ino || parseInfo(moved.raw)?.token !== held?.token) {
-        await link(aside, this.legacyPath).catch(() => {});
-        await unlink(aside).catch(() => {});
-        await fsyncDir(legacyDir);
-        throw new StoreError("LOCKED", "legacy lock changed during takeover; another writer started", {});
-      }
-      await fsyncDir(legacyDir); // keep the stale file as evidence
-    }
-    throw new StoreError("LOCKED", "could not take legacy lock barrier", {});
-  }
-
   async verify(): Promise<void> {
     const mine = await stat(this.path).catch(() => null);
     const next = await exists(path.join(this.dir, lockName(this.info.generation + 1)));
     const released = await exists(path.join(this.dir, releasedName(this.info.generation)));
-    let barrierOk = true;
-    if (this.barrierIno !== null) barrierOk = (await stat(this.legacyPath).catch(() => null))?.ino === this.barrierIno;
-    if (!mine || mine.ino !== this.ino || next || released || !barrierOk) {
+    if (!mine || mine.ino !== this.ino || next || released) {
       throw new StoreError("LOCK_LOST", "writer lock was superseded or tampered with; refusing to write", { lockFile: lockName(this.info.generation) });
     }
   }
 
   async release(): Promise<void> {
-    if (this.barrierIno !== null) {
-      const b = await stat(this.legacyPath).catch(() => null);
-      if (b?.ino === this.barrierIno) await unlink(this.legacyPath).catch(() => {});
-      this.barrierIno = null;
-    }
     const fh = await open(path.join(this.dir, releasedName(this.info.generation)), "wx", 0o600).catch(() => null);
     await fh?.close();
     await fsyncDir(this.dir);
   }
+}
+
+/**
+ * OFFLINE migration from the first lock version. The operator must have
+ * stopped every process that could write this store (including old builds)
+ * before calling it; it cannot be made safe while an old build may run.
+ * `expectedToken` must equal the token in system/writer.lock, so the step is
+ * deliberate. The old file is kept as evidence under system/locks/.
+ */
+export async function migrateLegacyLock(storeRoot: string, expectedToken: string): Promise<string> {
+  const legacy = path.join(storeRoot, "system", LEGACY_LOCK);
+  const held = parseInfo((await readIfExists(legacy))?.raw ?? "");
+  if (!held) throw new StoreError("NOT_FOUND", "no readable legacy lock", { path: legacy });
+  if (held.token !== expectedToken) throw new StoreError("CONFLICT", "legacy lock token does not match", {});
+  const dir = path.join(storeRoot, "system", "locks");
+  await import("node:fs/promises").then((fs) => fs.mkdir(dir, { recursive: true, mode: 0o700 }));
+  const dest = path.join(dir, `legacy-writer.lock.${Date.now()}.bak`);
+  await rename(legacy, dest);
+  await fsyncDir(path.dirname(legacy));
+  await fsyncDir(dir);
+  return dest;
 }

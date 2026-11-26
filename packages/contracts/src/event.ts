@@ -71,11 +71,11 @@ export const OperationIntentPayload = z.strictObject({
   action: z.string().regex(/^[a-z][a-z0-9_.]{0,79}$/),
   payloadHash: Sha256,
   /**
-   * Always written by the store (beginOperation requires it): a second intent
-   * with the same key is never written. Optional on read only, because the
-   * first contract version (main @ 0baea57) declared it optional.
+   * The store always writes one (beginOperation requires a printable-ASCII
+   * key) and never writes a second intent with the same key. The read schema
+   * stays as permissive as the first contract version so old records open.
    */
-  idempotencyKey: z.string().regex(/^[\x21-\x7e]{1,200}$/).optional(),
+  idempotencyKey: z.string().max(200).optional(),
   sessionId: SessionId.optional(),
 });
 export const OperationResultPayload = z.strictObject({
