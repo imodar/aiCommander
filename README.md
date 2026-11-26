@@ -3,6 +3,7 @@
 Self-hosted multi-project control center. See the planning docs (ARCHITECTURE, SECURITY, DELIVERY) for scope.
 
 - `packages/contracts`: shared data contracts. `packages/filestore`: durable single-writer file store ([docs/STORAGE.md](docs/STORAGE.md)).
+- `packages/mcp`: authenticated MCP endpoint for external ChatGPT ([docs/MCP.md](docs/MCP.md)).
 - `apps/server`: HTTP API (REST + SSE), owner authentication, service tokens and read-only brain import ([docs/SERVER.md](docs/SERVER.md)).
 
 ```sh
