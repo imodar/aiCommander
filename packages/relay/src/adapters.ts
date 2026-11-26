@@ -59,6 +59,8 @@ export interface Orchestrator {
   run(req: OrchestratorRequest, onEvent?: (e: OrchestratorEvent) => void): Promise<OrchestratorResult>;
   /** Switching adapters return the adapter to use for one whole exchange (Agent Studio choice). */
   resolve?(): Promise<Orchestrator>;
+  /** Like resolve(), plus a short label of the provider/model chosen (for change tracking). */
+  choose?(): Promise<{ adapter: Orchestrator; label: string }>;
 }
 
 export interface AdvisorRequest {
@@ -102,4 +104,6 @@ export interface Advisor {
   respond(req: AdvisorRequest): Promise<AdvisorResult>;
   /** Switching adapters return the adapter to use for one whole exchange (Agent Studio choice). */
   resolve?(): Promise<Advisor>;
+  /** Like resolve(), plus a short label of the provider/model chosen (for change tracking). */
+  choose?(): Promise<{ adapter: Advisor; label: string }>;
 }

@@ -67,8 +67,8 @@ export function Button({
   );
 }
 
-export function Card({ children, className = "", as: As = "section" }: { children: ReactNode; className?: string; as?: "section" | "article" | "div" }) {
-  return <As className={`rounded-md bg-surface-container-lowest ${className}`}>{children}</As>;
+export function Card({ children, className = "", as: As = "section", "aria-label": label }: { children: ReactNode; className?: string; as?: "section" | "article" | "div"; "aria-label"?: string }) {
+  return <As className={`rounded-md bg-surface-container-lowest ${className}`} {...(label ? { "aria-label": label } : {})}>{children}</As>;
 }
 
 export function PageHeader({ title, subtitle, actions }: { title: string; subtitle?: ReactNode; actions?: ReactNode }) {

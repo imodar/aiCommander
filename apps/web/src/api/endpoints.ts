@@ -1,5 +1,6 @@
 import type {
   AgentActivityItem,
+  ProjectAgentsView,
   AgentDefinition,
   AgentView,
   Approval,
@@ -56,6 +57,7 @@ export const api = {
 
   /** Agent Studio (owner only): the team, where each agent works, and its recent activity. */
   agents: (signal?: AbortSignal) => getObserved<AgentView[]>("/api/agents", signal),
+  projectAgents: (projectId: string, signal?: AbortSignal) => getObserved<ProjectAgentsView>(`/api/projects/${seg(projectId)}/agents`, signal),
   agentActivity: (id: string, signal?: AbortSignal) => getObserved<AgentActivityItem[]>(`/api/agents/${seg(id)}/activity`, signal),
   createAgent: (body: { id: string; name: string; description?: string }) => post<AgentDefinition>("/api/agents", body).then((r) => r.data),
   updateAgent: (id: string, body: { name?: string; description?: string }) => request<AgentDefinition>(`/api/agents/${seg(id)}`, { method: "PATCH", body }).then((r) => r.data),

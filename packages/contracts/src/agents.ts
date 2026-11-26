@@ -76,3 +76,29 @@ export const AgentActivityItem = z.strictObject({
   text: z.string(),
 });
 export type AgentActivityItem = z.infer<typeof AgentActivityItem>;
+
+/**
+ * An agent defined in the project's own files (`.claude/agents/*.md`), read from the last
+ * brain import. Read-only: Commander never edits the file. `roleKey` is the stable key the
+ * runtime registry stores this agent's provider/model choice under.
+ */
+export const ProjectAgent = z.strictObject({
+  roleKey: AgentId,
+  docId: z.string(),
+  path: z.string(),
+  name: z.string().max(120),
+  description: z.string().max(1000),
+  /** `model:` from the file's frontmatter, as written (e.g. "sonnet", "inherit"). */
+  declaredModel: z.string().max(120).nullable(),
+  tools: z.array(z.string().max(120)).max(64),
+  runtime: z.strictObject({ providerId: z.string(), model: z.string().nullable(), source: z.enum(["assignment", "file", "none"]) }),
+});
+export type ProjectAgent = z.infer<typeof ProjectAgent>;
+
+export const ProjectAgentsView = z.strictObject({
+  /** When the project files were last imported; null = never imported. */
+  importedAt: Timestamp.nullable(),
+  commit: z.string().nullable(),
+  agents: z.array(ProjectAgent),
+});
+export type ProjectAgentsView = z.infer<typeof ProjectAgentsView>;

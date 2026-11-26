@@ -123,6 +123,9 @@ class UnavailableOrchestrator implements Orchestrator {
   }
 }
 
+/** "provider/model" as a printable token (models may be any string). */
+export const assignmentLabel = (a: RoleAssignment) => `${a.providerId}/${a.model ?? "default"}`.replace(/[^\x21-\x7e]/g, "_").slice(0, 200);
+
 const asAdvisor = (v: Advisor | string): Advisor => (typeof v === "string" ? new UnavailableAdvisor(v) : v);
 const asOrchestrator = (v: Orchestrator | string): Orchestrator => (typeof v === "string" ? new UnavailableOrchestrator(v) : v);
 
@@ -143,7 +146,12 @@ export class SwitchingAdvisor implements Advisor {
   }
 
   async resolve(): Promise<Advisor> {
-    return asAdvisor((await this.sw.resolve()).adapter);
+    return (await this.choose()).adapter;
+  }
+
+  async choose(): Promise<{ adapter: Advisor; label: string }> {
+    const c = await this.sw.resolve();
+    return { adapter: asAdvisor(c.adapter), label: assignmentLabel(c.assignment) };
   }
 
   status(): AdapterStatus {
@@ -171,7 +179,12 @@ export class SwitchingOrchestrator implements Orchestrator {
   }
 
   async resolve(): Promise<Orchestrator> {
-    return asOrchestrator((await this.sw.resolve()).adapter);
+    return (await this.choose()).adapter;
+  }
+
+  async choose(): Promise<{ adapter: Orchestrator; label: string }> {
+    const c = await this.sw.resolve();
+    return { adapter: asOrchestrator(c.adapter), label: assignmentLabel(c.assignment) };
   }
 
   status(): AdapterStatus {

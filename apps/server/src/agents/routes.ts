@@ -1,8 +1,9 @@
-import { type AgentActivityItem, type AgentDefinition, AgentId, type AgentPlacement, type AgentView, CreateAgentRequest, type Message, type Session, UpdateAgentRequest } from "@aicommander/contracts";
+import { type AgentActivityItem, type AgentDefinition, AgentId, type AgentPlacement, type AgentView, CreateAgentRequest, type Message, ProjectId, type ProjectAgent, type ProjectAgentsView, type Session, UpdateAgentRequest } from "@aicommander/contracts";
 import { ACTORS, type Advisor, type Orchestrator, type RoleAssignment, type RuntimeLookup } from "@aicommander/relay";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { AppContext } from "../app";
 import { fromStore, HttpError } from "../http/errors";
+import { projectAgentKey, readAgentFile } from "./project-agents";
 import { AgentRegistry } from "./registry";
 
 /*
@@ -13,6 +14,7 @@ import { AgentRegistry } from "./registry";
  * POST   /api/agents                 add a worker
  * PATCH  /api/agents/:id             rename / describe
  * DELETE /api/agents/:id             remove a worker (built-ins stay)
+ * GET    /api/projects/:pid/agents   agents defined in the project's own files (.claude/agents), from the last import
  *
  * Changing an agent's provider or model is PUT /api/runtimes/assignments/:id
  * on the runtime registry; this module only reads that choice.
@@ -86,10 +88,13 @@ export function registerAgents(app: FastifyInstance, ctx: AppContext, deps: Agen
     const out: AgentPlacement[] = [];
     for (const { projectName, session } of sessions) {
       const binding = session.runtimeBindings.filter((b) => id.bindings.includes(b.runtime)).at(-1) ?? null;
+      // Busy is per role: the relay knows whether the advisor is thinking or an orchestrator hop is running.
+      const inExchange = a.roleClass !== "worker" && (ctx.relay?.isRunning(session.id) ?? false);
+      const busy = inExchange && ctx.relay?.activeRole(session.id) === a.id;
       const participant = session.participants.some((p) => id.senders.includes(p.id));
-      if (!binding && !participant) continue;
+      if (!binding && !participant && !inExchange) continue;
       const mine = (await ctx.store.listMessages(session.projectId, session.id)).filter((m) => id.senders.includes(m.sender.id));
-      if (!binding && mine.length === 0) continue;
+      if (!binding && mine.length === 0 && !inExchange) continue;
       const last = mine.at(-1);
       out.push({
         projectId: session.projectId,
@@ -97,7 +102,7 @@ export function registerAgents(app: FastifyInstance, ctx: AppContext, deps: Agen
         sessionId: session.id,
         sessionTitle: session.title,
         sessionStatus: session.status,
-        busy: a.roleClass !== "worker" && (ctx.relay?.isRunning(session.id) ?? false),
+        busy,
         binding: binding ? { runtime: binding.runtime, nativeSessionId: binding.nativeSessionId, state: binding.state, boundAt: binding.boundAt } : null,
         lastMessage: last ? { at: last.timestamp, kind: last.kind, state: last.deliveryState, preview: preview(last) } : null,
         messagesSent: mine.length,
@@ -132,6 +137,39 @@ export function registerAgents(app: FastifyInstance, ctx: AppContext, deps: Agen
     }
     items.sort((x, y) => y.at.localeCompare(x.at));
     return fromStore(items.slice(0, 50));
+  });
+
+  app.get("/api/projects/:pid/agents", async (req) => {
+    owner(req);
+    const pid = ProjectId.safeParse((req.params as { pid?: string }).pid);
+    if (!pid.success) throw new HttpError(400, "invalid_input", "invalid project id");
+    if (!(await ctx.store.getProject(pid.data))) throw new HttpError(404, "not_found", "project not found");
+    const index = await ctx.brain.getIndex(pid.data);
+    const agents: ProjectAgent[] = [];
+    for (const meta of (index?.documents ?? []).filter((d) => d.kind === "agent")) {
+      const doc = await ctx.brain.getDocument(pid.data, meta.id);
+      if (!doc) continue;
+      const f = readAgentFile(meta.path, doc.markdown);
+      const roleKey = projectAgentKey(pid.data, meta.path, f.name);
+      let chosen: RoleAssignment | null = null;
+      try {
+        chosen = (await deps.lookup?.assignmentFor(roleKey)) ?? null;
+      } catch {
+        /* registry unreadable: show what the file says */
+      }
+      agents.push({
+        roleKey,
+        docId: meta.id,
+        path: meta.path,
+        name: f.name,
+        description: f.description,
+        declaredModel: f.model,
+        tools: f.tools,
+        runtime: chosen ? { providerId: chosen.providerId, model: chosen.model, source: "assignment" } : f.model ? { providerId: "", model: f.model, source: "file" } : { providerId: "", model: null, source: "none" },
+      });
+    }
+    const view: ProjectAgentsView = { importedAt: index?.importedAt ?? null, commit: index?.source.commit ?? null, agents };
+    return fromStore(view);
   });
 
   app.post("/api/agents", async (req, reply) => {

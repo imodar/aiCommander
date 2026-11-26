@@ -1,4 +1,4 @@
-import type { AgentView } from "@aicommander/contracts";
+import type { AgentView, ProjectAgent } from "@aicommander/contracts";
 import { useState, type FormEvent } from "react";
 import { Link, useParams } from "react-router-dom";
 import { ApiRequestError } from "../api/client";
@@ -26,8 +26,15 @@ function providerName(id: string, reg: RuntimeRegistryView | null) {
 }
 
 /** Change which provider and model fill one agent. Only providers that can fill the role are offered. */
-function RuntimePicker({ view, reg, regError, onSaved, onCancel }: { view: AgentView; reg: RuntimeRegistryView | null; regError: string | null; onSaved: () => void; onCancel: () => void }) {
-  const choices = (reg?.providers ?? []).filter((p) => p.roles.includes(view.agent.roleClass));
+interface PickTarget {
+  id: string;
+  name: string;
+  roleClass: AgentView["agent"]["roleClass"];
+  runtime: { providerId: string; model: string | null };
+}
+
+function RuntimePicker({ target: view, reg, regError, onSaved, onCancel }: { target: PickTarget; reg: RuntimeRegistryView | null; regError: string | null; onSaved: () => void; onCancel: () => void }) {
+  const choices = (reg?.providers ?? []).filter((p) => p.roles.includes(view.roleClass));
   const [providerId, setProviderId] = useState(choices.some((p) => p.id === view.runtime.providerId) ? view.runtime.providerId : (choices[0]?.id ?? ""));
   const provider: RuntimeProviderView | undefined = choices.find((p) => p.id === providerId);
   const [model, setModel] = useState<string>(view.runtime.providerId === providerId ? (view.runtime.model ?? "default") : "default");
@@ -51,7 +58,7 @@ function RuntimePicker({ view, reg, regError, onSaved, onCancel }: { view: Agent
     setSaving(true);
     setError(null);
     try {
-      await api.setAssignment(view.agent.id, { providerId, model: model === "default" ? null : model });
+      await api.setAssignment(view.id, { providerId, model: model === "default" ? null : model });
       onSaved();
     } catch (err) {
       setError(errText(err));
@@ -62,7 +69,7 @@ function RuntimePicker({ view, reg, regError, onSaved, onCancel }: { view: Agent
 
   const models = provider?.models.length ? provider.models : [{ id: "default", label: "Runtime default" }];
   return (
-    <form onSubmit={save} className="rounded-2xl bg-surface-container-lowest p-gutter-md flex flex-wrap items-end gap-gutter-sm" aria-label={`Change runtime for ${view.agent.name}`}>
+    <form onSubmit={save} className="rounded-2xl bg-surface-container-lowest p-gutter-md flex flex-wrap items-end gap-gutter-sm" aria-label={`Change runtime for ${view.name}`}>
       <label className="flex flex-col gap-gutter-xs min-w-0">
         <span className="font-label text-label-sm text-on-surface-variant">Company / runtime</span>
         <select value={providerId} onChange={(e) => (setProviderId(e.target.value), setModel("default"))} className="px-gutter-sm py-1.5 rounded-full bg-surface border border-outline-variant font-body text-body-sm focus-visible:ring-2 focus-visible:ring-primary">
@@ -139,7 +146,7 @@ function AgentCard({ view, reg, regError, onChanged }: { view: AgentView; reg: R
         </div>
         {!picking && <Button className="py-0.5" onClick={() => setPicking(true)}><Icon name="swap_horiz" /> Change</Button>}
       </div>
-      {picking && <RuntimePicker view={view} reg={reg} regError={regError} onCancel={() => setPicking(false)} onSaved={() => (setPicking(false), onChanged())} />}
+      {picking && <RuntimePicker target={{ id: a.id, name: a.name, roleClass: a.roleClass, runtime: view.runtime }} reg={reg} regError={regError} onCancel={() => setPicking(false)} onSaved={() => (setPicking(false), onChanged())} />}
 
       <section className="flex flex-col gap-gutter-xs min-w-0">
         <h3 className="font-label text-label-md text-on-surface-variant">Where it works{projectId ? " in this project" : ""}</h3>
@@ -176,6 +183,85 @@ function AgentCard({ view, reg, regError, onChanged }: { view: AgentView; reg: R
       </footer>
       {error && <p role="alert" className="font-body text-body-sm text-error">{error}</p>}
     </Card>
+  );
+}
+
+/** One agent defined in the project's own files: what it does, and the model it will use. */
+function ProjectAgentCard({ agent, reg, regError, onChanged }: { agent: ProjectAgent; reg: RuntimeRegistryView | null; regError: string | null; onChanged: () => void }) {
+  const { projectId = "" } = useParams();
+  const [picking, setPicking] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const r = agent.runtime;
+
+  async function reset() {
+    setError(null);
+    try {
+      await api.unassignRuntime(agent.roleKey);
+      onChanged();
+    } catch (e) {
+      setError(errText(e));
+    }
+  }
+
+  return (
+    <Card as="article" className="rounded-3xl p-gutter-lg flex flex-col gap-gutter-sm min-w-0" aria-label={`Project agent ${agent.name}`}>
+      <header className="flex items-start gap-gutter-sm min-w-0">
+        <span className="w-9 h-9 rounded-full bg-primary-container text-on-primary-container flex items-center justify-center shrink-0"><Icon name="smart_toy" /></span>
+        <div className="min-w-0 flex-1">
+          <h3 className="font-title text-title-sm truncate">{agent.name}</h3>
+          <Link to={`/p/${encodeURIComponent(projectId)}/brain/${encodeURIComponent(agent.docId)}`} className="font-mono text-mono-sm text-primary hover:underline break-all">{agent.path}</Link>
+        </div>
+      </header>
+      <p className="font-body text-body-sm">{agent.description || <span className="text-on-surface-variant">The file does not say what it does.</span>}</p>
+      {agent.tools.length > 0 && (
+        <div className="flex flex-wrap gap-gutter-xs">{agent.tools.slice(0, 12).map((t) => <Badge key={t}>{t}</Badge>)}</div>
+      )}
+      <div className="rounded-2xl bg-surface-container-lowest p-gutter-md flex flex-wrap items-center gap-gutter-sm min-w-0">
+        <div className="min-w-0 flex-1">
+          <p className="font-label text-label-sm text-on-surface-variant">Model</p>
+          <p className="font-body text-body-md">
+            {r.source === "assignment" ? <>{providerName(r.providerId, reg)}<span className="text-on-surface-variant"> · {r.model ?? "runtime default model"}</span></> : r.source === "file" ? r.model : "Not set (inherits)"}
+          </p>
+          <p className="font-label text-label-sm text-on-surface-variant">{r.source === "assignment" ? `Chosen here${agent.declaredModel ? ` · the file says ${agent.declaredModel}` : ""}` : r.source === "file" ? "From the agent file" : ""}</p>
+        </div>
+        {!picking && <Button className="py-0.5" onClick={() => setPicking(true)}><Icon name="swap_horiz" /> Change</Button>}
+        {!picking && r.source === "assignment" && <Button className="py-0.5" onClick={() => void reset()}>Use the file's</Button>}
+      </div>
+      {picking && <RuntimePicker target={{ id: agent.roleKey, name: agent.name, roleClass: "worker", runtime: { providerId: r.source === "assignment" ? r.providerId : "", model: r.source === "assignment" ? r.model : null } }} reg={reg} regError={regError} onCancel={() => setPicking(false)} onSaved={() => (setPicking(false), onChanged())} />}
+      {error && <p role="alert" className="font-body text-body-sm text-error">{error}</p>}
+    </Card>
+  );
+}
+
+/** The agents this project defines in its own files, from the last import. */
+function ProjectAgentMap({ projectId, reg, regError }: { projectId: string; reg: RuntimeRegistryView | null; regError: string | null }) {
+  const [load, reload] = useObserved((s) => api.projectAgents(projectId, s), [projectId]);
+  const view = load.state === "ready" ? load.data : null;
+  return (
+    <section className="flex flex-col gap-gutter-sm" aria-labelledby="project-agents">
+      <div className="flex flex-wrap items-baseline gap-gutter-sm">
+        <h2 id="project-agents" className="font-title text-title-md">Agents in this project's files</h2>
+        {view?.importedAt && <span className="font-label text-label-sm text-on-surface-variant">read from the import {relativeTime(view.importedAt)}{view.commit ? ` · ${view.commit.slice(0, 7)}` : ""}</span>}
+      </div>
+      {load.state === "loading" && <Loading />}
+      {load.state === "error" && <ErrorState error={load.error} onRetry={reload} what="the project's agents" />}
+      {view && !view.importedAt && (
+        <StateBox icon="folder_open" title="Project files not imported yet" action={<Link to={`/p/${encodeURIComponent(projectId)}/brain`} className="font-label text-label-md text-primary">Import on Project Brain</Link>}>
+          Commander reads the agents from the project's .claude/agents folder once it is imported.
+        </StateBox>
+      )}
+      {view?.importedAt && view.agents.length === 0 && <StateBox icon="smart_toy" title="No agents defined">The import found no .claude/agents files in this project.</StateBox>}
+      {view && view.agents.length > 0 && (
+        <>
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-gutter-md">
+            {view.agents.map((a) => <ProjectAgentCard key={a.roleKey} agent={a} reg={reg} regError={regError} onChanged={reload} />)}
+          </div>
+          <p className="font-body text-body-sm text-on-surface-variant">
+            Read-only: Commander never edits these files. A model you choose here is saved for that agent; Commander does not run project agents itself yet, so the choice takes effect once it does.
+          </p>
+        </>
+      )}
+    </section>
   );
 }
 
@@ -221,6 +307,7 @@ function AddWorker({ onAdded }: { onAdded: () => void }) {
 }
 
 export function AgentStudio() {
+  const { projectId } = useParams();
   const [load, reload] = useObserved((s) => api.agents(s), []);
   const [regLoad, reloadReg] = useObserved((s) => api.runtimes(s), []);
   const reg = regLoad.state === "ready" ? (regLoad.data ?? null) : null;
@@ -248,6 +335,7 @@ export function AgentStudio() {
               {team.map((v) => <AgentCard key={v.agent.id} view={v} reg={reg} regError={regError} onChanged={refresh} />)}
             </div>
           )}
+          {projectId && <ProjectAgentMap projectId={projectId} reg={reg} regError={regError} />}
           <AddWorker onAdded={reload} />
         </>
       )}

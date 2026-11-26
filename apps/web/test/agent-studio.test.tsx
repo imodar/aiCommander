@@ -36,6 +36,14 @@ const registry = {
   assignments: {},
 };
 
+const projectAgents = {
+  importedAt: now,
+  commit: "a".repeat(40),
+  agents: [
+    { roleKey: "pa-1a2b3c4d-reviewer", docId: "d000000000000000000000001", path: ".claude/agents/reviewer.md", name: "reviewer", description: "Reviews every PR", declaredModel: "opus", tools: ["Read", "Grep"], runtime: { providerId: "", model: "opus", source: "file" } },
+  ],
+};
+
 let calls: { method: string; path: string; body?: unknown }[];
 let runtimesStatus: number;
 beforeEach(() => {
@@ -47,6 +55,8 @@ beforeEach(() => {
     calls.push({ method, path: p, ...(init?.body ? { body: JSON.parse(String(init.body)) } : {}) });
     if (p === "/api/agents" && method === "GET") return json(200, obs(team));
     if (p === "/api/runtimes") return runtimesStatus === 200 ? json(200, obs(registry)) : json(404, { error: { code: "not_found", message: "Not found.", retryable: false } });
+    if (p === `/api/projects/${pid}/agents`) return json(200, obs(projectAgents));
+    if (p.startsWith("/api/runtimes/assignments/pa-") && method === "PUT") return json(200, { providerId: "claude-code", model: "claude-opus-5-5", updatedAt: now });
     if (p === "/api/runtimes/assignments/advisor" && method === "PUT") return json(200, { providerId: "codex", model: null, updatedAt: now });
     return json(404, { error: { code: "not_found", message: "no", retryable: false } });
   }));
@@ -86,5 +96,22 @@ describe("Agent Studio", () => {
     await userEvent.click(card.getByRole("button", { name: /Change/ }));
     expect(card.getByText(/provider registry is not connected yet \(not installed on this server\)/)).toBeTruthy();
     expect(calls.some((c) => c.method === "PUT")).toBe(false);
+  });
+
+  it("inside a project, maps the agents from the project's files and changes one agent's model", async () => {
+    render(<MemoryRouter initialEntries={[`/p/${pid}/agents`]}><Routes><Route path="/p/:projectId/agents" element={<AgentStudio />} /></Routes></MemoryRouter>);
+    const card = within(await screen.findByRole("article", { name: "Project agent reviewer" }));
+    expect(card.getByText("Reviews every PR")).toBeTruthy();
+    expect(card.getByText("From the agent file")).toBeTruthy();
+    expect(card.getByRole("link", { name: ".claude/agents/reviewer.md" }).getAttribute("href")).toBe(`/p/${pid}/brain/d000000000000000000000001`);
+    expect(screen.getByText(/Commander never edits these files/)).toBeTruthy();
+    await userEvent.click(card.getByRole("button", { name: /Change/ }));
+    const form = within(card.getByRole("form", { name: "Change runtime for reviewer" }));
+    const [provider, model] = form.getAllByRole("combobox");
+    // Workers can run on any provider that fills the worker role.
+    expect(within(provider!).getAllByRole("option").map((o) => o.textContent)).toEqual(["Claude Code (CLI)", "Codex (CLI)", "Anthropic API (not set up on this server)"]);
+    await userEvent.selectOptions(model!, "claude-opus-5-5");
+    await userEvent.click(form.getByRole("button", { name: /Use this/ }));
+    await waitFor(() => expect(calls.find((c) => c.method === "PUT")).toMatchObject({ path: "/api/runtimes/assignments/pa-1a2b3c4d-reviewer", body: { providerId: "claude-code", model: "claude-opus-5-5" } }));
   });
 });

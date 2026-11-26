@@ -108,3 +108,19 @@ It prints the full persisted transcript. It exits 0 only when the advisor answer
 - HTTP/SSE endpoints (backend workstream). The backend should call `Relay.reconcile()` per session on startup, then `submit()` from the message POST handler, and stream the session's message log.
 - Streaming advisor tokens and live Claude tool events to the UI. The orchestrator emits `session`, `tool_use` and `text` events, but they are not persisted yet.
 - Write-capable Claude tools, which need approvals (slice 5).
+
+## Change awareness and memory hand-over
+
+- Every advisor answer and every orchestrator instruction carries a `resourceRefs` entry
+  (`runtime.advisor` / `runtime.orchestrator`) naming the provider and model that handled it,
+  e.g. `claude-code/default`.
+- When the owner switches the advisor's provider or model in Agent Studio, the next exchange
+  records a system message ("The advisor now runs on X (it was Y).") and the advisor's latest
+  turn starts with a one-line Commander note saying so.
+- When the orchestrator has no active native session for its current runtime (first hop after
+  a provider switch) and the session has earlier conversation, the instruction starts with a
+  "Commander context" brief: the last 10 chat messages from the durable log, clipped to about
+  3000 characters. A model change within the same native session gets a one-line note instead.
+  The stored instruction is exactly the text dispatched.
+- `Relay.activeRole(sessionId)` says which role is working right now (`advisor` while it
+  thinks, `orchestrator` during a hop); Agent Studio's "Working now" uses it.
