@@ -4,7 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { newId, type MessageId, type ProjectId, type SessionId } from "@aicommander/contracts";
 import { isStoreError, type CrashPoint } from "../src/index";
-import { procStartTime } from "../src/lock";
+import { procStartTime, processIdentity } from "../src/lock";
 import { openStore, owner, runChild, tempRoot } from "./helpers";
 
 let root: string;
@@ -295,7 +295,7 @@ describe("single writer lock", () => {
   it.runIf(process.platform === "linux")("treats a reused pid with a different start time as stale (container restart as pid 1)", async () => {
     await seedSession(0);
     const lockDir = path.join(root, "system", "locks");
-    const base = { pid: process.pid, hostname: os.hostname(), startedAt: new Date().toISOString() };
+    const base = { ...processIdentity(), pid: process.pid, hostname: os.hostname(), startedAt: new Date().toISOString() };
     // Same pid as a live process (us), same start time: genuinely live -> refused.
     await writeFile(path.join(lockDir, "writer.000000000005.lock"), JSON.stringify({ ...base, token: "1".repeat(32), generation: 5, procStart: procStartTime(process.pid) }));
     expect(isStoreError(await openStore(root).catch((e: unknown) => e), "LOCKED")).toBe(true);
@@ -398,11 +398,77 @@ describe("concurrent writers", () => {
     // A lock from a pid that is certainly dead, on this host.
     await writeFile(
       path.join(root, "system", "locks", "writer.000000000003.lock"),
-      JSON.stringify({ pid: 2 ** 22 + 12345, hostname: os.hostname(), token: "0".repeat(32), startedAt: new Date().toISOString(), generation: 3 }),
+      JSON.stringify({ ...processIdentity(), pid: 2 ** 22 + 12345, hostname: os.hostname(), token: "0".repeat(32), startedAt: new Date().toISOString(), generation: 3 }),
     );
     const { writers, refused } = await race(8);
     expect(writers.length).toBe(1);
     expect(refused.length).toBe(7);
     expect(refused.every((r) => r === "REFUSED LOCKED")).toBe(true);
+  });
+});
+
+describe("lock identity, turnover and legacy lock", () => {
+  it("never auto-breaks a lock whose holder is in another pid namespace (e.g. another container)", async () => {
+    await seedSession(0);
+    const token = "9".repeat(32);
+    await writeFile(
+      path.join(root, "system", "locks", "writer.000000000004.lock"),
+      JSON.stringify({ ...processIdentity(), pidNs: "pid:[1]", pid: 2 ** 22 + 1, hostname: os.hostname(), token, startedAt: new Date().toISOString(), generation: 4 }),
+    );
+    const e = await openStore(root).catch((err: unknown) => err);
+    expect(isStoreError(e, "LOCKED")).toBe(true);
+    expect((e as { details: { state: string } }).details.state).toBe("unknown");
+    // a lock with no identity fields at all is also unknown
+    await writeFile(path.join(root, "system", "locks", "writer.000000000004.lock"), JSON.stringify({ pid: 2 ** 22 + 1, hostname: os.hostname(), token, startedAt: "x", generation: 4 }));
+    expect(isStoreError(await openStore(root).catch((err: unknown) => err), "LOCKED")).toBe(true);
+    await (await openStore(root, { breakLockToken: token })).close();
+  });
+
+  it("never reuses a generation: files are kept and a stale view of 'top' cannot win", async () => {
+    await seedSession(0);
+    for (let i = 0; i < 3; i++) await (await openStore(root)).close();
+    const names = (await readdir(path.join(root, "system", "locks"))).sort();
+    const gens = names.filter((n) => n.endsWith(".lock"));
+    expect(gens.length).toBe(4); // seed + 3 opens, none deleted
+    expect(names.filter((n) => n.endsWith(".released")).length).toBe(4);
+    // A contender that paused after reading an old top would try to create an old generation: it must fail.
+    const fs = await import("node:fs/promises");
+    await expect(fs.open(path.join(root, "system", "locks", gens[1]!), "wx")).rejects.toThrow(/EEXIST/);
+  });
+
+  it("rapid acquire/release turnover by 6 competing processes keeps one writer at a time", async () => {
+    const { projectId, sessionId } = await seedSession(0);
+    const results = await Promise.all(
+      Array.from({ length: 6 }, () => runChild({ ROOT: root, MODE: "turnover", CYCLES: "12", PROJECT: projectId, SESSION: sessionId }, { timeoutMs: 60_000 })),
+    );
+    for (const r of results) expect(r.code, r.stderr).toBe(0);
+    const acked = results.flatMap((r) => r.lines.filter((l) => l.startsWith("ACK ")).map((l) => l.slice(4)));
+    expect(acked.length).toBe(72);
+    const store = await openStore(root); // would refuse on any interleaved / duplicate seq
+    try {
+      const ids = (await store.listMessages(projectId, sessionId)).map((m) => m.id as string);
+      expect(ids.length).toBe(72);
+      expect(new Set(ids)).toEqual(new Set(acked));
+    } finally {
+      await store.close();
+    }
+  }, 90_000);
+
+  it("honors a legacy system/writer.lock and holds one as a barrier for old builds", async () => {
+    await seedSession(0);
+    const legacy = path.join(root, "system", "writer.lock");
+    const token = "a".repeat(32);
+    // Legacy format has no identity fields, so it can't be proven stale.
+    await writeFile(legacy, JSON.stringify({ pid: 2 ** 22 + 7, hostname: os.hostname(), token, startedAt: new Date().toISOString() }));
+    expect(isStoreError(await openStore(root).catch((err: unknown) => err), "LOCKED")).toBe(true);
+    const store = await openStore(root, { breakLockToken: token });
+    try {
+      const barrier = JSON.parse(await readFile(legacy, "utf8")) as { token: string; pid: number };
+      expect(barrier.pid).toBe(process.pid);
+      expect((await readdir(path.join(root, "system", "locks"))).some((n) => n.startsWith("legacy-writer.lock."))).toBe(true);
+    } finally {
+      await store.close();
+    }
+    await expect(stat(legacy)).rejects.toThrow(/ENOENT/); // barrier removed on clean release
   });
 });

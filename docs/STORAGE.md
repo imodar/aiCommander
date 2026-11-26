@@ -13,7 +13,8 @@ Status: implemented and tested locally. Not yet wired to an HTTP/SSE server.
 
 ```text
 <data root>/                                      must be chmod 700 (refused if group/other-writable)
-  system/locks/writer.<generation>.lock           single-writer lock
+  system/locks/writer.<generation>.lock|.released single-writer lock generations (never deleted)
+  system/writer.lock                              legacy lock name, held as a barrier against old builds
   system/quarantine/                              torn tails and corrupt projections, preserved
   projects/<prj>/events/project.jsonl             AUTHORITATIVE  project lifecycle + operation intent/result
   projects/<prj>/project.json                     projection (rebuildable)
@@ -36,10 +37,23 @@ Status: implemented and tested locally. Not yet wired to an HTTP/SSE server.
 ## Verification (owner checklist, 2026-11-26)
 
 1. **fsync and atomic replacement.** `scripts/verify-fsync.sh` straces one append and one document write. Output: [evidence/fsync-trace.txt](evidence/fsync-trace.txt). Order observed: append `pwrite64` → `fdatasync` → (projection) temp `openat O_EXCL` → `pwrite64` → `fsync` → `rename` → `fsync(dir)` → acknowledged.
-2. **Stale-lock recovery, no concurrent writers.** Lock is now a sequence of generation files created with `O_EXCL`; exactly one process can create any generation, nothing is renamed over a lock. A writer verifies before every mutation that its generation file is intact and no newer one exists (fencing). Staleness = pid dead **or** pid reused by a different process (start time from `/proc/<pid>/stat` differs). Tests: 8 processes starting at the same instant → exactly 1 writer; 8 processes racing to take over the same stale lock → exactly 1 writer (repeated 8×). *The first version of the lock failed this race (3 writers); that is what prompted the redesign.*
+2. **Stale-lock recovery, no concurrent writers.**
+   - **Generations:** the lock is a sequence of generation files, created with `O_EXCL` as top+1 only when the top generation is released or provably stale. Lock files are never deleted or renamed, so a generation can never be created twice. A contender that paused with an old view of the top gets `EEXIST` and starts over.
+   - **Fencing:** before every mutation a writer checks that its file is intact, that it has not been released, and that no generation+1 exists.
+   - **Automatic takeover only when the holder is provably gone:** same hostname, and either a different kernel boot, or the same pid namespace with the pid dead or reused (its start time differs). Another host, another pid namespace (for example another container), or missing identity fields count as `unknown`. Those are never broken without the operator's `breakLockToken`.
+   - **Tests:**
+     - 8 processes starting at once → 1 writer;
+     - 8 racing to take over one stale lock → 1 writer;
+     - 6 processes doing 72 rapid acquire/release cycles → all 72 messages, gapless log;
+     - a generation can't be recreated;
+     - other namespace and no identity → refused;
+     - pid reuse → stale.
+   - **Review history:** the first version (rename-aside) let 3 of 8 racers win. The second deleted old generations, which Codex showed could be reused after turnover.
+   - **Legacy:** a `system/writer.lock` from main @ 0baea57 is honored. It has no identity fields, so it needs `breakLockToken`, and it is kept as `.bak` evidence. While running, the writer holds `system/writer.lock` itself so an old build refuses to start beside it.
 3. **Durable acknowledgement.** See table above and the trace; every crash-test assertion checks that everything acknowledged before the kill is present after reopen.
 4. **Recovery after interrupted operations.** Crash at each boundary of append, create-project, update-project, open-session and begin-operation; torn tail, NUL tail, corrupt line, reordered lines, corrupt projection.
-5. **No duplicate external side effects.** `beginOperation` writes `operation.intent` (with a required idempotency key) *before* the effect. A second call with the same key never writes a second intent; it returns the existing one with its state. After a crash, `unresolvedOperations()` lists intents with no definitive result (`pending` or `unknown`); the caller must reconcile those with the external system, never re-run them blindly. Crash test: kill right after the intent is durable → reopen shows it pending, retry returns the same operation, exactly one intent on disk.
+5. **No duplicate external side effects.** Status check and write happen in one critical section: `beginOperation`, `appendMessage` and `openSession` hold the project lock, and the session lock where relevant, across reading status, enforcing policy and appending. Lock order is always project → session. Test: 20 rounds of archive racing message + dispatch, and nothing is recorded after the archive.
+    `beginOperation` writes `operation.intent` (with a required idempotency key) *before* the effect. A second call with the same key never writes a second intent; it returns the existing one with its state. After a crash, `unresolvedOperations()` lists intents with no definitive result (`pending` or `unknown`); the caller must reconcile those with the external system, never re-run them blindly. Crash test: kill right after the intent is durable → reopen shows it pending, retry returns the same operation, exactly one intent on disk.
 6. **Permissions and secret isolation.** Files 0600, directories 0700 regardless of umask (tested with umask 0); data root refused if group/other-writable; symlinks anywhere under the root refused. The store has no secret fields or APIs: contracts carry references only, and secrets must live in separate storage (SECURITY.md). Redaction of secrets in message content is the backend's job before calling the store; the store does not inspect content.
 
 ## Docker deployment (verified with Docker 29.9, node:22.12-bookworm-slim)
@@ -51,7 +65,13 @@ Status: implemented and tested locally. Not yet wired to an HTTP/SSE server.
 | container writable layer | overlay | refused `UNSAFE_FILESYSTEM` |
 | `--tmpfs` | tmpfs | refused |
 
-Also verified: two containers on the same volume → second refused `LOCKED`; holder killed with `docker kill` and the app restarted as PID 1 again → stale lock taken over (this needed the pid-reuse check; before it, a PID-1 app would have been locked out permanently); restarted container with a **new hostname** → refused `LOCKED` (by design: a lock from another host is never broken automatically).
+Also verified:
+- **A second container while the first is alive:** refused `LOCKED` (`unknown`, other pid namespace).
+- **Clean stop and start:** works.
+- **After `docker kill` of the holder:** automatic recovery is not guaranteed. The new container is in a different pid namespace, so the lock is `unknown` and needs `breakLockToken`, unless the kernel recycled the namespace id. A recycled id is safe, because that only happens once every process in the old namespace is dead. In this sandbox it was recycled, so takeover happened. On a normal host, expect to need the token.
+- **A restarted container with a new hostname:** refused `LOCKED` by design.
+
+So the server must handle SIGTERM by calling `store.close()`. `docker stop` then releases the lock, and only a hard kill or OOM needs an operator step.
 
 So in Compose:
 
@@ -81,11 +101,13 @@ Implemented in `packages/contracts/src/policy.ts`; the store calls it on every w
 | checkpoint | ✓ | ✓ | ✓ (my call: never block saving recoverable work) |
 | audit | ✓ | ✓ | ✓ (no audit stream yet) |
 
+`session.closed` (written by main @ 0baea57) is still accepted on read and folds to status `closed`; the store now writes `session.status_changed`.
+
 Actor, message and delivery kinds stay as proposed: provisional, versioned via `schemaVersion`; adding a value is a backwards-compatible change.
 
 ## Tests
 
-`npm install && npm run check` (typecheck + 71 tests). Crash and race tests spawn real separate Node processes.
+`npm install && npm run check` (typecheck + 77 tests). Crash and race tests spawn real separate Node processes.
 
 - `contracts.test.ts`: ids, strict objects, timestamps, limits, event discrimination, `Observed`, write policy matrix.
 - `store.test.ts`: functional behaviour, isolation, limits, symlinks, permissions, tmpfs refusal, projection rebuild.
@@ -95,6 +117,7 @@ Actor, message and delivery kinds stay as proposed: provisional, versioned via `
 ## Known follow-ups
 
 - Log segmentation/rotation: a single log is capped at 64 MiB and loaded into memory on open.
-- A lock left by a different hostname needs the operator `breakLockToken`; pin `hostname:` in Compose (above).
+- A lock that can't be proven stale (another host, another container's pid namespace, legacy file) needs the operator `breakLockToken`. Pin `hostname:` in Compose and close the store on SIGTERM. A small operator CLI to inspect and break a lock is a reasonable follow-up.
+- Lock generation files accumulate (two tiny files per writer start). They must not be pruned while any old build could still be running.
 - Not built here: the job queue itself (leases, attempts), approvals, audit stream, backups. Operation intent/result is the primitive the queue should use.
 - Power-loss testing with a fault-injecting block device.

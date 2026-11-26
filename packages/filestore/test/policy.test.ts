@@ -139,3 +139,23 @@ describe("permissions", () => {
     expect((await stat(path.join(root, "system", "quarantine"))).mode & 0o777).toBe(0o700);
   });
 });
+
+describe("status check and write are one critical section", () => {
+  it("no message or dispatch is recorded after a concurrent archive/pause took effect", async () => {
+    for (let i = 0; i < 20; i++) {
+      const p = await store.createProject({ name: `R${i}`, slug: `r${i}` }, owner);
+      const s = await store.openSession(p.id, { title: "S" }, owner);
+      const [archive, msg, op] = await Promise.allSettled([
+        i % 2 ? store.updateProject(p.id, { status: "archived" }, owner) : store.setSessionStatus(p.id, s.id, "archived", owner),
+        store.appendMessage(p.id, s.id, chat),
+        store.beginOperation(p.id, { action: "agent.send", payloadHash: hash, idempotencyKey: `k${i}`, sessionId: s.id }, owner),
+      ]);
+      expect(archive.status).toBe("fulfilled");
+      const archivedAt = i % 2
+        ? (await store.readProjectStream(p.id)).find((e) => e.type === "project.updated")!.recordedAt
+        : (await store.readStream(p.id, s.id, "events")).find((e) => e.type === "session.status_changed")!.recordedAt;
+      if (msg.status === "fulfilled") expect(msg.value.event.recordedAt <= archivedAt).toBe(true);
+      if (op.status === "fulfilled") expect(op.value.operation.intent.recordedAt <= archivedAt).toBe(true);
+    }
+  });
+});
