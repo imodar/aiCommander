@@ -3,7 +3,7 @@
  *   owner -> OpenAI advisor (Responses API) -> Claude orchestrator (Agent SDK) -> advisor -> owner
  *
  * Usage (keys come from the environment / secret store, never from arguments):
- *   OPENAI_API_KEY=... OPENAI_ADVISOR_MODEL=... ANTHROPIC_API_KEY=... \
+ *   CODEX_ADVISOR_WORKDIR=/path/to/read-only/dir [CODEX_PATH=/usr/local/bin/codex] ANTHROPIC_API_KEY=... \
  *   CLAUDE_ORCHESTRATOR_WORKDIR=/path/to/read-only/checkout \
  *   npx tsx packages/relay/scripts/smoke.ts [data-root]
  *
@@ -14,14 +14,17 @@ import { mkdtemp } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { CommanderStore } from "@aicommander/filestore";
-import { ClaudeOrchestrator, OpenAIAdvisor, Relay } from "../src/index";
+import { type Advisor, ClaudeOrchestrator, CodexAdvisor, OpenAIAdvisor, Relay } from "../src/index";
 
 const root = process.argv[2] ?? (await mkdtemp(path.join(os.tmpdir(), "aic-smoke-")));
 const env = { ...process.env, CLAUDE_ORCHESTRATOR_CONFIG_DIR: process.env.CLAUDE_ORCHESTRATOR_CONFIG_DIR ?? path.join(root, "runtimes", "claude-code") };
-const advisor = OpenAIAdvisor.fromEnv(env);
+// COMMANDER_ADVISOR=codex (default: the owner's signed-in Codex CLI, no API key) or openai (Responses API key).
+const advisor: Advisor = (env.COMMANDER_ADVISOR ?? "codex") === "openai" ? OpenAIAdvisor.fromEnv(env) : CodexAdvisor.fromEnv(env);
 const orchestrator = ClaudeOrchestrator.fromEnv(env);
 const st = { advisor: advisor.status(), orchestrator: orchestrator.status() };
 console.log(JSON.stringify({ dataRoot: root, ...st }, null, 2));
+console.log("NOTE: this smoke test uses an isolated Claude session it starts itself. It is NOT the existing plusINTRANET orchestrator.");
+if (advisor instanceof CodexAdvisor) console.log(`codex login: ${JSON.stringify(await advisor.probeLogin())}`);
 if (st.advisor.state !== "ready" || st.orchestrator.state !== "ready") {
   console.log("NOT CONFIGURED: nothing was sent.");
   process.exit(2);

@@ -50,6 +50,7 @@ const SYSTEM_APPEND = [
 ].join("\n");
 
 export class ClaudeOrchestrator implements Orchestrator {
+  readonly runtime = "claude-code";
   private readonly cfg: {
     model: string;
     workdir: string | undefined;

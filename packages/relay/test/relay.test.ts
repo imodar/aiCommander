@@ -13,6 +13,7 @@ const missing = (runtime: string): AdapterStatus => ({ runtime, state: "not_conf
 
 /** Advisor that asks the orchestrator each scripted question, then answers with what it heard. */
 class ScriptedAdvisor implements Advisor {
+  readonly runtime = "openai";
   requests: AdvisorRequest[] = [];
   constructor(
     private readonly questions: string[],
@@ -30,6 +31,7 @@ class ScriptedAdvisor implements Advisor {
 }
 
 class FakeOrchestrator implements Orchestrator {
+  readonly runtime = "claude-code";
   runs: OrchestratorRequest[] = [];
   constructor(
     private readonly reply: (n: number) => Partial<OrchestratorResult> = () => ({}),
@@ -141,7 +143,7 @@ describe("Relay", () => {
   it("rejects a second request while one is running in the same session", async () => {
     let release!: () => void;
     const gate = new Promise<void>((r) => (release = r));
-    const slow: Advisor = { status: () => ready("openai"), respond: async () => (await gate, { ok: true, text: "done", orchestratorCalls: 0 }) };
+    const slow: Advisor = { runtime: "openai", status: () => ready("openai"), respond: async () => (await gate, { ok: true, text: "done", orchestratorCalls: 0 }) };
     const relay = new Relay(store, slow, new FakeOrchestrator());
     const first = relay.submit(projectId, sessionId, owner, "one");
     await expect(relay.submit(projectId, sessionId, owner, "two")).rejects.toBeInstanceOf(RelayBusyError);

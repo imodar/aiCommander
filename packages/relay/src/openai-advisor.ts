@@ -64,6 +64,7 @@ const ASK_TOOL: Tool[] = [
 ];
 
 export class OpenAIAdvisor implements Advisor {
+  readonly runtime = "openai";
   private readonly client: ResponsesClient | null;
   private readonly cfg: Required<Omit<OpenAIAdvisorConfig, "apiKey" | "model">> & { model: string | undefined };
   private readonly reason: string | undefined;

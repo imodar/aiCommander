@@ -53,12 +53,21 @@ export interface OrchestratorResult {
 }
 
 export interface Orchestrator {
+  /** Runtime name used for runtime bindings, e.g. "claude-code". */
+  readonly runtime: string;
   status(): AdapterStatus;
   run(req: OrchestratorRequest, onEvent?: (e: OrchestratorEvent) => void): Promise<OrchestratorResult>;
 }
 
 export interface AdvisorRequest {
+  /**
+   * Conversation from Commander's own log, newest last. The final turn is the
+   * owner's new message. Advisors with a native thread may send only that turn
+   * when resuming.
+   */
   history: ConversationTurn[];
+  /** Advisor's native thread to continue, from a persisted runtime binding. */
+  resumeNativeSessionId?: string | undefined;
   signal: AbortSignal;
   /**
    * Called when the advisor decides to consult the orchestrator. The relay
@@ -73,9 +82,13 @@ export interface AdvisorResult {
   text: string;
   error?: string;
   orchestratorCalls: number;
+  /** Native advisor thread id, when the runtime keeps one (Codex). */
+  nativeSessionId?: string | null;
 }
 
 export interface Advisor {
+  /** Runtime name used for runtime bindings, e.g. "openai" or "codex". */
+  readonly runtime: string;
   status(): AdapterStatus;
   respond(req: AdvisorRequest): Promise<AdvisorResult>;
 }

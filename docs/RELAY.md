@@ -2,6 +2,17 @@
 
 Status: implemented and tested with fake providers. The Claude path has also been run against the real Agent SDK and Anthropic API up to authentication (see "What was verified"). **Not yet run end to end with real keys.**
 
+## Advisors
+
+| Advisor | Runtime | Auth | How it consults Claude |
+|---|---|---|---|
+| `CodexAdvisor` (**default**) | Owner's installed Codex CLI through the Codex SDK (`codex exec`) | Whatever login the CLI holds, e.g. Sign in with ChatGPT. No API key. Commander never opens the CLI's credential file; `probeLogin()` only runs `codex login status`. | Structured output `{"action":"ask_orchestrator"|"answer","text":...}`; the relay dispatches each request |
+| `OpenAIAdvisor` (optional) | Responses API | OpenAI Platform API key | `ask_orchestrator` function tool |
+
+The Codex thread is `read-only`, `approvalPolicy: never`, with no network and no web search. Only allowlisted environment variables reach the CLI. Its thread id is bound to the platform session (`runtime: codex`) and resumed, so the advisor keeps one persistent conversation per session. Orchestrator replies reach it fenced and labelled as untrusted data.
+
+**Existing plusINTRANET orchestrator: not connected yet.** `ClaudeOrchestrator` starts its own isolated, read-only Claude session. It is a test double for the path, **not** the existing orchestrator, and is never presented as one. Reaching the running orchestrator needs a supported mechanism discovered on the server (a factory inbox/bridge, or Claude Code channels with the owner's approval to restart it once).
+
 ## Flow
 
 ```text
@@ -37,8 +48,12 @@ Set these through the deployment's secret store. Never put them in the repositor
 
 | Variable | Required | Purpose |
 |---|---|---|
-| `OPENAI_API_KEY` | yes | OpenAI Platform key (project-scoped, with a spend limit) |
-| `OPENAI_ADVISOR_MODEL` | yes | Responses API model id. No default: it depends on the account. |
+| `CODEX_ADVISOR_WORKDIR` | yes (Codex) | Read-only working directory for the advisor |
+| `CODEX_PATH` | no | Owner's `codex` binary; defaults to the SDK's bundled CLI |
+| `CODEX_ADVISOR_MODEL` | no | Defaults to the CLI's configured model |
+| `COMMANDER_ADVISOR` | no | `codex` (default) or `openai` |
+| `OPENAI_API_KEY` | only for `openai` | OpenAI Platform key (project-scoped, with a spend limit) |
+| `OPENAI_ADVISOR_MODEL` | only for `openai` | Responses API model id. No default: it depends on the account. |
 | `ANTHROPIC_API_KEY` | yes | Anthropic Console key (dedicated workspace with a spend limit) |
 | `CLAUDE_ORCHESTRATOR_WORKDIR` | yes | Directory Claude may read |
 | `CLAUDE_ORCHESTRATOR_CONFIG_DIR` | yes | Native session store for resume, for example `<data root>/runtimes/claude-code` (0700) |

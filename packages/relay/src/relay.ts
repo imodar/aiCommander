@@ -133,13 +133,19 @@ export class Relay {
     }
 
     const history = await this.history(projectId, sessionId);
+    const advisorBinding = await this.activeBinding(projectId, sessionId, this.advisor.runtime);
     await this.store.setDeliveryState(projectId, sessionId, ownerMessage.id, "dispatched", ACTORS.relay);
 
     const result = await this.advisor.respond({
       history,
+      resumeNativeSessionId: advisorBinding?.nativeSessionId,
       signal,
       askOrchestrator: (question) => this.askOrchestrator(projectId, sessionId, correlationId, question, signal),
     });
+
+    if (result.nativeSessionId && result.nativeSessionId !== advisorBinding?.nativeSessionId) {
+      await this.bind(projectId, sessionId, this.advisor.runtime, result.nativeSessionId);
+    }
 
     if (!result.ok) {
       await this.store.setDeliveryState(projectId, sessionId, ownerMessage.id, "failed", ACTORS.relay, result.error?.slice(0, 900));
@@ -175,15 +181,14 @@ export class Relay {
       return why;
     }
 
-    const session = await this.store.getSession(projectId, sessionId);
-    const binding = session?.runtimeBindings.filter((b) => b.runtime === "claude-code" && b.state === "active").at(-1);
+    const binding = await this.activeBinding(projectId, sessionId, this.orchestrator.runtime);
 
     // Durable intent before the side effect.
     await this.store.setDeliveryState(projectId, sessionId, instruction.id, "dispatched", ACTORS.relay);
     const res = await this.orchestrator.run({ prompt: question, resumeNativeSessionId: binding?.nativeSessionId, signal });
 
     if (res.nativeSessionId && res.nativeSessionId !== binding?.nativeSessionId) {
-      await this.store.bindRuntime(projectId, sessionId, { runtime: "claude-code", nativeSessionId: res.nativeSessionId, boundAt: new Date().toISOString(), state: "active" }, ACTORS.relay);
+      await this.bind(projectId, sessionId, this.orchestrator.runtime, res.nativeSessionId);
     }
 
     if (!res.ok) {
@@ -195,6 +200,15 @@ export class Relay {
     await this.reply(projectId, sessionId, correlationId, res.text || "(no text)");
     await this.store.setDeliveryState(projectId, sessionId, instruction.id, "delivered", ACTORS.orchestrator, `turns=${res.numTurns ?? "?"} tools=${res.toolUses.length}`);
     return res.text || "(the orchestrator returned no text)";
+  }
+
+  private async activeBinding(projectId: ProjectId, sessionId: SessionId, runtime: string) {
+    const session = await this.store.getSession(projectId, sessionId);
+    return session?.runtimeBindings.filter((b) => b.runtime === runtime && b.state === "active").at(-1);
+  }
+
+  private bind(projectId: ProjectId, sessionId: SessionId, runtime: string, nativeSessionId: string) {
+    return this.store.bindRuntime(projectId, sessionId, { runtime, nativeSessionId, boundAt: new Date().toISOString(), state: "active" }, ACTORS.relay);
   }
 
   private reply(projectId: ProjectId, sessionId: SessionId, correlationId: CorrelationId, text: string) {
