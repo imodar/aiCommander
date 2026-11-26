@@ -162,4 +162,56 @@ describe("ClaudeCliOrchestrator", () => {
   it("never passes API keys through the default environment", () => {
     expect(claudeCliEnv({ PATH: "/bin", HOME: "/h", ANTHROPIC_API_KEY: "k", OPENAI_API_KEY: "k", GITHUB_TOKEN: "t", CLAUDE_CODE_OAUTH_TOKEN: "t" })).toEqual({ PATH: "/bin", HOME: "/h" });
   });
+
+  it("loads only the MCP servers enabled for it, from a private file that is removed after the run", async () => {
+    let seen: { file: string; mode: number; body: string } | undefined;
+    const f = fakeSpawn([init(), result("ok")]);
+    const spawnFn: SpawnFn = (cmd, args, options) => {
+      const file = args[args.indexOf("--mcp-config") + 1]!;
+      const { statSync, readFileSync } = require("node:fs") as typeof import("node:fs");
+      seen = { file, mode: statSync(file).mode & 0o777, body: readFileSync(file, "utf8") };
+      return f.spawnFn(cmd, args, options);
+    };
+    const o = new ClaudeCliOrchestrator({ workdir: dir, env: {}, mcpServers: { docs: { type: "http", url: "https://mcp.example", headers: { Authorization: "Bearer s3cret" } }, "bad name!": { command: "x" } } }, spawnFn);
+    expect((await o.run({ prompt: "x", signal: sig() })).ok).toBe(true);
+    const args = f.calls[0]!.args;
+    expect(args).toContain("--strict-mcp-config");
+    expect(args.slice(args.indexOf("--allowedTools"), args.indexOf("--allowedTools") + 2)).toEqual(["--allowedTools", "mcp__docs"]);
+    // The secret never appears on the command line, only in the 0600 file.
+    expect(args.join(" ")).not.toContain("s3cret");
+    expect(seen!.mode).toBe(0o600);
+    expect(JSON.parse(seen!.body)).toEqual({ mcpServers: { docs: { type: "http", url: "https://mcp.example", headers: { Authorization: "Bearer s3cret" } } } });
+    const { existsSync } = await import("node:fs");
+    expect(existsSync(seen!.file)).toBe(false);
+  });
+
+  it("passes no MCP config when none is enabled", () => {
+    const args = new ClaudeCliOrchestrator({ workdir: dir, env: {} }).buildArgs({});
+    expect(args).not.toContain("--mcp-config");
+    expect(args).not.toContain("--allowedTools");
+  });
+
+  it("offers project agents as read-only subagents through Task, from a private file", async () => {
+    let body = "";
+    const f = fakeSpawn([init(), result("ok")]);
+    const spawnFn: SpawnFn = (cmd, args, options) => {
+      const { readFileSync } = require("node:fs") as typeof import("node:fs");
+      body = readFileSync(args[args.indexOf("--agents") + 1]!, "utf8");
+      return f.spawnFn(cmd, args, options);
+    };
+    const o = new ClaudeCliOrchestrator({ workdir: dir, env: {} }, spawnFn);
+    await o.run({ prompt: "x", signal: sig(), agents: { reviewer: { description: "Reviews", prompt: "You review.", tools: ["Read", "Bash", "Edit"], model: "sonnet" }, "Bad Name": { description: "x", prompt: "x" } } });
+    const args = f.calls[0]!.args;
+    expect(args[args.indexOf("--tools") + 1]).toBe("Read,Glob,Grep,Task");
+    expect(args.slice(args.indexOf("--allowedTools"), args.indexOf("--allowedTools") + 2)).toEqual(["--allowedTools", "Task"]);
+    // Write tools from the file are dropped: subagents stay read-only.
+    expect(JSON.parse(body)).toEqual({ reviewer: { description: "Reviews", prompt: "You review.", tools: ["Read"], model: "sonnet" } });
+  });
+
+  it("never offers subagents to a tool-less session (the advisor)", () => {
+    const args = new ClaudeCliOrchestrator({ workdir: dir, env: {}, tools: [] }).buildArgs({}, undefined, "/tmp/agents.json");
+    expect(args).not.toContain("--agents");
+    expect(args[args.indexOf("--tools") + 1]).toBe("");
+  });
 });
+

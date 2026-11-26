@@ -18,8 +18,8 @@ describe("agent file frontmatter", () => {
   it("reads name, description, model and tools, and falls back to the file name and first line", () => {
     const md = "---\nname: code-reviewer\ndescription: >\n  Reviews PRs\n  for bugs.\nmodel: sonnet\ntools:\n  - Read\n  - Grep\n---\n\nYou review code.\n";
     expect(parseFrontmatter(md)).toMatchObject({ name: "code-reviewer", description: "Reviews PRs for bugs.", model: "sonnet", tools: ["Read", "Grep"] });
-    expect(readAgentFile(".claude/agents/x.md", "---\nname: \"a\"\ntools: Read, Bash\n---\n# Plans the sprint\n")).toEqual({ name: "a", description: "Plans the sprint", model: null, tools: ["Read", "Bash"] });
-    expect(readAgentFile(".claude/agents/writer.md", "Writes docs.\n")).toEqual({ name: "writer", description: "Writes docs.", model: null, tools: [] });
+    expect(readAgentFile(".claude/agents/x.md", "---\nname: \"a\"\ntools: Read, Bash\n---\n# Plans the sprint\n")).toEqual({ name: "a", description: "Plans the sprint", model: null, tools: ["Read", "Bash"], prompt: "# Plans the sprint" });
+    expect(readAgentFile(".claude/agents/writer.md", "Writes docs.\n")).toEqual({ name: "writer", description: "Writes docs.", model: null, tools: [], prompt: "Writes docs." });
     expect(readAgentFile("a.md", "---\ntools: [Read, \"Glob\"]\n---\n").tools).toEqual(["Read", "Glob"]);
     const key = projectAgentKey("p_1", ".claude/agents/x.md", "Very Long Agent Name That Keeps Going On");
     expect(key).toMatch(/^[a-z][a-z0-9-]{0,39}$/);
@@ -55,6 +55,50 @@ describe("project agent map", () => {
     expect(view.agents.find((a: { name: string }) => a.name === "reviewer").runtime).toEqual({ providerId: "claude-code", model: "claude-sonnet-5-5", source: "assignment" });
 
     expect((await s.app.inject({ method: "GET", url: "/api/projects/nope/agents", headers: b.headers() })).statusCode).toBe(400);
+
+    // Only Claude Code models can run inside the Claude Code orchestrator: say so instead of pretending.
+    choice[byName.planner.roleKey] = { providerId: "codex", model: null };
+    view = (await s.app.inject({ method: "GET", url, headers: b.headers() })).json().data;
+    expect(view.agents.find((a: { name: string }) => a.name === "planner")).toMatchObject({ subagent: "planner", runnable: false, notRunnableReason: expect.stringMatching(/only Claude Code models/) });
+    expect(view.agents.find((a: { name: string }) => a.name === "reviewer")).toMatchObject({ subagent: "reviewer", runnable: true, uses: 0, lastUsed: null });
+  });
+
+  it("offers the project's agents to the orchestrator on their chosen model, and shows what each one worked on", async () => {
+    const base = await mkdtemp(path.join(os.tmpdir(), "aic-pa-"));
+    cleanups.push(base);
+    const repo = path.join(base, "repos", "demo");
+    await mkdir(path.join(repo, ".claude", "agents"), { recursive: true });
+    await writeFile(path.join(repo, ".claude", "agents", "reviewer.md"), "---\nname: Reviewer\ndescription: Reviews every PR\nmodel: opus\ntools: Read, Bash\n---\nYou review pull requests.\n");
+    const choice: Record<string, RoleAssignment> = {};
+    const caps = { sendMessage: "supported", streamEvents: "supported", resume: "supported", cancel: "supported" } as const;
+    const seen: unknown[] = [];
+    const advisor: Advisor = { runtime: "claude-advisor", status: () => ({ runtime: "claude-advisor", state: "ready", capabilities: caps }), respond: async (req: AdvisorRequest) => ({ ok: true, text: await req.askOrchestrator("review it"), orchestratorCalls: 1 }) };
+    const orchestrator: Orchestrator = {
+      runtime: "claude-code",
+      status: () => ({ runtime: "claude-code", state: "ready", capabilities: caps }),
+      run: async (req) => (seen.push(req.agents), { ok: true, text: "reviewed: looks fine", nativeSessionId: "n1", toolUses: ["Task:reviewer", "Read"] }),
+    };
+    const lookup = { assignmentFor: async (r: string) => choice[r] ?? null };
+    s = await startServer({ config: { importRoots: [path.join(base, "repos")] }, advisorRuntimes: { advisor, orchestrator }, runtimeLookup: lookup });
+    const b = await login(s.app);
+    const p = await createProject(s.app, b, "demo", [{ kind: "workspace", uri: repo, readOnly: true }]);
+    await s.app.inject({ method: "POST", url: `/api/projects/${p.id}/brain/import`, headers: b.headers(), payload: {} });
+    const key = (await s.app.inject({ method: "GET", url: `/api/projects/${p.id}/agents`, headers: b.headers() })).json().data.agents[0].roleKey;
+    choice[key] = { providerId: "claude-code", model: "sonnet" };
+
+    const sess = await openSession(s.app, b, p.id, "Review");
+    const msgUrl = `/api/projects/${p.id}/sessions/${sess.id}/messages`;
+    await s.app.inject({ method: "POST", url: msgUrl, headers: b.headers(), payload: { kind: "chat", content: { type: "text", text: "review the PR" } } });
+    for (let i = 0; i < 100 && seen.length === 0; i++) await new Promise((r) => setTimeout(r, 20));
+    expect(seen[0]).toEqual({ reviewer: { description: "Reviews every PR", prompt: "You review pull requests.", tools: ["Read", "Bash"], model: "sonnet" } });
+
+    let agent: { uses: number; lastUsed: { sessionTitle: string; preview: string } | null } | undefined;
+    for (let i = 0; i < 100 && !agent?.uses; i++) {
+      agent = (await s.app.inject({ method: "GET", url: `/api/projects/${p.id}/agents`, headers: b.headers() })).json().data.agents[0];
+      if (!agent?.uses) await new Promise((r) => setTimeout(r, 20));
+    }
+    expect(agent).toMatchObject({ uses: 1, lastUsed: { sessionTitle: "Review", preview: "reviewed: looks fine" } });
+    for (let i = 0; i < 100 && (await s.app.inject({ method: "GET", url: msgUrl, headers: b.headers() })).json().data.length < 4; i++) await new Promise((r) => setTimeout(r, 20));
   });
 });
 
@@ -82,5 +126,6 @@ describe("working now", () => {
     expect(busy("orchestrator")).toEqual([true]);
     expect(busy("advisor")).toEqual([false]);
     release();
+    for (let i = 0; i < 100 && s.app && (await s.app.inject({ method: "GET", url: `/api/projects/${p.id}/sessions/${sess.id}/messages`, headers: b.headers() })).json().data.length < 4; i++) await new Promise((r) => setTimeout(r, 20));
   });
 });

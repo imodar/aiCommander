@@ -216,6 +216,20 @@ function ProjectAgentCard({ agent, reg, regError, onChanged }: { agent: ProjectA
       {agent.tools.length > 0 && (
         <div className="flex flex-wrap gap-gutter-xs">{agent.tools.slice(0, 12).map((t) => <Badge key={t}>{t}</Badge>)}</div>
       )}
+      <div className="flex flex-wrap items-center gap-gutter-xs">
+        <Badge tone={agent.runnable ? "success" : "warning"} dot {...(agent.notRunnableReason ? { title: agent.notRunnableReason } : {})}>{agent.runnable ? "The orchestrator can delegate to it" : "Not runnable with this choice"}</Badge>
+        {agent.uses ? <span className="font-label text-label-sm text-on-surface-variant">used {agent.uses} time{agent.uses === 1 ? "" : "s"}</span> : null}
+      </div>
+      {agent.notRunnableReason && <p className="font-body text-body-sm text-on-surface-variant">{agent.notRunnableReason}</p>}
+      {agent.lastUsed ? (
+        <p className="font-body text-body-sm text-on-surface-variant truncate">
+          Last worked on{" "}
+          <Link to={`/p/${encodeURIComponent(projectId)}/chat/${encodeURIComponent(agent.lastUsed.sessionId)}`} className="text-primary hover:underline">{agent.lastUsed.sessionTitle}</Link>{" "}
+          <span className="font-mono text-mono-sm">{relativeTime(agent.lastUsed.at)}</span> · {agent.lastUsed.preview}
+        </p>
+      ) : (
+        <p className="font-body text-body-sm text-on-surface-variant">Not used in this project yet.</p>
+      )}
       <div className="rounded-2xl bg-surface-container-lowest p-gutter-md flex flex-wrap items-center gap-gutter-sm min-w-0">
         <div className="min-w-0 flex-1">
           <p className="font-label text-label-sm text-on-surface-variant">Model</p>
@@ -257,7 +271,7 @@ function ProjectAgentMap({ projectId, reg, regError }: { projectId: string; reg:
             {view.agents.map((a) => <ProjectAgentCard key={a.roleKey} agent={a} reg={reg} regError={regError} onChanged={reload} />)}
           </div>
           <p className="font-body text-body-sm text-on-surface-variant">
-            Read-only: Commander never edits these files. A model you choose here is saved for that agent; Commander does not run project agents itself yet, so the choice takes effect once it does.
+            Read-only: Commander never edits these files. The orchestrator (Claude Code) can hand work to these agents, each on the model shown, with read-only tools. A new choice applies from the next request.
           </p>
         </>
       )}

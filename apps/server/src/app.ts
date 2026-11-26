@@ -9,6 +9,7 @@ import { parseHash, verifyPassword } from "./auth/password";
 import { ownerPrincipal, type Principal, type Scope, ServicePrincipals } from "./auth/principals";
 import { LoginLimiter } from "./auth/ratelimit";
 import { SessionStore } from "./auth/sessions";
+import { projectSubagents } from "./agents/project-agents";
 import { BrainService } from "./brain/importer";
 import type { ServerConfig } from "./config";
 import { ChangeBus, ProjectFeed } from "./events/feed";
@@ -249,7 +250,13 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
   });
 
   const bus = new ChangeBus();
-  const relay = deps.advisorRuntimes ? new Relay(notifyingStore(store, bus), deps.advisorRuntimes.advisor, deps.advisorRuntimes.orchestrator) : null;
+  // The orchestrator may delegate to the project's own agents (read from its last import), each on its chosen model.
+  const late: { brain?: BrainService } = {};
+  const relay = deps.advisorRuntimes
+    ? new Relay(notifyingStore(store, bus), deps.advisorRuntimes.advisor, deps.advisorRuntimes.orchestrator, {
+        projectAgents: async (pid) => (late.brain ? projectSubagents(late.brain, deps.runtimeLookup, pid) : {}),
+      })
+    : null;
   if (relay) {
     // Hops interrupted by a previous crash or restart become "unknown" and are never re-sent.
     for (const project of await store.listProjects()) {
@@ -279,7 +286,7 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
     store,
     bus,
     feed: new ProjectFeed(store),
-    brain: new BrainService(store, config.importRoots),
+    brain: (late.brain = new BrainService(store, config.importRoots)),
     sessions,
     sseHeartbeatMs: deps.sseHeartbeatMs ?? 15_000,
     ownerEvents,

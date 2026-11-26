@@ -124,3 +124,23 @@ It prints the full persisted transcript. It exits 0 only when the advisor answer
   The stored instruction is exactly the text dispatched.
 - `Relay.activeRole(sessionId)` says which role is working right now (`advisor` while it
   thinks, `orchestrator` during a hop); Agent Studio's "Working now" uses it.
+
+## Accounts, MCP servers and project agents
+
+- An Agent Studio assignment may name a managed account (`accountId`). The relay asks the
+  registry for that account's env on every exchange (`envFor(role)`): `CLAUDE_CONFIG_DIR` /
+  `CODEX_HOME` for a private sign-in profile, or an API key for the API providers. Only the
+  variable that runtime needs is passed; values are never logged or stored in messages.
+- Each account gets its own runtime name (`claude-code-acc-<id>`), so switching accounts
+  starts a fresh native session, which receives the Commander context brief.
+- An account that cannot be used (deleted, store locked) blocks the request with that reason;
+  Commander never silently falls back to another account.
+- MCP servers the owner enabled for the orchestrator are written to a private 0600 file per
+  run (`--mcp-config`, with `--strict-mcp-config`) and pre-approved by server name. The
+  advisor gets none: it is tool-less (Claude) or isolated from MCP (Codex).
+- The project's own agents (`.claude/agents/*.md` from the last import) are offered to the
+  Claude Code orchestrator as subagents (`--agents` file, `Task` tool), each on the model
+  chosen in Agent Studio (or the file's `model:`), with tools narrowed to the orchestrator's
+  read-only set. Delegations are recorded on the orchestrator's reply as `agent:<name>` refs,
+  which the project agent map uses to show what each agent worked on. Agents assigned to a
+  non-Claude provider are listed as not runnable, with the reason.

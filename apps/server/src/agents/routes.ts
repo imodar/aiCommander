@@ -1,9 +1,9 @@
-import { type AgentActivityItem, type AgentDefinition, AgentId, type AgentPlacement, type AgentView, CreateAgentRequest, type Message, ProjectId, type ProjectAgent, type ProjectAgentsView, type Session, UpdateAgentRequest } from "@aicommander/contracts";
+import { type AgentActivityItem, type AgentDefinition, AgentId, type AgentPlacement, type AgentView, CreateAgentRequest, type Message, ProjectId, type Session, UpdateAgentRequest } from "@aicommander/contracts";
 import { ACTORS, type Advisor, type Orchestrator, type RoleAssignment, type RuntimeLookup } from "@aicommander/relay";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { AppContext } from "../app";
 import { fromStore, HttpError } from "../http/errors";
-import { projectAgentKey, readAgentFile } from "./project-agents";
+import { listProjectAgents } from "./project-agents";
 import { AgentRegistry } from "./registry";
 
 /*
@@ -68,7 +68,8 @@ export function registerAgents(app: FastifyInstance, ctx: AppContext, deps: Agen
     }
     if (chosen) return { providerId: chosen.providerId, model: chosen.model, source: "assignment" };
     const sw = a.id === "advisor" ? deps.runtimes?.advisor : a.id === "orchestrator" ? deps.runtimes?.orchestrator : undefined;
-    const fallback = (sw as { assignment?: RoleAssignment } | undefined)?.assignment;
+    // The configured default, not whatever the last exchange used (that lags a just-cleared choice).
+    const fallback = (sw as { defaultAssignment?: RoleAssignment } | undefined)?.defaultAssignment;
     if (fallback) return { providerId: fallback.providerId, model: fallback.model, source: "default" };
     return { providerId: "", model: null, source: "none" };
   }
@@ -87,7 +88,8 @@ export function registerAgents(app: FastifyInstance, ctx: AppContext, deps: Agen
     const id = identityOf(a);
     const out: AgentPlacement[] = [];
     for (const { projectName, session } of sessions) {
-      const binding = session.runtimeBindings.filter((b) => id.bindings.includes(b.runtime)).at(-1) ?? null;
+      // Account-specific runtimes are "<runtime>-acc-<id>" (one native session namespace per account).
+      const binding = session.runtimeBindings.filter((b) => id.bindings.some((n) => b.runtime === n || b.runtime.startsWith(`${n}-acc-`))).at(-1) ?? null;
       // Busy is per role: the relay knows whether the advisor is thinking or an orchestrator hop is running.
       const inExchange = a.roleClass !== "worker" && (ctx.relay?.isRunning(session.id) ?? false);
       const busy = inExchange && ctx.relay?.activeRole(session.id) === a.id;
@@ -144,31 +146,24 @@ export function registerAgents(app: FastifyInstance, ctx: AppContext, deps: Agen
     const pid = ProjectId.safeParse((req.params as { pid?: string }).pid);
     if (!pid.success) throw new HttpError(400, "invalid_input", "invalid project id");
     if (!(await ctx.store.getProject(pid.data))) throw new HttpError(404, "not_found", "project not found");
-    const index = await ctx.brain.getIndex(pid.data);
-    const agents: ProjectAgent[] = [];
-    for (const meta of (index?.documents ?? []).filter((d) => d.kind === "agent")) {
-      const doc = await ctx.brain.getDocument(pid.data, meta.id);
-      if (!doc) continue;
-      const f = readAgentFile(meta.path, doc.markdown);
-      const roleKey = projectAgentKey(pid.data, meta.path, f.name);
-      let chosen: RoleAssignment | null = null;
-      try {
-        chosen = (await deps.lookup?.assignmentFor(roleKey)) ?? null;
-      } catch {
-        /* registry unreadable: show what the file says */
+    const { view } = await listProjectAgents(ctx.brain, deps.lookup, pid.data);
+    // What each one worked on: orchestrator replies that record a delegation to it.
+    const used = new Map<string, { at: string; sessionId: Session["id"]; sessionTitle: string; preview: string; n: number }>();
+    for (const session of await ctx.store.listSessions(pid.data)) {
+      for (const m of await ctx.store.listMessages(pid.data, session.id)) {
+        if (m.sender.id !== ACTORS.orchestrator.id) continue;
+        for (const r of m.resourceRefs.filter((x) => x.system === "agent")) {
+          const u = used.get(r.id);
+          if (!u || u.at < m.timestamp) used.set(r.id, { at: m.timestamp, sessionId: session.id, sessionTitle: session.title, preview: preview(m), n: (u?.n ?? 0) + 1 });
+          else u.n++;
+        }
       }
-      agents.push({
-        roleKey,
-        docId: meta.id,
-        path: meta.path,
-        name: f.name,
-        description: f.description,
-        declaredModel: f.model,
-        tools: f.tools,
-        runtime: chosen ? { providerId: chosen.providerId, model: chosen.model, source: "assignment" } : f.model ? { providerId: "", model: f.model, source: "file" } : { providerId: "", model: null, source: "none" },
-      });
     }
-    const view: ProjectAgentsView = { importedAt: index?.importedAt ?? null, commit: index?.source.commit ?? null, agents };
+    for (const a of view.agents) {
+      const u = used.get(a.subagent);
+      a.lastUsed = u ? { at: u.at, sessionId: u.sessionId, sessionTitle: u.sessionTitle, preview: u.preview } : null;
+      a.uses = u?.n ?? 0;
+    }
     return fromStore(view);
   });
 

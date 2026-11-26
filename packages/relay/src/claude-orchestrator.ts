@@ -187,7 +187,9 @@ export async function consumeClaudeStream(stream: AsyncIterable<SDKMessage>, o: 
       } else if (msg.type === "assistant" && msg.parent_tool_use_id === null) {
         for (const block of msg.message.content) {
           if (block.type === "tool_use") {
-            toolUses.push(block.name);
+            // Delegations name the subagent, so the log can show which project agent did the work.
+            const sub = (block.name === "Task" || block.name === "Agent") && typeof (block.input as { subagent_type?: unknown } | undefined)?.subagent_type === "string" ? (block.input as { subagent_type: string }).subagent_type : null;
+            toolUses.push(sub ? `Task:${sub.slice(0, 64)}` : block.name);
             o.onEvent?.({ type: "tool_use", tool: block.name });
           } else if (block.type === "text" && block.text.trim()) {
             lastText = block.text;

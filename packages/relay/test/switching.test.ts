@@ -4,7 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { type ActorRef, type ProjectId, type SessionId } from "@aicommander/contracts";
 import { CommanderStore } from "@aicommander/filestore";
-import { ACTORS, type AdapterStatus, type Advisor, type AdvisorRequest, type Orchestrator, Relay, type RoleAssignment, SwitchingAdvisor, SwitchingOrchestrator, advisorFor } from "../src/index";
+import { ACTORS, type AdapterStatus, type Advisor, type AdvisorRequest, type Orchestrator, Relay, type RoleAssignment, SwitchingAdvisor, SwitchingOrchestrator, advisorFor, runtimeNameFor } from "../src/index";
 
 const owner: ActorRef = { kind: "owner", id: "owner-1", displayName: "Owner" };
 const caps = { sendMessage: "supported", streamEvents: "supported", resume: "supported", cancel: "supported" } as const;
@@ -78,4 +78,37 @@ describe("Runtime switching", () => {
     const out = await new Relay(store, adv, orchestrator("claude-code")).submit(projectId, sessionId, owner, "x");
     expect(out).toMatchObject({ status: "blocked", reason: expect.stringMatching(/cannot be the advisor/) });
   });
+
+  it("runs under the chosen account: its env reaches the adapter, its sessions are kept apart, and an unusable account is reported", async () => {
+    const choice: Record<string, RoleAssignment> = { advisor: { providerId: "codex", model: null, accountId: "acc_0123456789abcdef" } };
+    let envError = false;
+    const lookup = {
+      assignmentFor: async (role: string) => choice[role] ?? null,
+      envFor: async () => {
+        if (envError) throw new Error("account not found");
+        return { CODEX_HOME: "/profiles/a" };
+      },
+      mcpConfigFor: async () => ({ mcpServers: {} }),
+    };
+    const extrasSeen: unknown[] = [];
+    const adv = new SwitchingAdvisor(lookup, { providerId: "codex", model: null }, (a, x) => (extrasSeen.push(x.env), advisor(runtimeNameFor("codex", a.accountId), a.model)));
+    const orch = new SwitchingOrchestrator(lookup, { providerId: "claude-code", model: null }, (a) => orchestrator(a.providerId));
+    const relay = new Relay(store, adv, orch);
+    await relay.submit(projectId, sessionId, owner, "one");
+    expect(extrasSeen.at(-1)).toEqual({ CODEX_HOME: "/profiles/a" });
+    expect((await store.getSession(projectId, sessionId))!.runtimeBindings.map((b) => b.runtime)).toContain("codex-acc-0123456789abcdef");
+    expect((await adv.choose()).label).toBe("codex/default@acc_0123456789abcdef");
+    expect(adv.defaultAssignment).toEqual({ providerId: "codex", model: null });
+
+    envError = true;
+    const r = await relay.submit(projectId, sessionId, owner, "two");
+    expect(r.status === "blocked" && r.reason).toMatch(/the account chosen for the advisor cannot be used \(account not found\)/);
+  });
+
+  it("names account runtimes within the binding format", () => {
+    expect(runtimeNameFor("claude-code", null)).toBe("claude-code");
+    expect(runtimeNameFor("claude-code", "system-claude")).toBe("claude-code");
+    expect(runtimeNameFor("claude-advisor", "acc_0123456789abcdef")).toMatch(/^[a-z][a-z0-9-]{0,39}$/);
+  });
 });
+

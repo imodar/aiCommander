@@ -18,12 +18,19 @@ async function main(): Promise<void> {
   const principals = config.servicePrincipalsFile ? await ServicePrincipals.load(config.servicePrincipalsFile) : ServicePrincipals.empty();
   const runtimesFile = config.runtimesFile ? await loadRuntimesFile(config.runtimesFile) : undefined;
   // Agent Studio choices come from the runtime registry (ctx.runtimes) once it exists; until then the env defaults apply.
-  const registry: { current?: RuntimeLookup | undefined } = {};
-  const runtimeLookup: RuntimeLookup = { assignmentFor: async (role) => (await registry.current?.assignmentFor(role)) ?? null };
+  const registry: { current?: RuntimeLookup | undefined; mcp?: { configFor(role: string): Promise<{ mcpServers: Record<string, unknown> }> } | undefined } = {};
+  const runtimeLookup: RuntimeLookup = {
+    assignmentFor: async (role) => (await registry.current?.assignmentFor(role)) ?? null,
+    // The chosen account's profile dir or key; secrets stay in memory and are never logged.
+    envFor: async (role) => (await registry.current?.envFor?.(role)) ?? {},
+    // The advisor is deliberately tool-less (Claude) or isolated from MCP (Codex): only the orchestrator gets servers.
+    mcpConfigFor: async (role) => (role === "advisor" ? { mcpServers: {} } : ((await registry.mcp?.configFor(role)) ?? { mcpServers: {} })),
+  };
   const advisorRuntimes = runtimesFromEnv(process.env, runtimeLookup);
   const vault = config.secretsDir ? await SecretVault.open(config.secretsDir, config.dataRoot) : null;
   const { app, ctx } = await buildApp({ config, store, principals, advisorRuntimes, runtimeLookup, vault, ...(runtimesFile ? { runtimesFile } : {}) });
   registry.current = (ctx as { runtimes?: RuntimeLookup }).runtimes;
+  registry.mcp = ctx.mcpServers;
   if (advisorRuntimes) {
     app.log.info({ advisor: advisorRuntimes.advisor.status(), orchestrator: advisorRuntimes.orchestrator.status() }, "advisor relay enabled; the orchestrator is a local Claude Code session started by Commander");
   }

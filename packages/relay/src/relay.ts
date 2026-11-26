@@ -1,7 +1,7 @@
 import { type ActorRef, type CorrelationId, type EventOf, type Message, MAX_INLINE_TEXT_BYTES, newId, type ProjectId, type SessionId } from "@aicommander/contracts";
 import { createHash } from "node:crypto";
 import { type CommanderStore, isStoreError } from "@aicommander/filestore";
-import type { Advisor, ConversationTurn, Orchestrator, OrchestratorResult } from "./adapters";
+import type { Advisor, ConversationTurn, Orchestrator, OrchestratorResult, SubagentDefinition } from "./adapters";
 
 /** What one orchestrator hop has started, so a failure can finalize it. */
 interface Hop {
@@ -45,6 +45,8 @@ export interface RelayOptions {
   historyTurns?: number;
   /** Wall-clock limit for one owner request, all hops included. */
   requestTimeoutMs?: number;
+  /** The project's own agents (from its files), offered to the orchestrator for delegation. */
+  projectAgents?: (projectId: ProjectId) => Promise<Record<string, SubagentDefinition>>;
 }
 
 export type RelayOutcome =
@@ -92,6 +94,13 @@ async function snapshot<T extends Advisor | Orchestrator>(a: T): Promise<{ adapt
   return { adapter, label: `${adapter.runtime}/${adapter.status().model ?? "default"}`.replace(/[^\x21-\x7e]/g, "_").slice(0, 200) };
 }
 
+/** Project agents the orchestrator delegated to in this run, as message refs (`agent:<name>`). */
+const delegated = (res: OrchestratorResult): Message["resourceRefs"] =>
+  [...new Set(res.toolUses.filter((t) => t.startsWith("Task:")).map((t) => t.slice(5)))]
+    .filter((n) => /^[\x21-\x7e]{1,200}$/.test(n))
+    .slice(0, 16)
+    .map((id) => ({ system: "agent", id }));
+
 const refLabel = (m: Message, system: string) => m.resourceRefs.find((r) => r.system === system)?.id;
 
 export class Relay {
@@ -99,6 +108,7 @@ export class Relay {
   private readonly phase = new Map<SessionId, RelayPhase>();
   private readonly historyTurns: number;
   private readonly requestTimeoutMs: number;
+  private readonly projectAgents: RelayOptions["projectAgents"];
 
   constructor(
     private readonly store: CommanderStore,
@@ -108,6 +118,7 @@ export class Relay {
   ) {
     this.historyTurns = opts.historyTurns ?? 40;
     this.requestTimeoutMs = opts.requestTimeoutMs ?? 20 * 60_000;
+    this.projectAgents = opts.projectAgents;
   }
 
   status() {
@@ -295,10 +306,11 @@ export class Relay {
     }
     hop.operationId = op.operationId;
     await this.store.setDeliveryState(projectId, sessionId, instruction.id, "dispatched", ACTORS.relay);
+    const agents = (await this.projectAgents?.(projectId).catch(() => undefined)) ?? {};
     let res: OrchestratorResult;
     this.phase.set(sessionId, "orchestrator");
     try {
-      res = await orchestrator.run({ prompt: question, resumeNativeSessionId: binding?.nativeSessionId, signal });
+      res = await orchestrator.run({ prompt: question, resumeNativeSessionId: binding?.nativeSessionId, signal, ...(Object.keys(agents).length ? { agents } : {}) });
     } catch (e) {
       // An adapter that throws (for example while preparing its config dir) is a failed run, not a stuck one.
       res = { ok: false, text: "", nativeSessionId: null, error: `orchestrator failed: ${e instanceof Error ? redactError(e.message) : "unknown error"}`, toolUses: [] };
@@ -316,10 +328,10 @@ export class Relay {
       const why = res.error ?? "unknown error";
       await this.store.setDeliveryState(projectId, sessionId, instruction.id, "failed", ACTORS.orchestrator, why.slice(0, 900));
       hop.finalized = true;
-      if (res.text) await this.reply(projectId, sessionId, correlationId, res.text);
+      if (res.text) await this.reply(projectId, sessionId, correlationId, res.text, delegated(res));
       return `The orchestrator request failed: ${why}${res.text ? `\nPartial output:\n${res.text}` : ""}`;
     }
-    await this.reply(projectId, sessionId, correlationId, res.text || "(no text)");
+    await this.reply(projectId, sessionId, correlationId, res.text || "(no text)", delegated(res));
     await this.store.setDeliveryState(projectId, sessionId, instruction.id, "delivered", ACTORS.orchestrator, `turns=${res.numTurns ?? "?"} tools=${res.toolUses.length}`);
     return res.text || "(the orchestrator returned no text)";
   }
@@ -373,13 +385,14 @@ export class Relay {
     return this.store.bindRuntime(projectId, sessionId, { runtime, nativeSessionId, boundAt: new Date().toISOString(), state: "active" }, ACTORS.relay);
   }
 
-  private reply(projectId: ProjectId, sessionId: SessionId, correlationId: CorrelationId, text: string) {
+  private reply(projectId: ProjectId, sessionId: SessionId, correlationId: CorrelationId, text: string, resourceRefs: Message["resourceRefs"] = []) {
     return this.appendResult(projectId, sessionId, {
       sender: ACTORS.orchestrator,
       recipients: [ACTORS.advisor],
       kind: "chat",
       content: { type: "text", text: fitInline(text) },
       correlationId,
+      resourceRefs,
     });
   }
 

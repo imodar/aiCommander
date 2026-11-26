@@ -1,9 +1,11 @@
 import { spawn as nodeSpawn, type ChildProcess, type SpawnOptions } from "node:child_process";
 import { existsSync, realpathSync, statSync } from "node:fs";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
-import type { AdapterStatus, Orchestrator, OrchestratorEvent, OrchestratorRequest, OrchestratorResult } from "./adapters";
+import type { AdapterStatus, Orchestrator, OrchestratorEvent, OrchestratorRequest, OrchestratorResult, SubagentDefinition } from "./adapters";
 import { consumeClaudeStream, READ_ONLY_TOOLS } from "./claude-orchestrator";
 
 /**
@@ -49,6 +51,12 @@ export interface ClaudeCliOrchestratorConfig {
   systemAppend?: string | undefined;
   /** JSON Schema for structured output (`--json-schema`); the result text is then that JSON. */
   jsonSchema?: object | undefined;
+  /**
+   * MCP servers the owner enabled for this role (`{name: config}`), secrets already resolved.
+   * Written to a private 0600 file per run (never on the command line) and pre-approved by
+   * server name; nothing else is loaded (`--strict-mcp-config`).
+   */
+  mcpServers?: Record<string, unknown> | undefined;
 }
 
 export type SpawnFn = (command: string, args: string[], options: SpawnOptions) => ChildProcess;
@@ -81,7 +89,7 @@ const API_KEY_SOURCES = new Set(["ANTHROPIC_API_KEY", "apiKeyHelper"]);
 
 export class ClaudeCliOrchestrator implements Orchestrator {
   readonly runtime = "claude-code";
-  private readonly cfg: { workdir: string | undefined; claudePath: string; model: string | undefined; maxTurns: number; maxBudgetUsd: number; timeoutMs: number; maxResultChars: number; env: Record<string, string>; tools: readonly string[]; systemAppend: string; jsonSchema: object | undefined };
+  private readonly cfg: { workdir: string | undefined; claudePath: string; model: string | undefined; maxTurns: number; maxBudgetUsd: number; timeoutMs: number; maxResultChars: number; env: Record<string, string>; tools: readonly string[]; systemAppend: string; jsonSchema: object | undefined; mcpServers: Record<string, unknown> };
   private readonly reason: string | undefined;
   /** Credential source the CLI reported on its last run, for status display. */
   lastCredentialSource: string | null = null;
@@ -104,6 +112,7 @@ export class ClaudeCliOrchestrator implements Orchestrator {
       tools: config.tools ?? READ_ONLY_TOOLS,
       systemAppend: config.systemAppend ?? SYSTEM_APPEND,
       jsonSchema: config.jsonSchema,
+      mcpServers: Object.fromEntries(Object.entries(config.mcpServers ?? {}).filter(([n]) => MCP_NAME.test(n))),
     };
     const missing: string[] = [];
     if (!this.cfg.workdir) missing.push("CLAUDE_ORCHESTRATOR_WORKDIR");
@@ -128,8 +137,9 @@ export class ClaudeCliOrchestrator implements Orchestrator {
   }
 
   /** Exposed for tests: the exact CLI arguments. The prompt goes on stdin, never on the command line. */
-  buildArgs(req: Pick<OrchestratorRequest, "resumeNativeSessionId">): string[] {
-    const tools = this.cfg.tools.join(",");
+  buildArgs(req: Pick<OrchestratorRequest, "resumeNativeSessionId">, mcpConfigPath?: string, agentsPath?: string): string[] {
+    // Delegation needs the Task tool; subagents only get the read-only tools listed in their file.
+    const tools = (agentsPath && this.cfg.tools.length ? [...this.cfg.tools, "Task"] : this.cfg.tools).join(",");
     const args = [
       "-p",
       "--output-format", "stream-json",
@@ -140,22 +150,53 @@ export class ClaudeCliOrchestrator implements Orchestrator {
       "--max-budget-usd", String(this.cfg.maxBudgetUsd),
       "--setting-sources", "",
       "--strict-mcp-config",
-      "--append-system-prompt", this.cfg.systemAppend,
+      "--append-system-prompt", this.mcpNames().length ? `${this.cfg.systemAppend}\nThe owner also enabled these MCP servers for you: ${this.mcpNames().join(", ")}.` : this.cfg.systemAppend,
     ];
+    const allowed = [...(mcpConfigPath ? this.mcpNames().map((n) => `mcp__${n}`) : []), ...(agentsPath && this.cfg.tools.length ? ["Task"] : [])];
+    if (mcpConfigPath && this.mcpNames().length) args.push("--mcp-config", mcpConfigPath);
+    if (agentsPath && this.cfg.tools.length) args.push("--agents", agentsPath);
+    if (allowed.length) args.push("--allowedTools", ...allowed);
     if (this.cfg.jsonSchema) args.push("--json-schema", JSON.stringify(this.cfg.jsonSchema));
     if (this.cfg.model) args.push("--model", this.cfg.model);
     if (req.resumeNativeSessionId) args.push("--resume", req.resumeNativeSessionId);
     return args;
   }
 
+  /** MCP server names, already restricted to safe characters. */
+  mcpNames(): string[] {
+    return Object.keys(this.cfg.mcpServers);
+  }
+
   async run(req: OrchestratorRequest, onEvent?: (e: OrchestratorEvent) => void): Promise<OrchestratorResult> {
     if (this.reason) return { ok: false, text: "", nativeSessionId: null, error: `Claude orchestrator not configured: ${this.reason}`, toolUses: [] };
     if (req.signal.aborted) return { ok: false, text: "", nativeSessionId: null, error: "cancelled", toolUses: [] };
+    const agents = this.cfg.tools.length ? subagents(req.agents, this.cfg.tools) : {};
+    if (!this.mcpNames().length && !Object.keys(agents).length) return this.runWith(req, onEvent);
+    // The config can hold secrets: a private directory, removed as soon as the run ends.
+    const dir = await mkdtemp(path.join(os.tmpdir(), "aic-mcp-"));
+    try {
+      let mcpFile: string | undefined;
+      let agentsFile: string | undefined;
+      if (this.mcpNames().length) {
+        mcpFile = path.join(dir, "mcp.json");
+        await writeFile(mcpFile, JSON.stringify({ mcpServers: this.cfg.mcpServers }), { mode: 0o600, flag: "wx" });
+      }
+      if (Object.keys(agents).length) {
+        agentsFile = path.join(dir, "agents.json");
+        await writeFile(agentsFile, JSON.stringify(agents), { mode: 0o600, flag: "wx" });
+      }
+      return await this.runWith(req, onEvent, mcpFile, agentsFile);
+    } finally {
+      await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+    }
+  }
+
+  private async runWith(req: OrchestratorRequest, onEvent: ((e: OrchestratorEvent) => void) | undefined, mcpConfigPath?: string, agentsPath?: string): Promise<OrchestratorResult> {
 
     const ac = new AbortController();
     let child: ChildProcess;
     try {
-      child = this.spawnFn(this.cfg.claudePath, this.buildArgs(req), {
+      child = this.spawnFn(this.cfg.claudePath, this.buildArgs(req, mcpConfigPath, agentsPath), {
         cwd: this.cfg.workdir!,
         env: this.cfg.env,
         stdio: ["pipe", "pipe", "pipe"],
@@ -221,6 +262,19 @@ export class ClaudeCliOrchestrator implements Orchestrator {
 }
 
 const KILL_GRACE_MS = 5_000;
+/** MCP server names become tool prefixes (`mcp__<name>`); anything else is dropped. */
+const MCP_NAME = /^[A-Za-z0-9_-]{1,64}$/;
+
+/** Project agents as CLI subagents: safe names, tools narrowed to what the orchestrator itself has. */
+function subagents(defs: Record<string, SubagentDefinition> | undefined, allowedTools: readonly string[]): Record<string, { description: string; prompt: string; tools: string[]; model?: string }> {
+  const out: Record<string, { description: string; prompt: string; tools: string[]; model?: string }> = {};
+  for (const [name, d] of Object.entries(defs ?? {}).slice(0, 32)) {
+    if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(name)) continue;
+    const tools = (d.tools?.length ? d.tools.filter((t) => allowedTools.includes(t)) : [...allowedTools]);
+    out[name] = { description: d.description.slice(0, 1000) || name, prompt: d.prompt.slice(0, 20_000), tools: tools.length ? tools : [...allowedTools], ...(d.model && /^[A-Za-z0-9._:\[\]-]{1,100}$/.test(d.model) ? { model: d.model } : {}) };
+  }
+  return out;
+}
 
 const redact = (s: string) => s.replace(/sk-ant-[A-Za-z0-9_-]{8,}/g, "[redacted]");
 

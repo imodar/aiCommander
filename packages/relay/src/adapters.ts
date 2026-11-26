@@ -30,11 +30,23 @@ export interface ConversationTurn {
   text: string;
 }
 
+/** A project agent the orchestrator may delegate to (Claude Code subagent). */
+export interface SubagentDefinition {
+  description: string;
+  prompt: string;
+  /** Read-only subset; anything else is dropped by the adapter. */
+  tools?: string[] | undefined;
+  /** Claude model alias or id; absent = inherit the orchestrator's. */
+  model?: string | undefined;
+}
+
 export interface OrchestratorRequest {
   prompt: string;
   /** Native runtime session to continue, from a persisted runtime binding. */
   resumeNativeSessionId?: string | undefined;
   signal: AbortSignal;
+  /** The session's project agents, keyed by name; adapters that cannot delegate ignore them. */
+  agents?: Record<string, SubagentDefinition> | undefined;
 }
 
 export type OrchestratorEvent =

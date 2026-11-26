@@ -40,7 +40,7 @@ const projectAgents = {
   importedAt: now,
   commit: "a".repeat(40),
   agents: [
-    { roleKey: "pa-1a2b3c4d-reviewer", docId: "d000000000000000000000001", path: ".claude/agents/reviewer.md", name: "reviewer", description: "Reviews every PR", declaredModel: "opus", tools: ["Read", "Grep"], runtime: { providerId: "", model: "opus", source: "file" } },
+    { roleKey: "pa-1a2b3c4d-reviewer", docId: "d000000000000000000000001", path: ".claude/agents/reviewer.md", name: "reviewer", description: "Reviews every PR", declaredModel: "opus", tools: ["Read", "Grep"], runtime: { providerId: "", model: "opus", source: "file" }, subagent: "reviewer", runnable: true, uses: 2, lastUsed: { at: now, sessionId: sid, sessionTitle: "PR review", preview: "Found 2 issues" } },
   ],
 };
 
@@ -105,6 +105,9 @@ describe("Agent Studio", () => {
     expect(card.getByText("From the agent file")).toBeTruthy();
     expect(card.getByRole("link", { name: ".claude/agents/reviewer.md" }).getAttribute("href")).toBe(`/p/${pid}/brain/d000000000000000000000001`);
     expect(screen.getByText(/Commander never edits these files/)).toBeTruthy();
+    expect(card.getByText("The orchestrator can delegate to it")).toBeTruthy();
+    expect(card.getByText("used 2 times")).toBeTruthy();
+    expect(card.getByRole("link", { name: "PR review" }).getAttribute("href")).toBe(`/p/${pid}/chat/${sid}`);
     await userEvent.click(card.getByRole("button", { name: /Change/ }));
     const form = within(card.getByRole("form", { name: "Change runtime for reviewer" }));
     const [provider, model] = form.getAllByRole("combobox");

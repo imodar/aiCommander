@@ -92,6 +92,14 @@ export const ProjectAgent = z.strictObject({
   declaredModel: z.string().max(120).nullable(),
   tools: z.array(z.string().max(120)).max(64),
   runtime: z.strictObject({ providerId: z.string(), model: z.string().nullable(), source: z.enum(["assignment", "file", "none"]) }),
+  /** Name the orchestrator delegates to. */
+  subagent: z.string(),
+  /** Whether the orchestrator can run it with the current choice. */
+  runnable: z.boolean(),
+  notRunnableReason: z.string().optional(),
+  /** Last time the orchestrator delegated to it, from the session log. */
+  lastUsed: z.strictObject({ at: Timestamp, sessionId: SessionId, sessionTitle: z.string(), preview: z.string() }).nullable().optional(),
+  uses: z.int().min(0).optional(),
 });
 export type ProjectAgent = z.infer<typeof ProjectAgent>;
 
