@@ -63,8 +63,13 @@ function describe(i: StreamItem): { icon: IconName; title: string; detail?: stri
       return { icon: "edit", title: `Project updated by ${who}`, detail: e.payload.status ? `status → ${e.payload.status}` : undefined, tone: "neutral" };
     case "session.opened":
       return { icon: "add_comment", title: `Session opened: ${e.payload.title}`, detail: `by ${who}`, tone: "primary" };
-    case "session.closed":
-      return { icon: "speaker_notes_off", title: "Session closed", detail: e.payload.reason, tone: "neutral" };
+    case "session.status_changed":
+      return {
+        icon: "speaker_notes_off",
+        title: `Session ${e.payload.to}`,
+        detail: e.payload.reason,
+        tone: e.payload.to === "paused" ? "warning" : e.payload.to === "open" ? "success" : "neutral",
+      };
     case "session.runtime_bound":
       return { icon: "link", title: `Runtime bound: ${e.payload.binding.runtime}`, detail: `state ${e.payload.binding.state}`, tone: "tertiary" };
     case "message.appended":

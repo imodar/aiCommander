@@ -8,7 +8,8 @@ import { AuthProvider } from "../src/auth/AuthContext";
 import { advisor, appended, FakeEventSource, message, owner, projectId, sessionId } from "./fixtures";
 
 const now = "2026-11-26T10:00:00.000Z";
-const session: Session = {
+let session: Session;
+const baseSession: Session = {
   schemaVersion: SCHEMA_VERSION, id: sessionId, projectId, title: "Idle worker investigation", status: "open",
   createdBy: owner, participants: [owner, advisor], runtimeBindings: [], messageCount: 1, createdAt: now, updatedAt: now,
 };
@@ -20,6 +21,7 @@ let failNextPost: boolean;
 const existing = message({ sender: advisor, content: { type: "text", text: "GLM workers are idle." }, timestamp: now });
 
 beforeEach(() => {
+  session = { ...baseSession };
   posts = [];
   failNextPost = true;
   FakeEventSource.instances = [];
@@ -87,6 +89,18 @@ describe("Command Room", () => {
     es.emit("message.appended", appended(reply), "cur-1");
     es.emit("message.appended", appended(reply), "cur-1");
     await waitFor(() => expect(within(convo).getAllByText("Queue has a stale lock.")).toHaveLength(1));
+  });
+
+  it("paused sessions accept messages with a notice; archived ones refuse new messages", async () => {
+    session = { ...baseSession, status: "paused" };
+    const { unmount } = renderAt(`/p/${projectId}/chat/${sessionId}`);
+    expect(await screen.findByText(/no new work is dispatched/)).toBeTruthy();
+    expect(screen.getByRole("textbox", { name: "Message" })).toBeTruthy();
+    unmount();
+    session = { ...baseSession, status: "archived" };
+    renderAt(`/p/${projectId}/chat/${sessionId}`);
+    expect(await screen.findByText(/This session is archived/)).toBeTruthy();
+    expect(screen.queryByRole("textbox", { name: "Message" })).toBeNull();
   });
 
   it("shows disconnected state instead of fake data when the backend is unreachable", async () => {

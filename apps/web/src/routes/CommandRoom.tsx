@@ -37,7 +37,7 @@ export function CommandRoom() {
 
   useProjectEvents(projectId, {
     onItem: (i) => {
-      if (i.kind === "platform" && (i.event.type === "session.opened" || i.event.type === "session.closed" || i.event.type === "session.runtime_bound"))
+      if (i.kind === "platform" && (i.event.type === "session.opened" || i.event.type === "session.status_changed" || i.event.type === "session.runtime_bound"))
         reloadSessions();
     },
     onResync: reloadSessions,
@@ -170,7 +170,7 @@ function SessionList({
           >
             <div className="flex items-center justify-between gap-gutter-xs">
               <span className="font-title text-title-sm truncate">{s.title}</span>
-              <Badge tone={s.status === "open" ? "success" : "neutral"}>{s.status}</Badge>
+              <Badge tone={sessionTone[s.status]}>{sessionLabel[s.status]}</Badge>
             </div>
             <span className="font-mono text-mono-sm text-on-surface-variant tabular-nums">
               {s.messageCount} msg · {relativeTime(s.lastMessageAt ?? s.updatedAt)}
@@ -181,6 +181,9 @@ function SessionList({
     </>
   );
 }
+
+const sessionTone: Record<Session["status"], Tone> = { open: "success", paused: "warning", archived: "neutral", closed: "neutral" };
+const sessionLabel: Record<Session["status"], string> = { open: "Open", paused: "Paused", archived: "Archived", closed: "Closed" };
 
 const actorTone: Record<ActorRef["kind"], Tone> = { owner: "primary", agent: "tertiary", service: "neutral", external: "warning" };
 const deliveryTone: Record<Message["deliveryState"], Tone> = { persisted: "neutral", dispatched: "primary", delivered: "success", failed: "error", unknown: "warning" };
@@ -260,7 +263,7 @@ function Conversation({ projectId, session }: { projectId: ProjectId; session: S
           <h1 className="font-title text-title-md truncate">{session.title}</h1>
           <p className="font-mono text-mono-sm text-on-surface-variant truncate">{session.id}</p>
         </div>
-        <Badge tone={session.status === "open" ? "success" : "neutral"} dot>{session.status === "open" ? "Open" : "Closed"}</Badge>
+        <Badge tone={sessionTone[session.status]} dot>{sessionLabel[session.status]}</Badge>
       </div>
       <div
         ref={scroller}
@@ -283,10 +286,17 @@ function Conversation({ projectId, session }: { projectId: ProjectId; session: S
         ))}
         <div ref={bottom} />
       </div>
-      {session.status === "open" ? (
+      {session.status === "paused" && (
+        <p role="status" className="px-gutter-md py-gutter-xs border-t border-outline-variant bg-warning-container text-on-warning-container font-body text-body-sm">
+          Paused: messages are saved, but no new work is dispatched to agents until the session is resumed.
+        </p>
+      )}
+      {session.status === "open" || session.status === "paused" ? (
         <Composer participants={participants} onSend={send} />
       ) : (
-        <p className="p-gutter-md border-t border-outline-variant font-body text-body-sm text-on-surface-variant">This session is closed. New messages are not accepted.</p>
+        <p className="p-gutter-md border-t border-outline-variant font-body text-body-sm text-on-surface-variant">
+          This session is {session.status}. New messages are not accepted; earlier results and audit events are still recorded.
+        </p>
       )}
     </>
   );

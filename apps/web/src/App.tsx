@@ -1,14 +1,16 @@
-import type { ReactNode } from "react";
+import { lazy, Suspense, type ReactNode } from "react";
 import { BrowserRouter, Navigate, Route, Routes, useLocation, useParams } from "react-router-dom";
 import { AuthProvider, useAuth } from "./auth/AuthContext";
 import { Shell } from "./components/Shell";
 import { Button, Loading, StateBox } from "./components/ui";
-import { Brain } from "./routes/Brain";
 import { CommandRoom } from "./routes/CommandRoom";
 import { Infra } from "./routes/Infra";
 import { LiveOps } from "./routes/LiveOps";
 import { Login } from "./routes/Login";
 import { Projects } from "./routes/Projects";
+
+// Markdown rendering (marked + DOMPurify) is only needed on the Brain screen.
+const Brain = lazy(() => import("./routes/Brain").then((m) => ({ default: m.Brain })));
 
 function RequireAuth({ children }: { children: ReactNode }) {
   const { auth, recheck } = useAuth();
@@ -41,8 +43,8 @@ export function AppRoutes() {
           <Route path="chat" element={<CommandRoom />} />
           <Route path="chat/:sessionId" element={<CommandRoom />} />
           <Route path="ops" element={<LiveOps />} />
-          <Route path="brain" element={<Brain />} />
-          <Route path="brain/:docId" element={<Brain />} />
+          <Route path="brain" element={<Suspense fallback={<Loading />}><Brain /></Suspense>} />
+          <Route path="brain/:docId" element={<Suspense fallback={<Loading />}><Brain /></Suspense>} />
         </Route>
         <Route path="*" element={<StateBox icon="explore_off" title="Page not found" />} />
       </Route>
