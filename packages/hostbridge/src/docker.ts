@@ -11,7 +11,7 @@ import {
   type ContainerState,
   type ContainerStats,
 } from "@aicommander/contracts";
-import { sanitizeLogText, sanitizeShort } from "./sanitize";
+import { redactPemBlocks, sanitizeLogText, sanitizeShort } from "./sanitize";
 
 /**
  * Read-only Docker Engine API client.
@@ -167,14 +167,16 @@ export class DockerClient {
     if (status === 413) throw new DockerError("internal", "log output too large");
     if (status === 404) throw new DockerError("not_found", "not found");
     if (status !== 200) throw new DockerError("unavailable", `docker returned HTTP ${status}`);
-    const raw = tty ? splitRaw(body) : demux(body);
-    let redactions = 0;
+    const split = (tty ? splitRaw(body) : demux(body)).map((r) => ({ stream: r.stream, ...splitTimestamp(r.text) }));
+    // Multi-line private keys are tracked per stream across lines (and frames) before per-line sanitizing.
+    const pem = redactPemBlocks(split);
+    const raw = pem.lines;
+    let redactions = pem.redactions;
     const lines: ContainerLogLine[] = [];
-    for (const r of raw.slice(-n)) {
-      const { ts, text } = splitTimestamp(r.text);
+    for (const { stream, ts, text } of raw.slice(-n)) {
       const s = sanitizeLogText(text);
       redactions += s.redactions;
-      lines.push({ stream: r.stream, timestamp: ts, text: s.text });
+      lines.push({ stream, timestamp: ts, text: s.text });
     }
     return ContainerLogs.parse({ serverId, containerId: id, lines, redactions, truncated: raw.length > n });
   }

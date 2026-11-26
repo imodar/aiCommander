@@ -88,6 +88,22 @@ describe("classification and redaction", () => {
     expect(redactSecrets("Rotate the token before release.").count).toBe(0);
   });
 
+  it("redacts quoted values that contain the other quote, escapes or $ (issue 4)", () => {
+    const cases: Array<[string, string]> = [
+      ['{"password": "correct horse\'s battery staple"}', "battery staple"],
+      ["secret: 'say \"open sesame\" twice'", "open sesame"],
+      ['{"token": "prefix\\"tail-secret-value"}', "tail-secret-value"],
+      ['{"api_key": "abc$defghijkl"}', "defghijkl"],
+    ];
+    for (const [c, leak] of cases) {
+      const { text, count } = redactSecrets(c);
+      expect(count, c).toBeGreaterThan(0);
+      expect(text, c).not.toContain(leak);
+    }
+    expect(redactSecrets('{"password": "${DB_PASSWORD}"}').text).toContain("${DB_PASSWORD}");
+    expect(redactSecrets("token: '<your token here>'").text).toContain("<your token here>");
+  });
+
   it("stays linear on unterminated private-key markers", () => {
     const evil = "-----BEGIN PRIVATE KEY-----\n".repeat(18_000);
     const t0 = performance.now();
