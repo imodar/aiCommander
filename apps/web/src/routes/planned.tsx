@@ -105,90 +105,9 @@ const providers: PlannedSection[] = [
   },
 ];
 
-const security: PlannedSection[] = [
-  {
-    title: "Audit stream",
-    icon: "receipt_long",
-    shows: ["Append-only sign-ins, imports, status changes, approvals and MCP grants", "Actor, scope, result and correlation"],
-    needs: "an audit stream API; the backend currently writes structured log lines only.",
-    wide: true,
-  },
-  {
-    title: "Access and capability profiles",
-    icon: "shield",
-    shows: ["Owner, service principals and MCP clients with their scopes and projects"],
-    needs: "an API listing principals and grants (digests only).",
-  },
-  {
-    title: "Alerts and incidents",
-    icon: "warning",
-    shows: ["Failed sign-ins, rate limits, storage errors, revoked grants"],
-    needs: "alert rules over the audit stream.",
-  },
-];
 
-const recovery: PlannedSection[] = [
-  {
-    title: "Emergency pause",
-    icon: "pause_circle",
-    shows: ["Pause all AI write actions while reads continue", "Which independent runtimes it cannot stop"],
-    needs: "a platform-wide write pause in the backend; per-session pause exists on the Sessions screen.",
-    actions: ["Pause all AI write actions"],
-    wide: true,
-  },
-  {
-    title: "File storage health",
-    icon: "database",
-    shows: ["Writer lock owner, data root, free space", "Integrity checks and last verification"],
-    needs: "a storage health endpoint (the store verifies itself at startup but does not expose it).",
-  },
-  {
-    title: "Checkpoints and backups",
-    icon: "backup",
-    shows: ["Recoverable checkpoints per session", "Consistent backups with checksums, restore dry-run, retention"],
-    needs: "checkpoint and backup APIs.",
-    actions: ["Create backup", "Restore dry-run"],
-  },
-];
 
-const analytics: PlannedSection[] = [
-  {
-    title: "Concurrency and waits",
-    icon: "analytics",
-    shows: ["Actual overlapping execution intervals", "Wait time for review, CI, approval and capacity"],
-    needs: "runtime status history. Advanced analytics are later scope in PRODUCT.md.",
-    wide: true,
-  },
-  {
-    title: "Outcomes",
-    icon: "flag",
-    shows: ["Verified functional outcomes and rework", "Provider availability"],
-    needs: "linked task, review and CI evidence.",
-  },
-];
 
-const endpoints: PlannedSection[] = [
-  {
-    title: "Project endpoints",
-    icon: "language",
-    shows: ["Application, preview, production, API and docs URLs (redacted)", "Owner, environment, related service and auth classification", "HTTP, DNS and TLS status with latency"],
-    needs: "an endpoint registry and allowlisted, SSRF-safe probes.",
-    actions: ["Add endpoint", "Probe now"],
-    wide: true,
-  },
-  {
-    title: "Resource dependency map",
-    icon: "account_tree",
-    shows: ["Servers, containers, stacks, endpoints and external dependencies per project", "Impact preview for a failing resource"],
-    needs: "a resource registry with verified project associations; discovery never auto-claims host containers.",
-  },
-  {
-    title: "Reverse proxy routes",
-    icon: "alt_route",
-    shows: ["Route to service mapping"],
-    needs: "a read-only proxy configuration adapter.",
-  },
-];
 
 export const Approvals = () => (
   <PlannedWorkspace title="Approval Center" subtitle="Privileged operations wait here for an explicit owner decision." sections={approvals} scope="Project" />
@@ -210,16 +129,4 @@ export const AgentDetail = () => (
 );
 export const Providers = () => (
   <PlannedWorkspace title="Providers, Accounts & Runtimes" subtitle="Which accounts and runtimes the platform may use, and how to switch safely." sections={providers} />
-);
-export const Security = () => (
-  <PlannedWorkspace title="Security & Audit" subtitle="Who did what, with which authority." sections={security} />
-);
-export const Recovery = () => (
-  <PlannedWorkspace title="Backup, Recovery & Emergency Controls" subtitle="Stop writes, verify storage and recover from checkpoints." sections={recovery} />
-);
-export const Analytics = () => (
-  <PlannedWorkspace title="Analytics" subtitle="Measured throughput and outcomes, never invented percentages." sections={analytics} scope="Project" />
-);
-export const Endpoints = () => (
-  <PlannedWorkspace title="Endpoints & Dependencies" subtitle="Project URLs, their health and what depends on what." sections={endpoints} scope="Project" />
 );

@@ -28,6 +28,10 @@ export interface ServerConfig {
   infraConfigFile: string | null;
   /** MCP endpoint for external ChatGPT: enabled only when both are set. */
   mcp: { signingKeyFile: string; publicBaseUrl: URL } | null;
+  /** Backups (defaults: <dataRoot>-backups, keep 14, every 24 hours; 0 hours = no schedule). */
+  backup?: { root: string; keep: number; intervalHours: number };
+  /** Endpoint health poll interval; 0 = only on demand. Default 60. */
+  endpointProbeSeconds?: number;
   /** Test-only: allow a data root on tmpfs/overlay. */
   allowUntrustedFilesystem: boolean;
 }
@@ -53,6 +57,10 @@ const Env = z.object({
   // Owner decision (2026-11-26): localhost only for now. Binding elsewhere needs this explicit flag,
   // meant for a container whose port is published on 127.0.0.1 only.
   AICOMMANDER_ALLOW_NON_LOOPBACK_BIND: z.enum(["0", "1"]).default("0"),
+  AICOMMANDER_BACKUP_ROOT: z.string().refine(isAbsolute, "must be an absolute path").optional(),
+  AICOMMANDER_BACKUP_KEEP: z.coerce.number().int().min(1).max(500).default(14),
+  AICOMMANDER_BACKUP_INTERVAL_HOURS: z.coerce.number().min(0).max(24 * 30).default(24),
+  AICOMMANDER_ENDPOINT_PROBE_SECONDS: z.coerce.number().int().min(0).max(86_400).default(60),
 });
 
 function parseTrustProxy(v: string): boolean | number | string {
@@ -111,6 +119,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     webDist: e.AICOMMANDER_WEB_DIST ?? null,
     infraConfigFile: e.AICOMMANDER_INFRA_CONFIG ?? null,
     mcp: e.AICOMMANDER_MCP_SIGNING_KEY_FILE && e.AICOMMANDER_PUBLIC_BASE_URL ? { signingKeyFile: e.AICOMMANDER_MCP_SIGNING_KEY_FILE, publicBaseUrl: new URL(e.AICOMMANDER_PUBLIC_BASE_URL) } : null,
+    backup: {
+      root: e.AICOMMANDER_BACKUP_ROOT ?? `${e.AICOMMANDER_DATA_ROOT.replace(/\/+$/, "")}-backups`,
+      keep: e.AICOMMANDER_BACKUP_KEEP,
+      intervalHours: e.AICOMMANDER_BACKUP_INTERVAL_HOURS,
+    },
+    endpointProbeSeconds: e.AICOMMANDER_ENDPOINT_PROBE_SECONDS,
     allowUntrustedFilesystem: false,
   };
 }

@@ -9,3 +9,4 @@ export * from "./observed";
 export * from "./infrastructure";
 export * from "./api";
 export * from "./policy";
+export * from "./ops";
