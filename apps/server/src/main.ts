@@ -1,4 +1,4 @@
-import { CommanderStore } from "@aicommander/filestore";
+import { CommanderStore, isStoreError } from "@aicommander/filestore";
 import { buildApp } from "./app";
 import { ServicePrincipals } from "./auth/principals";
 import { loadConfig } from "./config";
@@ -52,6 +52,12 @@ async function main(): Promise<void> {
 }
 
 main().catch((e: unknown) => {
-  console.error(e instanceof Error ? e.message : e);
+  if (isStoreError(e, "LOCKED")) {
+    // No retry loop: a live, foreign or unknown lock needs the operator (see docs/STORAGE.md, breakLockToken).
+    const state = (e as { details?: { state?: unknown } }).details?.state;
+    console.error(`data root is locked by another writer${typeof state === "string" ? ` (lock state: ${state})` : ""}; stop that process or follow docs/STORAGE.md to break the lock`);
+  } else {
+    console.error(e instanceof Error ? e.message : e);
+  }
   process.exit(1);
 });
