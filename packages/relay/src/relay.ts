@@ -143,17 +143,20 @@ export class Relay {
   }
 
   private async run(projectId: ProjectId, sessionId: SessionId, ownerMessage: Message, correlationId: CorrelationId, signal: AbortSignal): Promise<RelayOutcome> {
+    // The owner may switch runtimes in Agent Studio: take one snapshot per exchange so it never mixes them.
+    const advisor = (await this.advisor.resolve?.().catch(() => undefined)) ?? this.advisor;
+    const orchestrator = (await this.orchestrator.resolve?.().catch(() => undefined)) ?? this.orchestrator;
     const gate = await this.dispatchGate(projectId, sessionId);
     if (gate) {
       return this.blocked(projectId, sessionId, ownerMessage, correlationId, gate);
     }
-    const advisorStatus = this.advisor.status();
+    const advisorStatus = advisor.status();
     if (advisorStatus.state !== "ready") {
       return this.blocked(projectId, sessionId, ownerMessage, correlationId, `Advisor is not connected (${advisorStatus.reason ?? advisorStatus.state}). Nothing was sent.`);
     }
 
     const history = await this.history(projectId, sessionId);
-    const advisorBinding = await this.activeBinding(projectId, sessionId, this.advisor.runtime);
+    const advisorBinding = await this.activeBinding(projectId, sessionId, advisor.runtime);
     const ownerText = ownerMessage.content.type === "text" ? ownerMessage.content.text : "";
     const advisorOp = await this.authorize(projectId, sessionId, "relay.advisor_respond", ownerMessage.id, ownerText);
     if ("refused" in advisorOp) return this.blocked(projectId, sessionId, ownerMessage, correlationId, advisorOp.refused);
@@ -161,12 +164,12 @@ export class Relay {
 
     let result: Awaited<ReturnType<Advisor["respond"]>>;
     try {
-      result = await this.advisor.respond({
+      result = await advisor.respond({
         history,
         resumeNativeSessionId: advisorBinding?.nativeSessionId,
         signal,
         mayContinue: () => this.dispatchGate(projectId, sessionId),
-        askOrchestrator: (question) => this.askOrchestrator(projectId, sessionId, correlationId, question, signal),
+        askOrchestrator: (question) => this.askOrchestrator(orchestrator, projectId, sessionId, correlationId, question, signal),
       });
     } catch (e) {
       // An advisor must never leave the owner's message stuck in "dispatched".
@@ -175,7 +178,7 @@ export class Relay {
 
     await this.complete(projectId, advisorOp.operationId, result.ok ? "succeeded" : "failed", result.error);
     if (result.nativeSessionId && result.nativeSessionId !== advisorBinding?.nativeSessionId) {
-      await this.bind(projectId, sessionId, this.advisor.runtime, result.nativeSessionId);
+      await this.bind(projectId, sessionId, advisor.runtime, result.nativeSessionId);
     }
 
     if (!result.ok) {
@@ -196,10 +199,10 @@ export class Relay {
   }
 
   /** Executes one `ask_orchestrator` call; never throws, always resolves with text for the advisor. */
-  private async askOrchestrator(projectId: ProjectId, sessionId: SessionId, correlationId: CorrelationId, rawQuestion: string, signal: AbortSignal): Promise<string> {
+  private async askOrchestrator(orchestrator: Orchestrator, projectId: ProjectId, sessionId: SessionId, correlationId: CorrelationId, rawQuestion: string, signal: AbortSignal): Promise<string> {
     const hop: Hop = {};
     try {
-      return await this.askOrchestratorUnsafe(projectId, sessionId, correlationId, rawQuestion, signal, hop);
+      return await this.askOrchestratorUnsafe(orchestrator, projectId, sessionId, correlationId, rawQuestion, signal, hop);
     } catch (e) {
       const why = isStoreError(e) && e.code === "CONFLICT" ? `not sent: ${e.message}` : `failed: ${e instanceof Error ? redactError(e.message) : "unknown error"}`;
       // Never leave the instruction "dispatched" or its operation pending: finalize whatever was started.
@@ -211,7 +214,7 @@ export class Relay {
     }
   }
 
-  private async askOrchestratorUnsafe(projectId: ProjectId, sessionId: SessionId, correlationId: CorrelationId, rawQuestion: string, signal: AbortSignal, hop: Hop): Promise<string> {
+  private async askOrchestratorUnsafe(orchestrator: Orchestrator, projectId: ProjectId, sessionId: SessionId, correlationId: CorrelationId, rawQuestion: string, signal: AbortSignal, hop: Hop): Promise<string> {
     // Exactly what is stored is what is dispatched.
     const question = fitInline(rawQuestion);
     const { message: instruction } = await this.store.appendMessage(projectId, sessionId, {
@@ -223,7 +226,7 @@ export class Relay {
     });
     hop.instructionId = instruction.id;
 
-    const orchStatus = this.orchestrator.status();
+    const orchStatus = orchestrator.status();
     if (orchStatus.state !== "ready") {
       const why = `Claude orchestrator is not connected (${orchStatus.reason ?? orchStatus.state}); the request was not sent.`;
       await this.store.setDeliveryState(projectId, sessionId, instruction.id, "failed", ACTORS.relay, why);
@@ -241,7 +244,7 @@ export class Relay {
       return "The request was cancelled; the orchestrator was not contacted.";
     }
 
-    const binding = await this.activeBinding(projectId, sessionId, this.orchestrator.runtime);
+    const binding = await this.activeBinding(projectId, sessionId, orchestrator.runtime);
 
     // Authorize and record the intent atomically under the store's session lock (refused if the
     // project or session was paused or archived meanwhile), durably, before the side effect.
@@ -254,7 +257,7 @@ export class Relay {
     await this.store.setDeliveryState(projectId, sessionId, instruction.id, "dispatched", ACTORS.relay);
     let res: OrchestratorResult;
     try {
-      res = await this.orchestrator.run({ prompt: question, resumeNativeSessionId: binding?.nativeSessionId, signal });
+      res = await orchestrator.run({ prompt: question, resumeNativeSessionId: binding?.nativeSessionId, signal });
     } catch (e) {
       // An adapter that throws (for example while preparing its config dir) is a failed run, not a stuck one.
       res = { ok: false, text: "", nativeSessionId: null, error: `orchestrator failed: ${e instanceof Error ? redactError(e.message) : "unknown error"}`, toolUses: [] };
@@ -263,7 +266,7 @@ export class Relay {
     hop.completed = true;
 
     if (res.nativeSessionId && res.nativeSessionId !== binding?.nativeSessionId) {
-      await this.bind(projectId, sessionId, this.orchestrator.runtime, res.nativeSessionId);
+      await this.bind(projectId, sessionId, orchestrator.runtime, res.nativeSessionId);
     }
 
     if (!res.ok) {

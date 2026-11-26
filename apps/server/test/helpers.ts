@@ -29,6 +29,7 @@ export async function startServer(opts: {
   principals?: (tokens: Record<string, string>) => unknown[];
   sseHeartbeatMs?: number;
   advisorRuntimes?: AppDeps["advisorRuntimes"];
+  runtimeLookup?: AppDeps["runtimeLookup"];
   /** Registers extra routes/mounts before the app boots. */
   setup?: (t: { app: FastifyInstance; ctx: AppContext; store: CommanderStore }) => Promise<void> | void;
 } = {}): Promise<TestServer> {
@@ -57,7 +58,7 @@ export async function startServer(opts: {
   const tokens: Record<string, string> = {};
   const principals = opts.principals ? ServicePrincipals.fromJson(opts.principals(tokens)) : ServicePrincipals.empty();
   const clock = { t: Date.now() };
-  const { app, ctx } = await buildApp({ config, store, principals, now: () => clock.t, sseHeartbeatMs: opts.sseHeartbeatMs ?? 15_000, advisorRuntimes: opts.advisorRuntimes });
+  const { app, ctx } = await buildApp({ config, store, principals, now: () => clock.t, sseHeartbeatMs: opts.sseHeartbeatMs ?? 15_000, advisorRuntimes: opts.advisorRuntimes, runtimeLookup: opts.runtimeLookup });
   await opts.setup?.({ app, ctx, store });
   await app.ready();
   return {

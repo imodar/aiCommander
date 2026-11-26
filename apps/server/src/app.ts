@@ -3,7 +3,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import cookie from "@fastify/cookie";
 import { LoginRequest, type MeResponse, nowTimestamp } from "@aicommander/contracts";
 import type { CommanderStore } from "@aicommander/filestore";
-import { type Advisor, type Orchestrator, Relay } from "@aicommander/relay";
+import { type Advisor, type Orchestrator, Relay, type RuntimeLookup } from "@aicommander/relay";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import { parseHash, verifyPassword } from "./auth/password";
 import { ownerPrincipal, type Principal, type Scope, ServicePrincipals } from "./auth/principals";
@@ -13,6 +13,7 @@ import { BrainService } from "./brain/importer";
 import type { ServerConfig } from "./config";
 import { ChangeBus, ProjectFeed } from "./events/feed";
 import { HttpError, toApiError } from "./http/errors";
+import { registerAgents } from "./agents/routes";
 import { registerApiRoutes } from "./routes";
 
 declare module "fastify" {
@@ -32,6 +33,8 @@ export interface AppDeps {
   sseHeartbeatMs?: number;
   /** Advisor and orchestrator runtimes. When given, owner chat to the advisor goes through the relay. */
   advisorRuntimes?: { advisor: Advisor; orchestrator: Orchestrator } | undefined;
+  /** Runtime registry lookup for Agent Studio choices (provider and model per agent). */
+  runtimeLookup?: RuntimeLookup | undefined;
 }
 
 export interface AppContext {
@@ -251,6 +254,7 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
     mountRaw: (match, handler) => void rawMounts.push({ match, handler }),
   };
   registerApiRoutes(app, ctx);
+  registerAgents(app, ctx, { runtimes: deps.advisorRuntimes, lookup: deps.runtimeLookup });
   return { app, ctx };
 }
 

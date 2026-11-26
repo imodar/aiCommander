@@ -1,6 +1,6 @@
 import { CommanderStore, isStoreError } from "@aicommander/filestore";
 import { InfraMonitor, loadInfraConfig } from "@aicommander/monitoring";
-import { type Advisor, ClaudeCliAdvisor, ClaudeCliOrchestrator, ClaudeOrchestrator, CodexAdvisor, OpenAIAdvisor, type Orchestrator } from "@aicommander/relay";
+import { type RoleAssignment, type RuntimeLookup, SwitchingAdvisor, SwitchingOrchestrator } from "@aicommander/relay";
 import { buildApp } from "./app";
 import { registerStatic } from "./http/static";
 import { registerInfra } from "./integrations/infra";
@@ -14,8 +14,12 @@ async function main(): Promise<void> {
   const store = await CommanderStore.open(config.dataRoot);
   const r = store.report;
   const principals = config.servicePrincipalsFile ? await ServicePrincipals.load(config.servicePrincipalsFile) : ServicePrincipals.empty();
-  const advisorRuntimes = runtimesFromEnv(process.env);
-  const { app, ctx } = await buildApp({ config, store, principals, advisorRuntimes });
+  // Agent Studio choices come from the runtime registry (ctx.runtimes) once it exists; until then the env defaults apply.
+  const registry: { current?: RuntimeLookup | undefined } = {};
+  const runtimeLookup: RuntimeLookup = { assignmentFor: async (role) => (await registry.current?.assignmentFor(role)) ?? null };
+  const advisorRuntimes = runtimesFromEnv(process.env, runtimeLookup);
+  const { app, ctx } = await buildApp({ config, store, principals, advisorRuntimes, runtimeLookup });
+  registry.current = (ctx as { runtimes?: RuntimeLookup }).runtimes;
   if (advisorRuntimes) {
     app.log.info({ advisor: advisorRuntimes.advisor.status(), orchestrator: advisorRuntimes.orchestrator.status() }, "advisor relay enabled; the orchestrator is a local Claude Code session started by Commander");
   }
@@ -87,19 +91,21 @@ main().catch((e: unknown) => {
 });
 
 /**
+ * Default runtimes, used until the owner picks others in Agent Studio:
  * AICOMMANDER_ADVISOR: claude (the owner's signed-in Claude Code CLI, no tools), codex (the owner's signed-in Codex CLI),
- * openai (API key), or unset/off.
+ * openai (API key), or unset/off (relay disabled).
  * AICOMMANDER_ORCHESTRATOR: cli (default, the owner's signed-in Claude Code CLI) or sdk (API key).
  * Adapter settings come from their own variables (docs/RELAY.md).
  */
-function runtimesFromEnv(env: NodeJS.ProcessEnv): { advisor: Advisor; orchestrator: Orchestrator } | undefined {
+function runtimesFromEnv(env: NodeJS.ProcessEnv, lookup: RuntimeLookup): { advisor: SwitchingAdvisor; orchestrator: SwitchingOrchestrator } | undefined {
   const a = env.AICOMMANDER_ADVISOR ?? "off";
   if (a === "off" || a === "") return undefined;
-  if (a !== "claude" && a !== "codex" && a !== "openai") throw new Error(`AICOMMANDER_ADVISOR must be claude, codex, openai or off, not ${a}`);
+  const advisorDefault: Record<string, RoleAssignment> = { claude: { providerId: "claude-code", model: null }, codex: { providerId: "codex", model: null }, openai: { providerId: "openai-api", model: null } };
+  if (!advisorDefault[a]) throw new Error(`AICOMMANDER_ADVISOR must be claude, codex, openai or off, not ${a}`);
   const o = env.AICOMMANDER_ORCHESTRATOR ?? "cli";
   if (o !== "cli" && o !== "sdk") throw new Error(`AICOMMANDER_ORCHESTRATOR must be cli or sdk, not ${o}`);
   return {
-    advisor: a === "claude" ? ClaudeCliAdvisor.fromEnv(env) : a === "codex" ? CodexAdvisor.fromEnv(env) : OpenAIAdvisor.fromEnv(env),
-    orchestrator: o === "cli" ? ClaudeCliOrchestrator.fromEnv(env) : ClaudeOrchestrator.fromEnv(env),
+    advisor: new SwitchingAdvisor(lookup, advisorDefault[a]!),
+    orchestrator: new SwitchingOrchestrator(lookup, { providerId: o === "cli" ? "claude-code" : "anthropic-api", model: null }),
   };
 }

@@ -5,3 +5,4 @@ export { ClaudeOrchestrator, READ_ONLY_TOOLS, DEFAULT_CLAUDE_MODEL, consumeClaud
 export { ClaudeCliOrchestrator, claudeCliEnv, type ClaudeCliOrchestratorConfig, type SpawnFn } from "./claude-cli-orchestrator";
 export { ClaudeCliAdvisor, type ClaudeCliAdvisorConfig } from "./claude-cli-advisor";
 export { Relay, RelayBusyError, ACTORS, fitInline, type RelayOptions, type RelayOutcome } from "./relay";
+export { SwitchingAdvisor, SwitchingOrchestrator, advisorFor, orchestratorFor, ADVISOR_PROVIDERS, ORCHESTRATOR_PROVIDERS, type RoleAssignment, type RuntimeLookup } from "./switching";

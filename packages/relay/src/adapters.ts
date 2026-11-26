@@ -57,6 +57,8 @@ export interface Orchestrator {
   readonly runtime: string;
   status(): AdapterStatus;
   run(req: OrchestratorRequest, onEvent?: (e: OrchestratorEvent) => void): Promise<OrchestratorResult>;
+  /** Switching adapters return the adapter to use for one whole exchange (Agent Studio choice). */
+  resolve?(): Promise<Orchestrator>;
 }
 
 export interface AdvisorRequest {
@@ -98,4 +100,6 @@ export interface Advisor {
   readonly runtime: string;
   status(): AdapterStatus;
   respond(req: AdvisorRequest): Promise<AdvisorResult>;
+  /** Switching adapters return the adapter to use for one whole exchange (Agent Studio choice). */
+  resolve?(): Promise<Advisor>;
 }

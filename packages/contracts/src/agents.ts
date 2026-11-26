@@ -1,0 +1,78 @@
+import { z } from "zod";
+import { DisplayText, Timestamp } from "./common";
+import { ProjectId, SessionId } from "./ids";
+
+/**
+ * Agent Studio: the owner's team. Each agent is a role key ("advisor",
+ * "orchestrator", or an owner-defined worker id) that the runtime registry
+ * assigns a provider and model to. Activity is derived from the store
+ * (runtime bindings and messages the agent sent), never invented.
+ */
+
+export const AgentId = z.string().regex(/^[a-z][a-z0-9-]{0,39}$/);
+export type AgentId = z.infer<typeof AgentId>;
+
+export const AgentRoleClass = z.enum(["advisor", "orchestrator", "worker"]);
+export type AgentRoleClass = z.infer<typeof AgentRoleClass>;
+
+export const AgentDefinition = z.strictObject({
+  id: AgentId,
+  name: DisplayText(80),
+  description: z.string().max(500).default(""),
+  roleClass: AgentRoleClass,
+  /** Built-in agents (advisor, orchestrator) cannot be deleted. */
+  builtIn: z.boolean(),
+  createdAt: Timestamp,
+  updatedAt: Timestamp,
+});
+export type AgentDefinition = z.infer<typeof AgentDefinition>;
+
+export const CreateAgentRequest = z.strictObject({
+  id: AgentId,
+  name: DisplayText(80),
+  description: z.string().max(500).default(""),
+});
+export const UpdateAgentRequest = z.strictObject({
+  name: DisplayText(80).optional(),
+  description: z.string().max(500).optional(),
+});
+
+/** Where an agent is (or was) working: one platform session it is bound to or wrote in. */
+export const AgentPlacement = z.strictObject({
+  projectId: ProjectId,
+  projectName: z.string(),
+  sessionId: SessionId,
+  sessionTitle: z.string(),
+  sessionStatus: z.string(),
+  /** A request is running in this session right now. */
+  busy: z.boolean(),
+  /** Native runtime session bound to it, when there is one. */
+  binding: z.strictObject({ runtime: z.string(), nativeSessionId: z.string(), state: z.string(), boundAt: Timestamp }).nullable(),
+  lastMessage: z.strictObject({ at: Timestamp, kind: z.string(), state: z.string(), preview: z.string() }).nullable(),
+  messagesSent: z.int().min(0),
+});
+export type AgentPlacement = z.infer<typeof AgentPlacement>;
+
+export const AgentView = z.strictObject({
+  agent: AgentDefinition,
+  /** Provider and model filling this role; source "assignment" = chosen in Agent Studio, "default" = server configuration. */
+  runtime: z.strictObject({ providerId: z.string(), model: z.string().nullable(), source: z.enum(["assignment", "default", "none"]) }),
+  /** Adapter state for roles Commander can dispatch to; workers say plainly that nothing dispatches to them yet. */
+  state: z.strictObject({ state: z.enum(["ready", "not_configured", "not_connected"]), detail: z.string().optional(), model: z.string().optional() }),
+  placements: z.array(AgentPlacement),
+  lastActiveAt: Timestamp.nullable(),
+});
+export type AgentView = z.infer<typeof AgentView>;
+
+export const AgentActivityItem = z.strictObject({
+  at: Timestamp,
+  projectId: ProjectId,
+  projectName: z.string(),
+  sessionId: SessionId,
+  sessionTitle: z.string(),
+  kind: z.string(),
+  state: z.string(),
+  to: z.array(z.string()),
+  text: z.string(),
+});
+export type AgentActivityItem = z.infer<typeof AgentActivityItem>;
