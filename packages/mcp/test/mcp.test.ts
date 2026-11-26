@@ -532,3 +532,32 @@ describe("races (Codex review findings)", () => {
     expect(codes).toHaveLength(1);
   });
 });
+
+describe("refresh token families (Codex review round 2)", () => {
+  it("a replay is detected however many times the stolen token was rotated", async () => {
+    const h = await start();
+    const { client, tokens } = await fullGrant(h.base);
+    // thief steals the refresh token and rotates it 25 times
+    let thief = { refresh_token: tokens.refresh_token, access_token: tokens.access_token };
+    for (let i = 0; i < 25; i++) {
+      const r = await token(h.base, client, { grant_type: "refresh_token", refresh_token: thief.refresh_token });
+      expect(r.status).toBe(200);
+      thief = r.json as typeof thief;
+    }
+    // the legitimate client retries with its original token: detected as reuse, whole grant revoked
+    expect((await token(h.base, client, { grant_type: "refresh_token", refresh_token: tokens.refresh_token })).status).toBe(400);
+    expect(h.audit.some((e) => e.type === "oauth.refresh_reuse_detected")).toBe(true);
+    expect((await token(h.base, client, { grant_type: "refresh_token", refresh_token: thief.refresh_token })).status).toBe(400);
+    expect((await fetch(`${h.base}/mcp`, { method: "POST", headers: { authorization: `Bearer ${thief.access_token}` } })).status).toBe(401);
+  });
+
+  it("a malformed or foreign-family refresh token is just invalid", async () => {
+    const h = await start();
+    const { client, tokens } = await fullGrant(h.base);
+    expect((await token(h.base, client, { grant_type: "refresh_token", refresh_token: "garbage" })).status).toBe(400);
+    const forged = "A".repeat(43) + "." + tokens.refresh_token.split(".")[1];
+    expect((await token(h.base, client, { grant_type: "refresh_token", refresh_token: forged })).status).toBe(400);
+    expect(h.audit.some((e) => e.type === "oauth.refresh_reuse_detected")).toBe(false);
+    expect((await token(h.base, client, { grant_type: "refresh_token", refresh_token: tokens.refresh_token })).status).toBe(200);
+  });
+});

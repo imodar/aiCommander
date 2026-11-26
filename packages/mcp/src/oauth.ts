@@ -36,6 +36,13 @@ const MAX_PENDING = 100;
 
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 const token = () => randomBytes(32).toString("base64url");
+/**
+ * Refresh tokens carry their grant ("family") id: `<grantId>.<random>`. Any presented token of a known
+ * family that is not the current one is a replay of a rotated token, however many rotations ago, so the
+ * whole grant is revoked. No bounded history that a thief could rotate past.
+ */
+const refreshTokenFor = (grantId: string) => `${grantId}.${token()}`;
+const familyOf = (refreshToken: string) => (/^([A-Za-z0-9_-]{43})\.[A-Za-z0-9_-]{43}$/.exec(refreshToken)?.[1] ?? null);
 const nowSec = () => Math.floor(Date.now() / 1000);
 
 const StoredClient = z.strictObject({
@@ -57,8 +64,8 @@ const Grant = z.strictObject({
   scopes: z.array(z.string()),
   resource: z.string(),
   refreshHash: z.string(),
-  /** Hashes of refresh tokens already rotated away; reuse means theft. Bounded. */
-  previousRefreshHashes: z.array(z.string()).max(20),
+  /** Unused since token-family tracking; accepted so older state files still load. */
+  previousRefreshHashes: z.array(z.string()).max(20).optional(),
   createdAt: z.number(),
   expiresAt: z.number(),
   revokedAt: z.number().optional(),
@@ -365,15 +372,15 @@ export class CommanderOAuthProvider implements OAuthServerProvider {
     if (!rec || rec.clientId !== client.client_id || rec.expiresAtMs < Date.now()) throw new InvalidGrantError("invalid authorization code");
     if (redirectUri !== undefined && redirectUri !== rec.redirectUri) throw new InvalidGrantError("redirect_uri mismatch");
     if (resource && this.resolveResource(resource) !== rec.resource) throw new InvalidTargetError("resource mismatch");
-    const refreshToken = token();
+    const grantId = token();
+    const refreshToken = refreshTokenFor(grantId);
     const grant: Grant = {
-      id: token(),
+      id: grantId,
       clientId: rec.clientId,
       ownerId: rec.ownerId,
       scopes: rec.scopes,
       resource: rec.resource,
       refreshHash: sha256(refreshToken),
-      previousRefreshHashes: [],
       createdAt: nowSec(),
       expiresAt: nowSec() + this.cfg.refreshTokenTtlSec,
     };
@@ -388,14 +395,15 @@ export class CommanderOAuthProvider implements OAuthServerProvider {
 
   async exchangeRefreshToken(client: OAuthClientInformationFull, refreshToken: string, scopes?: string[], resource?: URL): Promise<OAuthTokens> {
     const h = sha256(refreshToken);
-    const nextRefresh = token();
+    const family = familyOf(refreshToken);
+    const nextRefresh = family ? refreshTokenFor(family) : "";
     // Lookup, replay detection and rotation all run inside one serialized mutation, so two concurrent
     // requests with the same refresh token cannot both see it as current. A replay revokes the grant
     // durably before the error is returned.
     const outcome = await this.mutate((s): { kind: "ok"; grant: Grant } | { kind: "reuse"; grant: Grant } | { kind: "invalid" } | { kind: "target" } => {
       const g = s.grants.find((x) => x.refreshHash === h);
       if (!g) {
-        const stolen = s.grants.find((x) => x.previousRefreshHashes.includes(h));
+        const stolen = family ? s.grants.find((x) => x.id === family) : undefined;
         if (stolen && !stolen.revokedAt) {
           stolen.revokedAt = nowSec();
           return { kind: "reuse", grant: { ...stolen } };
@@ -412,7 +420,8 @@ export class CommanderOAuthProvider implements OAuthServerProvider {
       }
       // A refresh may narrow scopes, never widen them. Unknown scopes are ignored.
       const narrowed = scopes && scopes.length ? g.scopes.filter((x) => scopes.includes(x)) : g.scopes;
-      g.previousRefreshHashes = [...g.previousRefreshHashes, g.refreshHash].slice(-20);
+      if (!family || g.id !== family) return { kind: "invalid" };
+      delete g.previousRefreshHashes;
       g.refreshHash = sha256(nextRefresh);
       g.scopes = narrowed.length ? narrowed : [SCOPE_READ];
       return { kind: "ok", grant: { ...g } };
