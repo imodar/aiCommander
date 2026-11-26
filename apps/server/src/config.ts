@@ -1,0 +1,90 @@
+import { isAbsolute } from "node:path";
+import { z } from "zod";
+
+/**
+ * Server configuration, from environment variables only. Secrets are never
+ * passed as plain values: the owner password is a scrypt hash, and service
+ * tokens are stored as SHA-256 digests in a separate 0600 file.
+ */
+export interface ServerConfig {
+  host: string;
+  port: number;
+  dataRoot: string;
+  owner: { username: string; passwordHash: string; displayName: string };
+  /** Exact origins (scheme://host[:port]) allowed to make state-changing requests. */
+  allowedOrigins: string[];
+  /** false only for local http development: drops Secure and the __Host- prefix. */
+  secureCookies: boolean;
+  /** Passed to Fastify `trustProxy`: false, or a hop count / address list when behind a reverse proxy. */
+  trustProxy: boolean | number | string;
+  sessionIdleMs: number;
+  sessionAbsoluteMs: number;
+  servicePrincipalsFile: string | null;
+  /** Absolute directories under which workspace sourceRefs may be imported. Empty = import disabled. */
+  importRoots: string[];
+  /** Test-only: allow a data root on tmpfs/overlay. */
+  allowUntrustedFilesystem: boolean;
+}
+
+const Env = z.object({
+  AICOMMANDER_HOST: z.string().default("127.0.0.1"),
+  AICOMMANDER_PORT: z.coerce.number().int().min(1).max(65535).default(8787),
+  AICOMMANDER_DATA_ROOT: z.string().refine(isAbsolute, "must be an absolute path"),
+  AICOMMANDER_OWNER_USERNAME: z.string().min(1).max(120),
+  AICOMMANDER_OWNER_PASSWORD_HASH: z.string().startsWith("scrypt$"),
+  AICOMMANDER_OWNER_DISPLAY_NAME: z.string().min(1).max(120).default("Owner"),
+  AICOMMANDER_ALLOWED_ORIGINS: z.string().min(1),
+  AICOMMANDER_INSECURE_DEV_COOKIES: z.enum(["0", "1"]).default("0"),
+  AICOMMANDER_TRUST_PROXY: z.string().default("false"),
+  AICOMMANDER_SESSION_IDLE_MINUTES: z.coerce.number().int().min(5).max(7 * 24 * 60).default(8 * 60),
+  AICOMMANDER_SESSION_ABSOLUTE_HOURS: z.coerce.number().int().min(1).max(30 * 24).default(24),
+  AICOMMANDER_SERVICE_PRINCIPALS_FILE: z.string().refine(isAbsolute, "must be an absolute path").optional(),
+  AICOMMANDER_IMPORT_ROOTS: z.string().default(""),
+});
+
+function parseTrustProxy(v: string): boolean | number | string {
+  if (v === "false" || v === "") return false;
+  if (v === "true") throw new Error("AICOMMANDER_TRUST_PROXY=true trusts every hop; give a hop count or proxy address instead");
+  if (/^\d+$/.test(v)) return Number(v);
+  return v;
+}
+
+function parseOrigin(o: string): string {
+  const u = new URL(o);
+  if (u.origin !== o) throw new Error(`AICOMMANDER_ALLOWED_ORIGINS entry must be a bare origin: ${o}`);
+  return u.origin;
+}
+
+export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
+  const parsed = Env.safeParse(env);
+  if (!parsed.success) {
+    const fields = parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ");
+    throw new Error(`invalid configuration: ${fields}`);
+  }
+  const e = parsed.data;
+  const importRoots = e.AICOMMANDER_IMPORT_ROOTS.split(":").filter(Boolean);
+  for (const r of importRoots) if (!isAbsolute(r)) throw new Error(`import root must be absolute: ${r}`);
+  const secureCookies = e.AICOMMANDER_INSECURE_DEV_COOKIES !== "1";
+  const allowedOrigins = e.AICOMMANDER_ALLOWED_ORIGINS.split(",").map((s) => parseOrigin(s.trim()));
+  if (secureCookies && allowedOrigins.some((o) => o.startsWith("http:") && !/^http:\/\/(127\.0\.0\.1|localhost)(:|$)/.test(o))) {
+    throw new Error("plain-http origins are only allowed for localhost");
+  }
+  return {
+    host: e.AICOMMANDER_HOST,
+    port: e.AICOMMANDER_PORT,
+    dataRoot: e.AICOMMANDER_DATA_ROOT,
+    owner: {
+      username: e.AICOMMANDER_OWNER_USERNAME,
+      passwordHash: e.AICOMMANDER_OWNER_PASSWORD_HASH,
+      displayName: e.AICOMMANDER_OWNER_DISPLAY_NAME,
+    },
+    allowedOrigins,
+    secureCookies,
+    trustProxy: parseTrustProxy(e.AICOMMANDER_TRUST_PROXY),
+    sessionIdleMs: e.AICOMMANDER_SESSION_IDLE_MINUTES * 60_000,
+    sessionAbsoluteMs: e.AICOMMANDER_SESSION_ABSOLUTE_HOURS * 3_600_000,
+    servicePrincipalsFile: e.AICOMMANDER_SERVICE_PRINCIPALS_FILE ?? null,
+    importRoots,
+    allowUntrustedFilesystem: false,
+  };
+}

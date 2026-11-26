@@ -1,0 +1,45 @@
+import { CommanderStore } from "@aicommander/filestore";
+import { buildApp } from "./app";
+import { ServicePrincipals } from "./auth/principals";
+import { loadConfig } from "./config";
+
+async function main(): Promise<void> {
+  const config = loadConfig();
+  // Opening the store takes the exclusive writer lock and runs recovery; it refuses unsafe filesystems.
+  const store = await CommanderStore.open(config.dataRoot);
+  const r = store.report;
+  const principals = config.servicePrincipalsFile ? await ServicePrincipals.load(config.servicePrincipalsFile) : ServicePrincipals.empty();
+  const { app } = await buildApp({ config, store, principals });
+  app.log.info(
+    {
+      filesystem: r.filesystem,
+      logsTruncated: r.logsTruncated.length,
+      projectionsRebuilt: r.projectionsRebuilt.length,
+      incompleteCreates: r.incompleteCreates.length,
+      tempFilesRemoved: r.tempFilesRemoved.length,
+    },
+    "store opened",
+  );
+
+  let stopping = false;
+  const stop = async (signal: string) => {
+    if (stopping) return;
+    stopping = true;
+    app.log.info({ signal }, "shutting down");
+    // Hijacked SSE sockets are not tracked by close(); force them so shutdown does not hang.
+    const t = setTimeout(() => process.exit(1), 10_000);
+    t.unref();
+    await app.close();
+    await store.close();
+    process.exit(0);
+  };
+  process.on("SIGTERM", () => void stop("SIGTERM"));
+  process.on("SIGINT", () => void stop("SIGINT"));
+
+  await app.listen({ host: config.host, port: config.port });
+}
+
+main().catch((e: unknown) => {
+  console.error(e instanceof Error ? e.message : e);
+  process.exit(1);
+});

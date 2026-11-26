@@ -1,0 +1,200 @@
+import { createHash, timingSafeEqual } from "node:crypto";
+import cookie from "@fastify/cookie";
+import { LoginRequest, type MeResponse, nowTimestamp } from "@aicommander/contracts";
+import type { CommanderStore } from "@aicommander/filestore";
+import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
+import { parseHash, verifyPassword } from "./auth/password";
+import { ownerPrincipal, type Principal, type Scope, ServicePrincipals } from "./auth/principals";
+import { FailureLimiter } from "./auth/ratelimit";
+import { SessionStore } from "./auth/sessions";
+import { BrainService } from "./brain/importer";
+import type { ServerConfig } from "./config";
+import { ChangeBus, ProjectFeed } from "./events/feed";
+import { HttpError, toApiError } from "./http/errors";
+import { registerApiRoutes } from "./routes";
+
+declare module "fastify" {
+  interface FastifyRequest {
+    principal: Principal | null;
+    /** Raw login cookie value when the request was authenticated by cookie. */
+    loginToken: string | null;
+  }
+}
+
+export interface AppDeps {
+  config: ServerConfig;
+  store: CommanderStore;
+  principals?: ServicePrincipals;
+  /** Overridable for tests. */
+  now?: () => number;
+  sseHeartbeatMs?: number;
+}
+
+export interface AppContext {
+  config: ServerConfig;
+  store: CommanderStore;
+  bus: ChangeBus;
+  feed: ProjectFeed;
+  brain: BrainService;
+  sessions: SessionStore;
+  sseHeartbeatMs: number;
+  requireScope(req: FastifyRequest, scope: Scope): Principal;
+}
+
+const BODY_LIMIT = 256 * 1024;
+const PUBLIC_ROUTES = new Set(["GET /api/health", "POST /api/auth/login"]);
+
+function sha(s: string): Buffer {
+  return createHash("sha256").update(s).digest();
+}
+
+function safeEqual(a: string, b: string): boolean {
+  return timingSafeEqual(sha(a), sha(b));
+}
+
+export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; ctx: AppContext }> {
+  const { config, store } = deps;
+  const now = deps.now ?? Date.now;
+  const principals = deps.principals ?? ServicePrincipals.empty();
+  const ownerHash = parseHash(config.owner.passwordHash);
+  const sessions = new SessionStore(config.sessionIdleMs, config.sessionAbsoluteMs, now);
+  const limiter = new FailureLimiter(5, 50, 15 * 60_000, now);
+  const cookieName = config.secureCookies ? "__Host-aic_session" : "aic_session";
+  const ownerActor = { kind: "owner" as const, id: "owner", displayName: config.owner.displayName };
+
+  const app = Fastify({
+    bodyLimit: BODY_LIMIT,
+    trustProxy: typeof config.trustProxy === "number" ? ((_addr: string, hop: number) => hop < (config.trustProxy as number)) : config.trustProxy,
+    logger: { level: process.env.AICOMMANDER_LOG_LEVEL ?? "info", redact: ["req.headers.authorization", "req.headers.cookie", 'req.headers["x-csrf-token"]'] },
+  });
+  // Only JSON bodies: text/plain and form bodies are how cross-site forms forge requests.
+  app.removeAllContentTypeParsers();
+  app.addContentTypeParser("application/json", { parseAs: "string", bodyLimit: BODY_LIMIT }, (_req, body, done) => {
+    try {
+      done(null, body === "" ? undefined : JSON.parse(body as string));
+    } catch {
+      done(new HttpError(400, "invalid_input", "body is not valid JSON"), undefined);
+    }
+  });
+  await app.register(cookie);
+
+  app.decorateRequest("principal", null);
+  app.decorateRequest("loginToken", null);
+
+  app.addHook("onSend", async (_req, reply) => {
+    reply.header("x-content-type-options", "nosniff");
+    reply.header("referrer-policy", "no-referrer");
+    reply.header("x-frame-options", "DENY");
+    reply.header("content-security-policy", "default-src 'none'; frame-ancestors 'none'");
+    reply.header("cross-origin-resource-policy", "same-origin");
+    if (!reply.hasHeader("cache-control")) reply.header("cache-control", "no-store");
+  });
+
+  app.setErrorHandler((err, req, reply) => {
+    const r = toApiError(err);
+    if (r.log) req.log.error({ err }, "request failed");
+    for (const [k, v] of Object.entries(r.headers)) reply.header(k, v);
+    void reply.status(r.status).send(r.body);
+  });
+  app.setNotFoundHandler((_req, reply) => {
+    void reply.status(404).send({ error: { code: "not_found", message: "no such route", retryable: false } });
+  });
+
+  /** Browsers send Origin on cross-origin and on same-origin non-GET requests; Sec-Fetch-Site on all modern ones. */
+  const checkOrigin = (req: FastifyRequest) => {
+    const origin = req.headers.origin;
+    if (origin !== undefined && !config.allowedOrigins.includes(origin)) throw new HttpError(403, "forbidden", "origin not allowed");
+    const site = req.headers["sec-fetch-site"];
+    if (site === "cross-site" || (site === "same-site" && origin === undefined)) throw new HttpError(403, "forbidden", "cross-site request refused");
+  };
+
+  app.addHook("onRequest", async (req) => {
+    const routeKey = `${req.method} ${req.routeOptions.url ?? req.url.split("?")[0]}`;
+    if (PUBLIC_ROUTES.has(routeKey) || !req.url.startsWith("/api/")) return;
+    const authz = req.headers.authorization;
+    if (authz !== undefined) {
+      const m = /^Bearer ([\x21-\x7e]{1,200})$/.exec(authz);
+      const p = m ? principals.authenticate(m[1]!) : null;
+      if (!p) throw new HttpError(401, "unauthorized", "invalid bearer token");
+      req.principal = p;
+      return;
+    }
+    const token = req.cookies[cookieName];
+    const s = token ? sessions.touch(token) : null;
+    if (!s || !token) throw new HttpError(401, "unauthorized", "sign in required");
+    req.principal = ownerPrincipal(s.actor);
+    req.loginToken = token;
+    if (req.method !== "GET" && req.method !== "HEAD") {
+      checkOrigin(req);
+      const sent = req.headers["x-csrf-token"];
+      if (typeof sent !== "string" || !safeEqual(sent, s.csrfToken)) throw new HttpError(403, "forbidden", "missing or invalid CSRF token");
+    }
+  });
+
+  const requireScope = (req: FastifyRequest, scope: Scope): Principal => {
+    const p = req.principal;
+    if (!p) throw new HttpError(401, "unauthorized", "sign in required");
+    if (!p.scopes.has(scope)) throw new HttpError(403, "forbidden", `requires ${scope} scope`);
+    return p;
+  };
+
+  // ---- public -------------------------------------------------------------
+
+  app.get("/api/health", async () => ({ status: "ok" }));
+
+  app.post("/api/auth/login", async (req, reply: FastifyReply) => {
+    checkOrigin(req);
+    const key = req.ip;
+    const wait = limiter.retryAfter(key);
+    if (wait > 0) throw new HttpError(429, "unavailable", "too many failed sign-in attempts", true, { "retry-after": String(wait) });
+    const body = LoginRequest.parse(req.body);
+    // Always run scrypt so a wrong username costs the same as a wrong password.
+    const passwordOk = await verifyPassword(body.password, ownerHash);
+    const userOk = safeEqual(body.username, config.owner.username);
+    if (!passwordOk || !userOk) {
+      limiter.fail(key);
+      req.log.warn({ ip: key }, "sign-in failed");
+      throw new HttpError(401, "unauthorized", "invalid username or password");
+    }
+    limiter.succeed(key);
+    const { token } = sessions.create(ownerActor);
+    void reply.setCookie(cookieName, token, {
+      httpOnly: true,
+      secure: config.secureCookies,
+      sameSite: "strict",
+      path: "/",
+      maxAge: Math.floor(config.sessionAbsoluteMs / 1000),
+    });
+    req.log.info("owner signed in");
+    return reply.status(204).send();
+  });
+
+  // ---- authenticated --------------------------------------------------------
+
+  app.post("/api/auth/logout", async (req, reply) => {
+    if (req.loginToken) sessions.destroy(req.loginToken);
+    void reply.clearCookie(cookieName, { path: "/", secure: config.secureCookies, httpOnly: true, sameSite: "strict" });
+    return reply.status(204).send();
+  });
+
+  app.get("/api/auth/me", async (req): Promise<MeResponse> => {
+    if (!req.loginToken) throw new HttpError(400, "invalid_input", "/api/auth/me is for browser sessions");
+    const s = sessions.peek(req.loginToken);
+    if (!s) throw new HttpError(401, "unauthorized", "sign in required");
+    return { actor: s.actor, csrfToken: s.csrfToken, expiresAt: nowTimestamp(new Date(s.expiresAt)) };
+  });
+
+  const bus = new ChangeBus();
+  const ctx: AppContext = {
+    config,
+    store,
+    bus,
+    feed: new ProjectFeed(store),
+    brain: new BrainService(store, config.importRoots),
+    sessions,
+    sseHeartbeatMs: deps.sseHeartbeatMs ?? 15_000,
+    requireScope,
+  };
+  registerApiRoutes(app, ctx);
+  return { app, ctx };
+}

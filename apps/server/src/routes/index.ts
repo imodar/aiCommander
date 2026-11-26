@@ -1,0 +1,179 @@
+import {
+  AppendMessageRequest,
+  BrainDocId,
+  CreateProjectInput,
+  ImportBrainRequest,
+  nowTimestamp,
+  OpenSessionInput,
+  type Observed,
+  ProjectId,
+  type ProjectId as ProjectIdT,
+  SessionId,
+} from "@aicommander/contracts";
+import type { FastifyInstance, FastifyRequest } from "fastify";
+import type { AppContext } from "../app";
+import { canAccessProject } from "../auth/principals";
+import { decodeCursor } from "../events/feed";
+import { serveProjectEvents } from "../events/sse";
+import { fromStore, HttpError } from "../http/errors";
+
+const MAX_SSE_PER_ACTOR = 8;
+
+type Params = { pid?: string; sid?: string; docId?: string };
+
+export function registerApiRoutes(app: FastifyInstance, ctx: AppContext): void {
+  const { store, bus } = ctx;
+  const sseCount = new Map<string, number>();
+
+  /** Validates :pid and the caller's access. Inaccessible projects look exactly like missing ones. */
+  const projectParam = (req: FastifyRequest): ProjectIdT => {
+    const raw = (req.params as Params).pid;
+    const pid = ProjectId.safeParse(raw);
+    if (!pid.success) throw new HttpError(400, "invalid_input", "invalid project id");
+    if (!req.principal || !canAccessProject(req.principal, pid.data)) throw new HttpError(404, "not_found", "project not found");
+    return pid.data;
+  };
+  const sessionParam = (req: FastifyRequest) => {
+    const sid = SessionId.safeParse((req.params as Params).sid);
+    if (!sid.success) throw new HttpError(400, "invalid_input", "invalid session id");
+    return sid.data;
+  };
+  const requireProject = async (pid: ProjectIdT) => {
+    const p = await store.getProject(pid);
+    if (!p) throw new HttpError(404, "not_found", "project not found");
+    return p;
+  };
+
+  // ---- projects -----------------------------------------------------------
+
+  app.get("/api/projects", async (req) => {
+    const p = ctx.requireScope(req, "read");
+    const all = await store.listProjects();
+    return fromStore(all.filter((x) => canAccessProject(p, x.id)));
+  });
+
+  app.post("/api/projects", async (req, reply) => {
+    const p = ctx.requireScope(req, "admin");
+    const project = await store.createProject(CreateProjectInput.parse(req.body), p.actor);
+    bus.notify(project.id);
+    return reply.status(201).send(project);
+  });
+
+  app.get("/api/projects/:pid", async (req) => {
+    ctx.requireScope(req, "read");
+    return fromStore(await requireProject(projectParam(req)));
+  });
+
+  // ---- sessions -----------------------------------------------------------
+
+  app.get("/api/projects/:pid/sessions", async (req) => {
+    ctx.requireScope(req, "read");
+    const pid = projectParam(req);
+    await requireProject(pid);
+    return fromStore(await store.listSessions(pid));
+  });
+
+  app.post("/api/projects/:pid/sessions", async (req, reply) => {
+    const p = ctx.requireScope(req, "write");
+    const pid = projectParam(req);
+    const session = await store.openSession(pid, OpenSessionInput.parse(req.body), p.actor);
+    bus.notify(pid);
+    return reply.status(201).send(session);
+  });
+
+  app.get("/api/projects/:pid/sessions/:sid", async (req) => {
+    ctx.requireScope(req, "read");
+    const pid = projectParam(req);
+    const s = await store.getSession(pid, sessionParam(req));
+    if (!s) throw new HttpError(404, "not_found", "session not found");
+    return fromStore(s);
+  });
+
+  // ---- messages -----------------------------------------------------------
+
+  app.get("/api/projects/:pid/sessions/:sid/messages", async (req) => {
+    ctx.requireScope(req, "read");
+    const pid = projectParam(req);
+    return fromStore(await store.listMessages(pid, sessionParam(req)));
+  });
+
+  app.post("/api/projects/:pid/sessions/:sid/messages", async (req, reply) => {
+    const p = ctx.requireScope(req, "write");
+    const pid = projectParam(req);
+    const sid = sessionParam(req);
+    const body = AppendMessageRequest.parse(req.body);
+    // The sender is always the authenticated identity, never client-supplied.
+    const res = await store.appendMessage(pid, sid, { ...body, sender: p.actor });
+    if (!res.duplicate) bus.notify(pid);
+    return reply.status(res.duplicate ? 200 : 201).send(res.message);
+  });
+
+  // ---- live events (SSE) --------------------------------------------------
+
+  app.get("/api/projects/:pid/events", async (req, reply) => {
+    const p = ctx.requireScope(req, "read");
+    const pid = projectParam(req);
+    await requireProject(pid);
+    const key = `${p.actor.kind}:${p.actor.id}`;
+    const open = sseCount.get(key) ?? 0;
+    if (open >= MAX_SSE_PER_ACTOR) throw new HttpError(429, "unavailable", "too many open event streams", true);
+    const header = req.headers["last-event-id"];
+    const q = (req.query as { cursor?: string }).cursor;
+    const cursor = decodeCursor(typeof header === "string" ? header : q);
+    const token = req.loginToken;
+    sseCount.set(key, open + 1);
+    reply.hijack();
+    try {
+      await serveProjectEvents(reply.raw, ctx.feed, bus, pid, cursor, {
+        heartbeatMs: ctx.sseHeartbeatMs,
+        drainTimeoutMs: 30_000,
+        stillAuthorized: () => (token ? ctx.sessions.peek(token) !== null : true),
+        onError: (e) => req.log.error({ err: e }, "event stream failed"),
+      });
+    } finally {
+      const n = (sseCount.get(key) ?? 1) - 1;
+      if (n <= 0) sseCount.delete(key);
+      else sseCount.set(key, n);
+    }
+  });
+
+  // ---- project brain (read-only imported instructions) --------------------
+
+  app.get("/api/projects/:pid/brain", async (req) => {
+    ctx.requireScope(req, "read");
+    const pid = projectParam(req);
+    await requireProject(pid);
+    const index = await ctx.brain.getIndex(pid);
+    if (index) return fromStore(index);
+    const none: Observed<null> = {
+      data: null,
+      source: "filestore",
+      observedAt: nowTimestamp(),
+      freshness: "unknown",
+      confidence: "unknown",
+      capability: ctx.config.importRoots.length ? "supported" : "disabled",
+      errors: [],
+    };
+    return none;
+  });
+
+  app.post("/api/projects/:pid/brain/import", async (req, reply) => {
+    const p = ctx.requireScope(req, "admin");
+    const pid = projectParam(req);
+    const project = await requireProject(pid);
+    const { sourceIndex } = ImportBrainRequest.parse(req.body ?? {});
+    const index = await ctx.brain.import(project, sourceIndex, p.actor);
+    req.log.info({ projectId: pid, documents: index.documents.length, skipped: index.skipped.length }, "brain imported");
+    return reply.status(201).send(index);
+  });
+
+  app.get("/api/projects/:pid/brain/:docId", async (req) => {
+    ctx.requireScope(req, "read");
+    const pid = projectParam(req);
+    const docId = BrainDocId.safeParse((req.params as Params).docId);
+    if (!docId.success) throw new HttpError(400, "invalid_input", "invalid document id");
+    const doc = await ctx.brain.getDocument(pid, docId.data);
+    if (!doc) throw new HttpError(404, "not_found", "document not found");
+    return fromStore(doc);
+  });
+}

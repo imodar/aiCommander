@@ -1,0 +1,164 @@
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { classify, readGitHead } from "../src/brain/importer";
+import { redactSecrets } from "../src/brain/redact";
+import { createProject, login, startServer, type TestServer } from "./helpers";
+
+let s: TestServer | null = null;
+const cleanups: string[] = [];
+afterEach(async () => {
+  await s?.close();
+  s = null;
+  for (const d of cleanups.splice(0)) await rm(d, { recursive: true, force: true });
+});
+
+async function fixtureTree() {
+  const base = await mkdtemp(path.join(os.tmpdir(), "aic-src-"));
+  cleanups.push(base);
+  const roots = path.join(base, "repos");
+  const repo = path.join(roots, "demo");
+  const outside = path.join(base, "outside");
+  await mkdir(path.join(repo, ".claude", "agents"), { recursive: true });
+  await mkdir(path.join(repo, ".claude", "skills", "tdd"), { recursive: true });
+  await mkdir(path.join(repo, "node_modules", "pkg"), { recursive: true });
+  await mkdir(path.join(repo, ".git", "refs", "heads"), { recursive: true });
+  await mkdir(outside, { recursive: true });
+  await writeFile(path.join(repo, "CLAUDE.md"), "# Rules\n\nUse TDD.\n\nAPI_KEY=sk-ant-abcdefghijklmnopqrstuvwxyz0123\n");
+  await writeFile(path.join(repo, ".claude", "agents", "reviewer.md"), "reviewer\n");
+  await writeFile(path.join(repo, ".claude", "skills", "tdd", "SKILL.md"), "tdd\n");
+  await writeFile(path.join(repo, "node_modules", "pkg", "CLAUDE.md"), "should be skipped\n");
+  await writeFile(path.join(repo, "README.md"), "not an instruction file\n");
+  await writeFile(path.join(outside, "secret.md"), "outside secret\n");
+  await symlink(path.join(outside, "secret.md"), path.join(repo, ".claude", "agents", "escape.md"));
+  await writeFile(path.join(repo, ".git", "HEAD"), "ref: refs/heads/main\n");
+  await writeFile(path.join(repo, ".git", "refs", "heads", "main"), `${"a".repeat(40)}\n`);
+  return { roots, repo, outside };
+}
+
+describe("classification and redaction", () => {
+  it("imports only instruction files", () => {
+    expect(classify("CLAUDE.md")).toBe("root-instructions");
+    expect(classify("apps/web/AGENTS.md")).toBe("root-instructions");
+    expect(classify(".claude/agents/x.md")).toBe("agent");
+    expect(classify(".claude/rules/x.md")).toBe("rule");
+    expect(classify(".claude/skills/a/SKILL.md")).toBe("skill");
+    expect(classify(".claude/README.md")).toBe("other");
+    expect(classify("README.md")).toBeNull();
+    expect(classify(".claude/settings.json")).toBeNull();
+    expect(classify(".claude/hooks/pre.md")).toBeNull();
+  });
+
+  it("redacts common credential formats", () => {
+    const input = [
+      "token: ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+      "AKIAABCDEFGHIJKLMNOP",
+      "password = hunter2hunter2",
+      "postgres://app:s3cretpw@db:5432/x",
+      "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----",
+      "keep: <your-token-here> and ${API_TOKEN}",
+    ].join("\n");
+    const { text, count } = redactSecrets(input);
+    expect(text).not.toMatch(/ghp_|AKIAABCD|hunter2|s3cretpw|OPENSSH PRIVATE KEY-----\nabc/);
+    expect(text).toContain("<your-token-here>");
+    expect(text).toContain("${API_TOKEN}");
+    expect(count).toBeGreaterThanOrEqual(5);
+  });
+});
+
+describe("brain import", () => {
+  it("imports read-only with hashes and commit, skips symlinks and vendored copies, redacts secrets", async () => {
+    const { roots, repo } = await fixtureTree();
+    const before = await readFile(path.join(repo, "CLAUDE.md"));
+    s = await startServer({ config: { importRoots: [roots] } });
+    const b = await login(s.app);
+    const p = await createProject(s.app, b, "demo", [{ kind: "workspace", uri: repo, readOnly: true }]);
+    const r = await s.app.inject({ method: "POST", url: `/api/projects/${p.id}/brain/import`, headers: b.headers(), payload: {} });
+    expect(r.statusCode, r.body).toBe(201);
+    const index = r.json();
+    expect(index.source.commit).toBe("a".repeat(40));
+    expect(index.source.branch).toBe("main");
+    expect(index.documents.map((d: { path: string }) => d.path).sort()).toEqual([".claude/agents/reviewer.md", ".claude/skills/tdd/SKILL.md", "CLAUDE.md"]);
+    expect(index.skipped).toEqual([{ path: ".claude/agents/escape.md", reason: "symlink" }]);
+    const claude = index.documents.find((d: { path: string }) => d.path === "CLAUDE.md");
+    expect(claude.sourceSha256).toBe(createHash("sha256").update(before).digest("hex"));
+    expect(claude.redactions).toBe(1);
+    expect(claude.applicability).toBe("unknown");
+
+    const doc = await s.app.inject({ url: `/api/projects/${p.id}/brain/${claude.id}`, headers: { cookie: b.cookie } });
+    expect(doc.statusCode).toBe(200);
+    expect(doc.json().data.markdown).toContain("[REDACTED:");
+    expect(doc.json().data.markdown).not.toContain("sk-ant-");
+    // Source untouched.
+    expect(await readFile(path.join(repo, "CLAUDE.md"))).toEqual(before);
+
+    const idx = await s.app.inject({ url: `/api/projects/${p.id}/brain`, headers: { cookie: b.cookie } });
+    expect(idx.json().data.documents).toHaveLength(3);
+
+    // Tampering with the stored copy is detected, not served.
+    await writeFile(path.join(s.ctx.config.dataRoot, "projects", p.id, "brain", `${claude.id}.md`), "tampered");
+    const t = await s.app.inject({ url: `/api/projects/${p.id}/brain/${claude.id}`, headers: { cookie: b.cookie } });
+    expect(t.statusCode).toBe(500);
+    expect(t.json().error.code).toBe("storage_corrupt");
+  });
+
+  it("refuses sources outside the import roots, git URLs, and a disabled importer", async () => {
+    const { roots, outside, repo } = await fixtureTree();
+    s = await startServer({ config: { importRoots: [roots] } });
+    const b = await login(s.app);
+    const cases: Array<[unknown, number]> = [
+      [{ kind: "workspace", uri: outside, readOnly: true }, 403],
+      [{ kind: "workspace", uri: `${repo}/../../outside`, readOnly: true }, 403],
+      [{ kind: "workspace", uri: "relative/path", readOnly: true }, 400],
+      [{ kind: "git", uri: "https://github.com/imodar/plusINTRANET", readOnly: true }, 400],
+    ];
+    let i = 0;
+    for (const [ref, status] of cases) {
+      const p = await createProject(s.app, b, `case-${i++}`, [ref]);
+      const r = await s.app.inject({ method: "POST", url: `/api/projects/${p.id}/brain/import`, headers: b.headers(), payload: {} });
+      expect(r.statusCode, JSON.stringify(ref)).toBe(status);
+    }
+    // Symlinked directory pointing outside the roots is resolved and refused.
+    await symlink(outside, path.join(roots, "sneaky"));
+    const p = await createProject(s.app, b, "sneaky", [{ kind: "workspace", uri: path.join(roots, "sneaky"), readOnly: true }]);
+    expect((await s.app.inject({ method: "POST", url: `/api/projects/${p.id}/brain/import`, headers: b.headers(), payload: {} })).statusCode).toBe(403);
+
+    await s.close();
+    s = await startServer();
+    const b2 = await login(s.app);
+    const p2 = await createProject(s.app, b2, "demo", [{ kind: "workspace", uri: repo, readOnly: true }]);
+    expect((await s.app.inject({ method: "POST", url: `/api/projects/${p2.id}/brain/import`, headers: b2.headers(), payload: {} })).statusCode).toBe(403);
+    const none = await s.app.inject({ url: `/api/projects/${p2.id}/brain`, headers: { cookie: b2.cookie } });
+    expect(none.json()).toMatchObject({ data: null, capability: "disabled", freshness: "unknown" });
+  });
+
+  // Real data: the plusINTRANET checkout, when present (cloned read-only for this check).
+  const real = process.env.AIC_REAL_SOURCE ?? "/home/user/plusintranet";
+  it.skipIf(!existsSync(path.join(real, "CLAUDE.md")))("imports the real plusINTRANET instructions read-only", async () => {
+    const head = await readGitHead(real);
+    const gitHead = execFileSync("git", ["-C", real, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+    expect(head.commit).toBe(gitHead);
+    const status = () => execFileSync("git", ["-C", real, "status", "--porcelain"], { encoding: "utf8" });
+    const before = status();
+    s = await startServer({ config: { importRoots: [path.dirname(real)] } });
+    const b = await login(s.app);
+    const p = await createProject(s.app, b, "plusintranet", [{ kind: "workspace", uri: real, readOnly: true }]);
+    const r = await s.app.inject({ method: "POST", url: `/api/projects/${p.id}/brain/import`, headers: b.headers(), payload: {} });
+    expect(r.statusCode, r.body).toBe(201);
+    const index = r.json();
+    expect(index.source.commit).toBe(gitHead);
+    const paths: string[] = index.documents.map((d: { path: string }) => d.path);
+    expect(paths).toContain("CLAUDE.md");
+    expect(paths.some((x) => x.startsWith(".claude/agents/"))).toBe(true);
+    for (const d of index.documents) {
+      const bytes = await readFile(path.join(real, d.path));
+      expect(d.sourceSha256, d.path).toBe(createHash("sha256").update(bytes).digest("hex"));
+    }
+    expect(status()).toBe(before);
+    console.log(`plusINTRANET @ ${gitHead.slice(0, 7)}: ${index.documents.length} documents, ${index.skipped.length} skipped, ${index.documents.reduce((n: number, d: { redactions: number }) => n + d.redactions, 0)} redactions`);
+  });
+});
