@@ -561,3 +561,45 @@ describe("refresh token families (Codex review round 2)", () => {
     expect((await token(h.base, client, { grant_type: "refresh_token", refresh_token: tokens.refresh_token })).status).toBe(200);
   });
 });
+
+describe("revocation and upgrade (Codex review round 3)", () => {
+  it("revoking with an already-rotated refresh token still revokes the grant", async () => {
+    const h = await start();
+    const { client, tokens } = await fullGrant(h.base);
+    const r1 = await token(h.base, client, { grant_type: "refresh_token", refresh_token: tokens.refresh_token });
+    expect(r1.status).toBe(200);
+    const rv = await fetch(`${h.base}/revoke`, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ client_id: client.client_id, client_secret: client.client_secret, token: tokens.refresh_token }),
+    });
+    expect(rv.status).toBe(200);
+    expect((await token(h.base, client, { grant_type: "refresh_token", refresh_token: r1.json.refresh_token })).status).toBe(400);
+    expect((await fetch(`${h.base}/mcp`, { method: "POST", headers: { authorization: `Bearer ${r1.json.access_token}` } })).status).toBe(401);
+    expect(h.audit.some((e) => e.type === "oauth.token_revoked")).toBe(true);
+  });
+
+  it("revokes pre-family grants on load so they do not show as connected", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "aic-mcp-"));
+    const key = randomBytes(32);
+    try {
+      const h1 = await start({}, { root, key });
+      await fullGrant(h1.base);
+      await h1.close();
+      // simulate a state file written by the previous format
+      const file = path.join(root, "system", "mcp", "oauth.json");
+      const state = JSON.parse(await readFile(file, "utf8"));
+      state.grants[0].previousRefreshHashes = [];
+      delete state.grants[0].revokedAt;
+      const { writeFile } = await import("node:fs/promises");
+      await writeFile(file, JSON.stringify(state), { mode: 0o600 });
+
+      const h2 = await start({}, { root, key });
+      const after = JSON.parse(await readFile(file, "utf8"));
+      expect(typeof after.grants[0].revokedAt).toBe("number");
+      await h2.close();
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+});

@@ -141,6 +141,13 @@ export class CommanderOAuthProvider implements OAuthServerProvider {
     const p = new CommanderOAuthProvider(files, cfg);
     const loaded = await files.readJson(STATE_PATH, OAuthState);
     if (loaded) p.state = loaded;
+    // Grants issued before token families have refresh tokens without a family id, which can no longer be
+    // checked for replay. Revoke them once so the client re-authorizes instead of showing as connected.
+    if (p.state.grants.some((g) => g.previousRefreshHashes !== undefined && !g.revokedAt)) {
+      await p.mutate((s) => {
+        for (const g of s.grants) if (g.previousRefreshHashes !== undefined && !g.revokedAt) g.revokedAt = nowSec();
+      });
+    }
     return p;
   }
 
@@ -465,7 +472,12 @@ export class CommanderOAuthProvider implements OAuthServerProvider {
   async revokeToken(client: OAuthClientInformationFull, request: OAuthTokenRevocationRequest): Promise<void> {
     const h = sha256(request.token);
     const acc = this.access.get(h);
-    const grantId = acc?.clientId === client.client_id ? acc.grantId : this.state.grants.find((g) => g.refreshHash === h && g.clientId === client.client_id)?.id;
+    // A refresh token is resolved by its family, so revoking with an already-rotated one still ends the grant.
+    const family = familyOf(request.token);
+    const grantId =
+      acc?.clientId === client.client_id
+        ? acc.grantId
+        : this.state.grants.find((g) => g.clientId === client.client_id && (g.refreshHash === h || g.id === family))?.id;
     if (!grantId) return; // per RFC 7009, unknown tokens are not an error
     await this.revokeGrant(grantId);
     this.cfg.audit({ at: new Date().toISOString(), type: "oauth.token_revoked", clientId: client.client_id, outcome: "allow" });
