@@ -1,0 +1,444 @@
+import {
+  newId,
+  nowTimestamp,
+  SCHEMA_VERSION,
+  streams,
+  type ActorRef,
+  type Message,
+  type MessageKind,
+  type ProjectId,
+  type Session,
+  type SessionId,
+} from "@aicommander/contracts";
+import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { Link, useNavigate, useParams } from "react-router-dom";
+import { ApiRequestError } from "../api/client";
+import { api } from "../api/endpoints";
+import { useActor } from "../auth/AuthContext";
+import { Badge, Button, Card, ErrorState, Icon, Loading, ObservedMeta, StateBox, type Tone } from "../components/ui";
+import { deliveryLabel, mergeServerMessages, replaceSnapshot, setDelivery, upsertLocal, type ChatItem } from "../lib/chat";
+import { bytes, clockTime, relativeTime } from "../lib/format";
+import { useObserved, useProjectEvents } from "../lib/hooks";
+
+type Tab = "chat" | "sessions" | "context";
+
+export function CommandRoom() {
+  const { projectId = "", sessionId } = useParams();
+  const nav = useNavigate();
+  const [tab, setTab] = useState<Tab>("chat");
+  const [sessions, reloadSessions] = useObserved((s) => api.sessions(projectId, s), [projectId]);
+  const list = sessions.state === "ready" ? sortSessions(sessions.data ?? []) : [];
+  const active = list.find((s) => s.id === sessionId) ?? null;
+
+  // No session in the URL: open the most recent one.
+  useEffect(() => {
+    if (!sessionId && list[0]) nav(`/p/${encodeURIComponent(projectId)}/chat/${encodeURIComponent(list[0].id)}`, { replace: true });
+  }, [sessionId, list, nav, projectId]);
+
+  useProjectEvents(projectId, {
+    onItem: (i) => {
+      if (i.kind === "platform" && (i.event.type === "session.opened" || i.event.type === "session.closed" || i.event.type === "session.runtime_bound"))
+        reloadSessions();
+    },
+    onResync: reloadSessions,
+  });
+
+  const tabs: { id: Tab; label: string }[] = [
+    { id: "chat", label: "Conversation" },
+    { id: "sessions", label: `Sessions${list.length ? ` (${list.length})` : ""}` },
+    { id: "context", label: "Context" },
+  ];
+
+  return (
+    <div className="-m-page-margin lg:-m-gutter-xl room-h flex flex-col">
+      <div role="tablist" aria-label="Command Room views" className="lg:hidden grid grid-cols-3 gap-gutter-xs p-gutter-sm border-b border-outline-variant bg-surface-container-lowest">
+        {tabs.map((t) => (
+          <button
+            key={t.id}
+            role="tab"
+            type="button"
+            aria-selected={tab === t.id}
+            onClick={() => setTab(t.id)}
+            className={`py-1.5 rounded font-label text-label-sm ${tab === t.id ? "bg-primary text-on-primary" : "bg-surface-container text-on-surface-variant"}`}
+          >
+            {t.label}
+          </button>
+        ))}
+      </div>
+      <div className="flex-1 min-h-0 flex">
+        <aside className={`${tab === "sessions" ? "flex" : "hidden"} lg:flex w-full lg:w-72 shrink-0 flex-col border-e border-outline-variant bg-surface-container-low min-h-0`}>
+          <SessionList
+            projectId={projectId}
+            load={sessions}
+            list={list}
+            activeId={sessionId}
+            reload={reloadSessions}
+            onPick={() => setTab("chat")}
+          />
+        </aside>
+        <section className={`${tab === "chat" ? "flex" : "hidden"} lg:flex flex-1 min-w-0 flex-col min-h-0`} aria-label="Conversation">
+          {sessions.state === "loading" && <Loading />}
+          {sessions.state === "error" && <ErrorState error={sessions.error} onRetry={reloadSessions} what="sessions" />}
+          {sessions.state === "ready" && !active && !list.length && (
+            <StateBox icon="forum" title="No sessions yet" action={<Button variant="primary" onClick={() => setTab("sessions")} className="lg:hidden">Open a session</Button>}>
+              Open a session to start a durable conversation. Messages are saved before they are acknowledged.
+            </StateBox>
+          )}
+          {sessions.state === "ready" && sessionId && !active && list.length > 0 && (
+            <StateBox icon="search_off" title="Session not found">It may belong to another project.</StateBox>
+          )}
+          {active && <Conversation key={active.id} projectId={projectId as ProjectId} session={active} />}
+        </section>
+        <aside className={`${tab === "context" ? "flex" : "hidden"} xl:flex w-full xl:w-80 shrink-0 flex-col border-s border-outline-variant bg-surface-container-low overflow-y-auto`} aria-label="Session context">
+          {active ? <SessionContext session={active} /> : <StateBox icon="info" title="No session selected" />}
+        </aside>
+      </div>
+    </div>
+  );
+}
+
+function sortSessions(s: Session[]) {
+  return [...s].sort((a, b) => (b.lastMessageAt ?? b.updatedAt).localeCompare(a.lastMessageAt ?? a.updatedAt));
+}
+
+function SessionList({
+  projectId,
+  load,
+  list,
+  activeId,
+  reload,
+  onPick,
+}: {
+  projectId: string;
+  load: ReturnType<typeof useObserved<Session[]>>[0];
+  list: Session[];
+  activeId: string | undefined;
+  reload: () => void;
+  onPick: () => void;
+}) {
+  const nav = useNavigate();
+  const [title, setTitle] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function create(e: FormEvent) {
+    e.preventDefault();
+    if (!title.trim()) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const s = await api.openSession(projectId, { title: title.trim() });
+      setTitle("");
+      reload();
+      onPick();
+      nav(`/p/${encodeURIComponent(projectId)}/chat/${encodeURIComponent(s.id)}`);
+    } catch (err) {
+      setError(err instanceof ApiRequestError ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <>
+      <form onSubmit={create} className="p-gutter-md flex flex-col gap-gutter-xs border-b border-outline-variant">
+        <label htmlFor="new-session" className="font-label text-label-sm text-on-surface-variant">New session</label>
+        <div className="flex gap-gutter-xs">
+          <input
+            id="new-session"
+            placeholder="Session title"
+            maxLength={200}
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            className="flex-1 min-w-0 px-gutter-sm py-1.5 rounded bg-surface-container-lowest border border-outline-variant font-body text-body-sm focus:outline-none focus:border-primary"
+          />
+          <Button type="submit" variant="primary" disabled={busy || !title.trim()} aria-label="Open session">
+            <Icon name="add" />
+          </Button>
+        </div>
+        {error && <p role="alert" className="font-body text-body-sm text-error">{error}</p>}
+      </form>
+      <div className="flex-1 overflow-y-auto p-gutter-sm flex flex-col gap-gutter-xs">
+        {load.state === "ready" && <div className="px-gutter-xs pb-gutter-xs"><ObservedMeta o={load.observed} /></div>}
+        {list.map((s) => (
+          <Link
+            key={s.id}
+            to={`/p/${encodeURIComponent(projectId)}/chat/${encodeURIComponent(s.id)}`}
+            onClick={onPick}
+            aria-current={s.id === activeId ? "page" : undefined}
+            className={`rounded p-gutter-sm border ${s.id === activeId ? "border-primary bg-surface-container-lowest" : "border-transparent hover:bg-surface-container"}`}
+          >
+            <div className="flex items-center justify-between gap-gutter-xs">
+              <span className="font-title text-title-sm truncate">{s.title}</span>
+              <Badge tone={s.status === "open" ? "success" : "neutral"}>{s.status}</Badge>
+            </div>
+            <span className="font-mono text-mono-sm text-on-surface-variant tabular-nums">
+              {s.messageCount} msg · {relativeTime(s.lastMessageAt ?? s.updatedAt)}
+            </span>
+          </Link>
+        ))}
+      </div>
+    </>
+  );
+}
+
+const actorTone: Record<ActorRef["kind"], Tone> = { owner: "primary", agent: "tertiary", service: "neutral", external: "warning" };
+const deliveryTone: Record<Message["deliveryState"], Tone> = { persisted: "neutral", dispatched: "primary", delivered: "success", failed: "error", unknown: "warning" };
+
+function actorName(a: ActorRef) {
+  return a.displayName ?? a.id;
+}
+
+function Conversation({ projectId, session }: { projectId: ProjectId; session: Session }) {
+  const me = useActor();
+  const [items, setItems] = useState<ChatItem[]>([]);
+  const [snap, reloadSnap] = useObserved((s) => api.messages(projectId, session.id, s), [projectId, session.id]);
+  const bottom = useRef<HTMLDivElement>(null);
+  const stickToBottom = useRef(true);
+  const scroller = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (snap.state === "ready") setItems((cur) => replaceSnapshot(cur, snap.data ?? []));
+  }, [snap]);
+
+  const msgStream = streams.sessionMessages(session.id);
+  useProjectEvents(projectId, {
+    onItem: (i) => {
+      if (i.kind !== "platform" || i.event.stream !== msgStream) return;
+      const ev = i.event;
+      if (ev.type === "message.appended") setItems((cur) => mergeServerMessages(cur, [ev.payload.message]));
+      else if (ev.type === "message.delivery_changed") setItems((cur) => setDelivery(cur, ev.payload.messageId, ev.payload.to));
+    },
+    onResync: reloadSnap,
+  });
+
+  useEffect(() => {
+    if (stickToBottom.current) bottom.current?.scrollIntoView({ block: "end" });
+  }, [items.length]);
+
+  const send = useCallback(
+    async (text: string, kind: MessageKind, recipients: ActorRef[], existing?: Message) => {
+      const message: Message = existing ?? {
+        schemaVersion: SCHEMA_VERSION,
+        id: newId("message"),
+        projectId,
+        platformSessionId: session.id as SessionId,
+        sender: me,
+        recipients,
+        kind,
+        content: { type: "text", text },
+        timestamp: nowTimestamp(),
+        taskRefs: [],
+        resourceRefs: [],
+        deliveryState: "persisted",
+      };
+      stickToBottom.current = true;
+      setItems((cur) => upsertLocal(cur, { local: true, status: "sending", message }));
+      try {
+        // Same id on retry: the server returns the stored copy instead of writing a duplicate.
+        const saved = await api.appendMessage(projectId, session.id, {
+          id: message.id,
+          recipients: message.recipients,
+          kind: message.kind,
+          content: message.content,
+        });
+        setItems((cur) => mergeServerMessages(cur, [saved]));
+      } catch (err) {
+        const msg = err instanceof ApiRequestError ? err.message : String(err);
+        setItems((cur) => upsertLocal(cur, { local: true, status: "failed", error: msg, message }));
+      }
+    },
+    [me, projectId, session.id],
+  );
+
+  const participants = session.participants.filter((p) => !(p.kind === me.kind && p.id === me.id));
+
+  return (
+    <>
+      <div className="flex items-center justify-between gap-gutter-sm px-gutter-md py-gutter-sm border-b border-outline-variant bg-surface-container-lowest">
+        <div className="min-w-0">
+          <h1 className="font-title text-title-md truncate">{session.title}</h1>
+          <p className="font-mono text-mono-sm text-on-surface-variant truncate">{session.id}</p>
+        </div>
+        <Badge tone={session.status === "open" ? "success" : "neutral"} dot>{session.status === "open" ? "Open" : "Closed"}</Badge>
+      </div>
+      <div
+        ref={scroller}
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          stickToBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+        }}
+        className="flex-1 min-h-0 overflow-y-auto p-gutter-md flex flex-col gap-gutter-md"
+        aria-live="polite"
+        aria-relevant="additions"
+      >
+        {snap.state === "loading" && <Loading label="Loading messages…" />}
+        {snap.state === "error" && <ErrorState error={snap.error} onRetry={reloadSnap} what="messages" />}
+        {snap.state === "ready" && <ObservedMeta o={snap.observed} />}
+        {snap.state === "ready" && items.length === 0 && (
+          <StateBox icon="chat" title="No messages yet">Send the first instruction below.</StateBox>
+        )}
+        {items.map((it) => (
+          <MessageCard key={it.message.id} item={it} mine={it.message.sender.id === me.id && it.message.sender.kind === me.kind} onRetry={() => void send("", it.message.kind, it.message.recipients, it.message)} />
+        ))}
+        <div ref={bottom} />
+      </div>
+      {session.status === "open" ? (
+        <Composer participants={participants} onSend={send} />
+      ) : (
+        <p className="p-gutter-md border-t border-outline-variant font-body text-body-sm text-on-surface-variant">This session is closed. New messages are not accepted.</p>
+      )}
+    </>
+  );
+}
+
+function MessageCard({ item, mine, onRetry }: { item: ChatItem; mine: boolean; onRetry: () => void }) {
+  const m = item.message;
+  return (
+    <Card as="article" className={`p-gutter-md flex flex-col gap-gutter-xs ${mine ? "lg:ms-16" : "lg:me-16"} ${item.local && item.status === "failed" ? "border-error" : ""}`}>
+      <header className="flex flex-wrap items-center justify-between gap-gutter-xs">
+        <div className="flex items-center gap-gutter-xs min-w-0">
+          <span className="font-title text-title-sm truncate">{actorName(m.sender)}</span>
+          <Badge tone={actorTone[m.sender.kind]}>{m.sender.kind}</Badge>
+          {m.kind !== "chat" && <Badge>{m.kind}</Badge>}
+          {m.recipients.length > 0 && (
+            <span className="font-label text-label-sm text-on-surface-variant truncate">to {m.recipients.map(actorName).join(", ")}</span>
+          )}
+        </div>
+        <time dateTime={m.timestamp} className="font-mono text-mono-sm text-on-surface-variant tabular-nums">{clockTime(m.timestamp)}</time>
+      </header>
+      {m.content.type === "text" ? (
+        <p className="font-body text-body-md whitespace-pre-wrap break-words text-pretty">{m.content.text}</p>
+      ) : (
+        <div className="flex items-center gap-gutter-sm font-mono text-mono-sm">
+          <Icon name="attach_file" />
+          <span>{m.content.attachment.name}</span>
+          <span className="text-on-surface-variant">{bytes(m.content.attachment.bytes)} · sha256 {m.content.attachment.sha256.slice(0, 12)}…</span>
+        </div>
+      )}
+      <footer className="flex items-center justify-end gap-gutter-xs">
+        {item.local ? (
+          item.status === "sending" ? (
+            <Badge>Sending…</Badge>
+          ) : (
+            <>
+              <span role="alert" className="font-body text-body-sm text-error">Not saved: {item.error}</span>
+              <Button onClick={onRetry} className="py-0.5">Retry</Button>
+            </>
+          )
+        ) : (
+          <Badge tone={deliveryTone[m.deliveryState]} dot>{deliveryLabel[m.deliveryState]}</Badge>
+        )}
+      </footer>
+    </Card>
+  );
+}
+
+function Composer({ participants, onSend }: { participants: ActorRef[]; onSend: (text: string, kind: MessageKind, to: ActorRef[]) => Promise<void> }) {
+  const [text, setText] = useState("");
+  const [kind, setKind] = useState<MessageKind>("chat");
+  const [to, setTo] = useState<string>("");
+  const recipients = participants.filter((p) => `${p.kind}:${p.id}` === to);
+  const bytesLeft = 64 * 1024 - new TextEncoder().encode(text).byteLength;
+
+  function submit(e?: FormEvent) {
+    e?.preventDefault();
+    const t = text.trim();
+    if (!t || bytesLeft < 0) return;
+    setText("");
+    void onSend(t, kind, recipients);
+  }
+  function onKey(e: KeyboardEvent<HTMLTextAreaElement>) {
+    if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) submit();
+  }
+
+  return (
+    <form onSubmit={submit} className="border-t border-outline-variant bg-surface-container-lowest p-gutter-md flex flex-col gap-gutter-sm" aria-label="Send message">
+      <div className="flex flex-wrap items-center gap-gutter-sm">
+        <label className="flex items-center gap-gutter-xs font-label text-label-sm text-primary">
+          To
+          <select value={to} onChange={(e) => setTo(e.target.value)} className="px-gutter-xs py-0.5 rounded bg-surface border border-outline-variant font-label text-label-sm text-on-surface">
+            <option value="">Session (no specific recipient)</option>
+            {participants.map((p) => (
+              <option key={`${p.kind}:${p.id}`} value={`${p.kind}:${p.id}`}>{actorName(p)}</option>
+            ))}
+          </select>
+        </label>
+        <label className="flex items-center gap-gutter-xs font-label text-label-sm text-on-surface-variant">
+          Kind
+          <select value={kind} onChange={(e) => setKind(e.target.value as MessageKind)} className="px-gutter-xs py-0.5 rounded bg-surface border border-outline-variant font-label text-label-sm text-on-surface">
+            <option value="chat">Chat</option>
+            <option value="instruction">Instruction</option>
+          </select>
+        </label>
+        {bytesLeft < 2048 && <span className={`font-mono text-mono-sm ${bytesLeft < 0 ? "text-error" : "text-on-surface-variant"}`}>{bytesLeft} bytes left</span>}
+      </div>
+      <div className="flex items-end gap-gutter-sm">
+        <textarea
+          aria-label="Message"
+          rows={2}
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={onKey}
+          placeholder="Send instruction…"
+          title="Ctrl+Enter sends"
+          className="flex-1 min-w-0 resize-y max-h-60 px-gutter-sm py-2 rounded bg-surface border border-outline-variant font-body text-body-md placeholder:text-on-surface-variant focus:outline-none focus:border-primary"
+        />
+        <button type="submit" aria-label="Send" disabled={!text.trim() || bytesLeft < 0} className="w-10 h-10 rounded bg-primary text-on-primary flex items-center justify-center shrink-0 disabled:opacity-50">
+          <Icon name="send" className="flip-rtl" />
+        </button>
+      </div>
+    </form>
+  );
+}
+
+function SessionContext({ session }: { session: Session }) {
+  const row = "flex items-center justify-between gap-gutter-sm py-gutter-xs border-b border-outline-variant last:border-0";
+  return (
+    <div className="p-gutter-md flex flex-col gap-gutter-lg">
+      <section>
+        <h2 className="font-title text-title-sm mb-gutter-xs">Session</h2>
+        <dl className="font-body text-body-sm">
+          <div className={row}><dt className="text-on-surface-variant">Created</dt><dd>{relativeTime(session.createdAt)}</dd></div>
+          <div className={row}><dt className="text-on-surface-variant">Created by</dt><dd>{actorName(session.createdBy)}</dd></div>
+          <div className={row}><dt className="text-on-surface-variant">Messages</dt><dd className="tabular-nums">{session.messageCount}</dd></div>
+          <div className={row}><dt className="text-on-surface-variant">Last message</dt><dd>{relativeTime(session.lastMessageAt)}</dd></div>
+        </dl>
+      </section>
+      <section>
+        <h2 className="font-title text-title-sm mb-gutter-xs">Participants</h2>
+        {session.participants.length === 0 ? (
+          <p className="font-body text-body-sm text-on-surface-variant">Only the creator.</p>
+        ) : (
+          <ul className="flex flex-col gap-gutter-xs">
+            {session.participants.map((p) => (
+              <li key={`${p.kind}:${p.id}`} className="flex items-center justify-between gap-gutter-xs font-body text-body-sm">
+                <span className="truncate">{actorName(p)}</span>
+                <Badge tone={actorTone[p.kind]}>{p.kind}</Badge>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+      <section>
+        <h2 className="font-title text-title-sm mb-gutter-xs">Runtime bindings</h2>
+        {session.runtimeBindings.length === 0 ? (
+          <p className="font-body text-body-sm text-on-surface-variant">No runtime attached. Messages are saved, but no agent receives them until a runtime adapter binds to this session.</p>
+        ) : (
+          <ul className="flex flex-col gap-gutter-sm">
+            {session.runtimeBindings.map((b) => (
+              <li key={`${b.runtime}:${b.nativeSessionId}`} className="rounded bg-surface-container-lowest border border-outline-variant p-gutter-sm">
+                <div className="flex items-center justify-between gap-gutter-xs">
+                  <span className="font-title text-title-sm">{b.runtime}</span>
+                  <Badge tone={b.state === "active" ? "success" : b.state === "detached" ? "neutral" : "warning"} dot>{b.state}</Badge>
+                </div>
+                <p className="font-mono text-mono-sm text-on-surface-variant break-all">{b.nativeSessionId}</p>
+                <p className="font-label text-label-sm text-on-surface-variant">bound {relativeTime(b.boundAt)}</p>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+    </div>
+  );
+}
