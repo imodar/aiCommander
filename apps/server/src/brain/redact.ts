@@ -13,7 +13,6 @@ const PATTERNS: Array<[string, RegExp]> = [
   ["slack-token", /\bxox[abprs]-[A-Za-z0-9-]{10,}\b/g],
   ["google-api-key", /\bAIza[0-9A-Za-z_-]{35}\b/g],
   ["bearer", /\b(?<=Bearer\s{1,4})[A-Za-z0-9._~+\/=-]{16,}/g],
-  ["jwt", /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g],
   ["url-credentials", /(?<=\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:)[^\s@/]{3,}(?=@)/gi],
 ];
 
@@ -48,11 +47,52 @@ function redactAssignments(text: string): { text: string; count: number } {
     if (!v) continue;
     const valueEnd = valueStart + v[0].length;
     if (q && text[valueEnd] !== q) continue;
+    // Resume after the value either way: the keys inside it must not re-scan the same text.
+    KEY_TOKEN.lastIndex = valueEnd;
     if (v[0].startsWith("[REDACTED:")) continue;
     out += `${text.slice(pos, valueStart)}[REDACTED:assignment]`;
     pos = valueEnd;
     count++;
-    KEY_TOKEN.lastIndex = valueEnd;
+  }
+  return { text: out + text.slice(pos), count };
+}
+
+// JWTs (header.payload.signature, both first parts base64url JSON) are found by
+// splitting maximal [A-Za-z0-9_.-] runs on dots. A single regex here is quadratic
+// on inputs such as "eyJaaaaaaaa-" repeated, which offer a fresh start at every hyphen.
+const JWT_RUN = /[A-Za-z0-9_.-]+/g;
+const JWT_SEGMENT = /^eyJ[A-Za-z0-9_-]{8,}$/;
+
+function redactJwts(text: string): { text: string; count: number } {
+  let out = "";
+  let pos = 0;
+  let count = 0;
+  JWT_RUN.lastIndex = 0;
+  for (let m = JWT_RUN.exec(text); m; m = JWT_RUN.exec(text)) {
+    if (!m[0].includes("eyJ")) continue;
+    const parts = m[0].split(".");
+    let offset = m.index;
+    for (let i = 0; i + 2 < parts.length; offset += parts[i]!.length + 1, i++) {
+      const head = parts[i]!;
+      // The header starts at a word boundary: the start of the run or just after a hyphen.
+      let j = 0;
+      if (!head.startsWith("eyJ")) {
+        const k = head.indexOf("-eyJ"); // the first boundary gives the longest header
+        if (k < 0) continue;
+        j = k + 1;
+      }
+      if (!JWT_SEGMENT.test(head.slice(j)) || !JWT_SEGMENT.test(parts[i + 1]!)) continue;
+      const sig = /^[A-Za-z0-9_-]*[A-Za-z0-9_]/.exec(parts[i + 2]!)?.[0] ?? "";
+      if (sig.length < 8) continue;
+      const start = offset + j;
+      const end = offset + head.length + 1 + parts[i + 1]!.length + 1 + sig.length;
+      out += `${text.slice(pos, start)}[REDACTED:jwt]`;
+      pos = end;
+      count++;
+      // Continue after the signature's part.
+      offset += head.length + 1 + parts[i + 1]!.length + 1;
+      i += 2;
+    }
   }
   return { text: out + text.slice(pos), count };
 }
@@ -82,8 +122,9 @@ function redactPrivateKeys(text: string): { text: string; count: number } {
 
 export function redactSecrets(text: string): { text: string; count: number } {
   const pk = redactPrivateKeys(text);
-  let count = pk.count;
-  let out = pk.text;
+  const jwt = redactJwts(pk.text);
+  let count = pk.count + jwt.count;
+  let out = jwt.text;
   for (const [kind, re] of PATTERNS) {
     out = out.replace(re, () => {
       count++;
