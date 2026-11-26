@@ -27,6 +27,7 @@ import type { SecretVault } from "./accounts/vault";
 import { McpServersService } from "./mcp-servers/service";
 import { registerMcpServerRoutes } from "./mcp-servers/routes";
 import { registerGitHubRoutes } from "./github/routes";
+import { GitHubExecutor } from "./github/executor";
 import { RuntimeRegistryService, type RuntimesFile } from "./runtimes/registry";
 import { registerRuntimeRoutes } from "./runtimes/routes";
 
@@ -72,6 +73,8 @@ export interface AppContext {
   runtimes: RuntimeRegistryService;
   accounts: AccountsService;
   mcpServers: McpServersService;
+  /** Runs approved GitHub writes. */
+  githubExec: GitHubExecutor;
   /** The GitHub client: env configuration first, else the active GitHub account. null = not connected. */
   githubClient(): Promise<GitHubClient | null>;
   /** Platform security log (sign-ins, controls, backups, endpoint changes). */
@@ -299,6 +302,7 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
     }
   }
   const ownerEvents = new OwnerEvents();
+  const approvals = new ApprovalService(store, (event, fields) => app.log.info({ audit: event, ...fields }, "approval audit"), deps.now);
   const fetchOpt = deps.fetch ? { fetch: deps.fetch } : {};
   const runtimesFile = deps.runtimesFile ?? { providers: {}, mcpCommands: [] };
   const accounts = new AccountsService(store, deps.vault ?? null, runtimesFile, {
@@ -321,7 +325,8 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
     sessions,
     sseHeartbeatMs: deps.sseHeartbeatMs ?? 15_000,
     ownerEvents,
-    approvals: new ApprovalService(store, (event, fields) => app.log.info({ audit: event, ...fields }, "approval audit"), deps.now),
+    approvals,
+    githubExec: new GitHubExecutor(approvals, () => ctx.githubClient(), config.githubWrites),
     runtimes,
     accounts,
     mcpServers: new McpServersService(store, deps.vault ?? null, runtimesFile.mcpCommands ?? [], { ...fetchOpt, onChange: () => ownerEvents.emit({ type: "mcp.changed" }) }),

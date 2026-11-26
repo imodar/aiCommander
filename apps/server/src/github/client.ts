@@ -6,7 +6,8 @@ import { readSecretFile } from "../secrets";
 /*
  * Read-only GitHub adapter. Authenticates with a token file or a GitHub App
  * (app id + private key file + installation id), all configured on the
- * server. Only GET requests are made, only to the configured API origin,
+ * server. Reads are GET only; the single write path (`write`) is used only by
+ * the approval executor after an owner approval. Requests go only to the configured API origin,
  * redirects are refused, owner/repo names are validated before they reach a
  * URL, and responses are cached briefly to respect rate limits.
  */
@@ -65,12 +66,13 @@ export class GitHubClient {
     return (this.opts.now ?? Date.now)();
   }
 
-  private async fetchRaw(path: string, auth: string): Promise<Raw> {
+  private async fetchRaw(path: string, auth: string, method: "GET" | "POST" | "PUT" = path.includes("/access_tokens") ? "POST" : "GET", body?: unknown): Promise<Raw> {
     let res: Response;
     try {
       res = await (this.opts.fetch ?? fetch)(`${this.origin}${path}`, {
-        method: path.includes("/access_tokens") ? "POST" : "GET",
-        headers: { authorization: auth, accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28", "user-agent": "aicommander" },
+        method,
+        headers: { authorization: auth, accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28", "user-agent": "aicommander", ...(body !== undefined ? { "content-type": "application/json" } : {}) },
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
         redirect: "error",
         signal: AbortSignal.timeout(this.opts.timeoutMs ?? 10_000),
       });
@@ -81,8 +83,8 @@ export class GitHubClient {
     const limit = res.headers.get("x-ratelimit-limit");
     const reset = res.headers.get("x-ratelimit-reset");
     if (remaining && limit && reset) this.lastRate = { remaining: Number(remaining), limit: Number(limit), resetAt: new Date(Number(reset) * 1000).toISOString() };
-    const body = await res.json().catch(() => null);
-    return { status: res.status, body, headers: res.headers };
+    const json = await res.json().catch(() => null);
+    return { status: res.status, body: json, headers: res.headers };
   }
 
   private appJwt(key: string): string {
@@ -213,6 +215,46 @@ export class GitHubClient {
     const r = await this.get(`/repos/${owner}/${repo}/commits/${branch.split("/").map(encodeURIComponent).join("/")}`).catch(() => null);
     const sha = (r?.body as { sha?: string } | null)?.sha;
     return sha && SHA_RE.test(sha) ? sha : null;
+  }
+
+  /** Uncached read of one pull request, for an executor that must see the current head. */
+  async pullNow(fullName: string, n: number): Promise<{ state: string; merged: boolean; headSha: string; headRef: string; baseRef: string; htmlUrl: string } | null> {
+    const { owner, repo } = parseRepo(fullName);
+    const r = await this.fetchRaw(`/repos/${owner}/${repo}/pulls/${n}`, await this.auth());
+    if (r.status === 404) return null;
+    if (r.status >= 400) throw new HttpError(502, "unavailable", `GitHub answered HTTP ${r.status}`, true);
+    const b = r.body as { state?: string; merged?: boolean; head?: { sha?: string; ref?: string }; base?: { ref?: string }; html_url?: string };
+    return { state: String(b.state), merged: Boolean(b.merged), headSha: String(b.head?.sha), headRef: String(b.head?.ref), baseRef: String(b.base?.ref), htmlUrl: String(b.html_url) };
+  }
+
+  /** Uncached branch head. */
+  async branchHeadNow(fullName: string, branch: string): Promise<string | null> {
+    const { owner, repo } = parseRepo(fullName);
+    if (!/^[A-Za-z0-9._/-]{1,200}$/.test(branch) || branch.includes("..")) return null;
+    const r = await this.fetchRaw(`/repos/${owner}/${repo}/branches/${branch.split("/").map(encodeURIComponent).join("/")}`, await this.auth());
+    const sha = (r.body as { commit?: { sha?: string } } | null)?.commit?.sha;
+    return r.status === 200 && sha && SHA_RE.test(sha) ? sha : null;
+  }
+
+  /**
+   * The only write path, used solely by the approval executor (github/executor.ts)
+   * after an owner approval was consumed. Returns the raw status and body so the
+   * executor can report exactly what GitHub said; network failures are "unknown".
+   */
+  async write(method: "POST" | "PUT", path: string, body: unknown): Promise<{ status: number; body: unknown } | { status: "unreachable"; error: string }> {
+    let auth: string;
+    try {
+      auth = await this.auth();
+    } catch (e) {
+      return { status: "unreachable", error: (e as Error).message };
+    }
+    try {
+      const r = await this.fetchRaw(path, auth, method, body);
+      this.cache.clear();
+      return { status: r.status, body: r.body };
+    } catch (e) {
+      return { status: "unreachable", error: e instanceof HttpError ? e.message : (e as Error).name };
+    }
   }
 
   async project(fullName: string): Promise<ProjectGitHub> {

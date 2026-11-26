@@ -35,6 +35,8 @@ export interface ServerConfig {
   runtimesFile: string | null;
   /** Encrypted secret store for accounts and MCP servers (outside the data root). null = those pages are read-only. */
   secretsDir: string | null;
+  /** Approved GitHub writes (merge, comment, open PR) are allowed. Off by default. */
+  githubWrites: boolean;
   /** GitHub API base, also used for tokens added on the Accounts page. */
   githubApiUrl: string;
   /** Backups (defaults: <dataRoot>-backups, keep 14, every 24 hours; 0 hours = no schedule). */
@@ -71,6 +73,7 @@ const Env = z.object({
   AICOMMANDER_GITHUB_APP_INSTALLATION_ID: z.coerce.number().int().positive().optional(),
   AICOMMANDER_GITHUB_API_URL: z.url().default("https://api.github.com"),
   AICOMMANDER_RUNTIMES_FILE: z.string().refine(isAbsolute, "must be an absolute path").optional(),
+  AICOMMANDER_GITHUB_WRITES: z.enum(["0", "1"]).default("0"),
   AICOMMANDER_SECRETS_DIR: z.string().refine(isAbsolute, "must be an absolute path").optional(),
   AICOMMANDER_ALLOW_NON_LOOPBACK_BIND: z.enum(["0", "1"]).default("0"),
   AICOMMANDER_BACKUP_ROOT: z.string().refine(isAbsolute, "must be an absolute path").optional(),
@@ -153,6 +156,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
       intervalHours: e.AICOMMANDER_BACKUP_INTERVAL_HOURS,
     },
     endpointProbeSeconds: e.AICOMMANDER_ENDPOINT_PROBE_SECONDS,
+    githubWrites: e.AICOMMANDER_GITHUB_WRITES === "1",
     allowUntrustedFilesystem: false,
   };
 }

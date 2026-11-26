@@ -61,6 +61,8 @@ Set these through the deployment's secret store. Never put them in the repositor
 |---|---|---|
 | `CODEX_ADVISOR_WORKDIR` | yes (Codex) | Read-only working directory for the advisor |
 | `CODEX_PATH` | no | Owner's `codex` binary; defaults to the SDK's bundled CLI |
+| `CODEX_ADVISOR_PATH` | no | Binary for the advisor only; wins over `CODEX_PATH` (Docker sets it to the advisor runner wrapper) |
+| `CLAUDE_ADVISOR_PATH` | no | Same for the Claude advisor; wins over `CLAUDE_PATH` |
 | `CODEX_ADVISOR_MODEL` | no | Defaults to the CLI's configured model |
 | `COMMANDER_ADVISOR` | no | `codex` (default), `claude` or `openai` |
 | `CLAUDE_ADVISOR_WORKDIR` | no | Working directory for the Claude advisor process (it has no tools); defaults to `CLAUDE_ORCHESTRATOR_WORKDIR` |

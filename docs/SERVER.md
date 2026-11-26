@@ -38,6 +38,8 @@ Local http development: add `AICOMMANDER_INSECURE_DEV_COOKIES=1` and use `http:/
 | `AICOMMANDER_GITHUB_API_URL` | `https://api.github.com` | GitHub Enterprise API base |
 | `AICOMMANDER_RUNTIMES_FILE` | none | JSON runtime overrides (below); not group/world writable |
 | `AICOMMANDER_SECRETS_DIR` | none (Accounts and MCP servers read-only) | Encrypted secret store for the Accounts & Keys page and MCP servers. A chmod 700 folder owned by the server user, **outside** the data root; `master.key` is created in it on first start. Back it up separately from the data root |
+| `AICOMMANDER_GITHUB_WRITES` | `0` | `1` enables merge, comment and open PR, each only after the owner approves it (below) |
+| `AICOMMANDER_BREAK_LOCK_TOKEN` | none | Set for one start to break a writer lock left by a writer that is certainly gone; the refusal message prints the token (STORAGE.md) |
 | `AICOMMANDER_ALLOW_NON_LOOPBACK_BIND` | `0` | Commander is localhost-only for now; `1` only inside a container whose port is published on 127.0.0.1 |
 
 ## Authentication
@@ -88,13 +90,24 @@ Approvals, GitHub and runtimes:
 | `POST /api/projects/:pid/approvals/:aid/decision` | admin | `DecideApprovalRequest {decision, argsHash, note?}` → `Approval`; the hash must be the one shown |
 | `POST /api/projects/:pid/approvals/:aid/consume` | write | `ConsumeApprovalRequest` → `{approval, operationId}`; once only, requester or owner, same action/target/hash; a changed `revision` invalidates (409) |
 | `POST /api/projects/:pid/approvals/:aid/result` | write | `{outcome, detail?}` (outcome succeeded, failed or unknown) → completes the operation intent |
+| `POST /api/projects/:pid/approvals/:aid/execute` | write | GitHub actions only (`github.pr.merge`, `github.pr.comment`, `github.pr.create`): re-checks the target on GitHub, consumes the approval once, makes the one write and records the outcome → `{approval, outcome, detail, url?}`. 409 when `AICOMMANDER_GITHUB_WRITES` is not `1`, when not approved, or when the PR head or branch moved (the approval is then invalidated). Generic `consume` refuses these actions |
 | `GET /api/github/status` / `repos` / `repos/:o/:r/pulls` / `repos/:o/:r/commits/:sha/checks` | admin | → `Observed<…>`; `capability: "disabled"` when GitHub is not configured |
 | `GET /api/projects/:pid/github` | read | → `Observed<ProjectGitHub>` for the project's github.com git source; `unsupported` when it has none |
 | `GET /api/runtimes` | admin | → `RuntimeRegistry {providers, assignments}` (keys are never returned) |
 | `POST /api/runtimes/:providerId/test` | admin | runs the health check (CLI `--version`, or GET the API's models list) → `RuntimeProvider` |
 | `PUT /api/runtimes/assignments/:role` / `DELETE` | admin | `SetAssignmentRequest {providerId, model}` → `RuntimeAssignment` / 204 |
 
-Approvals follow SECURITY.md: a record binds requester, action, target, a SHA-256 of the canonical (sorted-key) arguments, the revision and an expiry. Only the owner decides. Consumption records an operation intent with idempotency key `approval:<id>`, so a side effect is tracked and never replayed; a Commander approval never replaces GitHub's own reviews or rules. The GitHub client is GET-only (no write route exists), refuses redirects, caches 30 s and never returns the credential.
+Approvals follow SECURITY.md: a record binds requester, action, target, a SHA-256 of the canonical (sorted-key) arguments, the revision and an expiry. Only the owner decides. Consumption records an operation intent with idempotency key `approval:<id>`, so a side effect is tracked and never replayed; a Commander approval never replaces GitHub's own reviews or rules. The GitHub client reads with GET, refuses redirects, caches 30 s and never returns the credential.
+
+GitHub writes run only through `execute` on an approved request, and only when `AICOMMANDER_GITHUB_WRITES=1` (off by default; the active GitHub token needs write access). The request binds the target to the project's own github source repo:
+
+| Action | Target | Args | Revision (bound) |
+|---|---|---|---|
+| `github.pr.merge` | `github:<owner>/<repo>#<n>` | `{method: merge \| squash \| rebase}` | the PR head SHA; merge sends it as `sha`, so GitHub refuses if the head moved |
+| `github.pr.comment` | `github:<owner>/<repo>#<n>` | `{body}` (≤ 10 000 chars) | optional head SHA |
+| `github.pr.create` | `github:<owner>/<repo>` | `{title, head, base, body?, draft?}` | the head branch SHA |
+
+Outcomes: a 2xx is `succeeded` (with the URL), a 4xx is `failed` with GitHub's message (branch protection, required reviews and checks stay authoritative), a 5xx or no answer is `unknown` and is never retried automatically: check GitHub before requesting again. Each run writes an audit line and emits `approvals.changed` and `github.changed`. In the web UI, the repo panel of a project has Request merge and Request comment on each open PR, and an approved GitHub request shows Run on GitHub now in the Approval Center.
 
 Runtimes file (`AICOMMANDER_RUNTIMES_FILE`), every field optional:
 
@@ -176,9 +189,9 @@ What one process serves:
 - `/mcp`, `/authorize`, `/token`, `/register`, `/revoke`, `/oauth/consent`, `/.well-known/oauth-*`: the MCP app from `packages/mcp`, handed the raw request (it does its own auth and body parsing). Its consent page sends a signed-out browser to `/login?return=<path>`. ChatGPT cannot reach a localhost URL; see docs/MCP.md for tunnels.
 - `POST /api/projects/:pid/sessions/:sid/status {to, reason?}` (owner only): paused keeps conversation and stops new dispatch; archived refuses new conversation and dispatch (rules in `packages/contracts/src/policy.ts`).
 
+For Docker Compose on one host (advisor in its own container, secrets volume), see docs/DEPLOY.md.
+
 ## Not built yet
 
-- Docker image and Compose service for the server.
-- GitHub writes (merge, comment) through consumed Approvals: the approval flow exists, no GitHub write executor is wired yet.
 - Audit stream for sign-ins and imports (currently structured log lines only).
 - Cleanup of superseded brain snapshots (old content-addressed files are kept).

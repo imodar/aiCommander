@@ -75,6 +75,11 @@ export const api = {
     request<unknown>(`/api/runtimes/assignments/${seg(role)}`, { method: "PUT", body }).then((r) => r.data),
 
   approvalSummary: (signal?: AbortSignal) => getObserved<ApprovalSummary>("/api/approvals/summary", signal),
+  requestApproval: (pid: string, body: { action: string; target: string; args: Record<string, unknown>; revision?: string; risk: Approval["risk"]; reason: string }) =>
+    post<Approval>(`/api/projects/${seg(pid)}/approvals`, body).then((r) => r.data),
+  /** Runs an approved GitHub action (merge, comment, open PR) once. */
+  executeApproval: (pid: string, aid: string) =>
+    post<{ approval: Approval; outcome: "succeeded" | "failed" | "unknown"; detail: string; url?: string }>(`/api/projects/${seg(pid)}/approvals/${seg(aid)}/execute`, {}).then((r) => r.data),
   approvals: (pid: string, signal?: AbortSignal) => getObserved<Approval[]>(`/api/projects/${seg(pid)}/approvals`, signal),
   /** Owner only. argsHash must be the hash shown to the owner; a changed request is refused. */
   decideApproval: (pid: string, aid: string, decision: "approve" | "reject", argsHash: string, note?: string) =>

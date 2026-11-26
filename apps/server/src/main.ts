@@ -20,7 +20,25 @@ async function main(): Promise<void> {
   const applied = await applyPendingRestore(config.dataRoot, backup.root, { allowUntrustedFilesystem: false });
   if (applied) console.error(`restored backup ${applied.backupId}; previous data kept at ${applied.previousDataKeptAt}`);
   // Opening the store takes the exclusive writer lock and runs recovery; it refuses unsafe filesystems.
-  const store = await CommanderStore.open(config.dataRoot);
+  // AICOMMANDER_BREAK_LOCK_TOKEN breaks exactly the lock that carries that token (docs/STORAGE.md):
+  // the operator sets it for one start after making sure the old writer is gone.
+  const breakLockToken = process.env.AICOMMANDER_BREAK_LOCK_TOKEN || undefined;
+  const store = await CommanderStore.open(config.dataRoot, breakLockToken ? { breakLockToken } : {});
+  try {
+    await start(config, store, backup, applied);
+  } catch (e) {
+    // A failed start must not leave the writer lock held: the next start would see it as foreign.
+    await store.close().catch(() => {});
+    throw e;
+  }
+}
+
+async function start(
+  config: ReturnType<typeof loadConfig>,
+  store: CommanderStore,
+  backup: { root: string; keep: number; intervalHours: number },
+  applied: Awaited<ReturnType<typeof applyPendingRestore>>,
+): Promise<void> {
   const r = store.report;
   const principals = config.servicePrincipalsFile ? await ServicePrincipals.load(config.servicePrincipalsFile) : ServicePrincipals.empty();
   const runtimesFile = config.runtimesFile ? await loadRuntimesFile(config.runtimesFile) : undefined;
@@ -117,8 +135,13 @@ async function main(): Promise<void> {
 main().catch((e: unknown) => {
   if (isStoreError(e, "LOCKED")) {
     // No retry loop: a live, foreign or unknown lock needs the operator (see docs/STORAGE.md, breakLockToken).
-    const state = (e as { details?: { state?: unknown } }).details?.state;
-    console.error(`data root is locked by another writer${typeof state === "string" ? ` (lock state: ${state})` : ""}; stop that process or follow docs/STORAGE.md to break the lock`);
+    const d = (e as { details?: { state?: unknown; holder?: { pid?: unknown; hostname?: unknown; startedAt?: unknown; token?: unknown } | null } }).details;
+    const state = typeof d?.state === "string" ? ` (lock state: ${d.state})` : "";
+    const h = d?.holder;
+    const holder = h ? ` Holder: pid ${String(h.pid)} on ${String(h.hostname)}, started ${String(h.startedAt)}, lock token ${String(h.token)}.` : "";
+    console.error(
+      `data root is locked by another writer${state}.${holder} Stop that process. If it is certainly gone, start once with AICOMMANDER_BREAK_LOCK_TOKEN set to that lock token (docs/STORAGE.md).`,
+    );
   } else {
     console.error(e instanceof Error ? e.message : e);
   }

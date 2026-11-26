@@ -11,7 +11,7 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit -p . && npm run typecheck -w @aicommander/web",
-    "test": "vitest run && npm test -w @aicommander/web",
+    "test": "vitest run && npm test -w @aicommander/web && node --test deploy/advisor-runner/runner.test.mjs",
     "check": "npm run typecheck && npm test",
     "dev:web": "npm run dev -w @aicommander/web",
     "build:web": "npm run build -w @aicommander/web",

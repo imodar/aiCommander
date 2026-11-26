@@ -118,7 +118,7 @@ Actor, message and delivery kinds stay as proposed: provisional, versioned via `
 ## Known follow-ups
 
 - Log segmentation/rotation: a single log is capped at 64 MiB and loaded into memory on open.
-- A lock that can't be proven stale (another host, another container's pid namespace, legacy file) needs the operator `breakLockToken`. Pin `hostname:` in Compose and close the store on SIGTERM. A small operator CLI to inspect and break a lock is a reasonable follow-up.
+- A lock that can't be proven stale (another host, another container's pid namespace, legacy file) needs the operator `breakLockToken`. The server now prints the holder (pid, hostname, start time, lock token) when it refuses, and takes `AICOMMANDER_BREAK_LOCK_TOKEN` for one start. A failed start releases the lock before exiting. `deploy/compose.yaml` pins `hostname: commander` and gives a 20 s stop grace period so a normal stop releases the lock. After a host reboot the lock is taken over automatically (new boot id). After `docker kill` or an OOM kill, the token is still needed (docs/DEPLOY.md).
 - Lock generation files accumulate (two tiny files per writer start). They must not be pruned while any old build could still be running.
 - Not built here: the job queue itself (leases, attempts), approvals, audit stream, backups. Operation intent/result is the primitive the queue should use.
 - Power-loss testing with a fault-injecting block device.

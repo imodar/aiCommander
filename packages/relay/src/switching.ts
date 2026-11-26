@@ -57,9 +57,9 @@ export function advisorFor(a: RoleAssignment, env: NodeJS.ProcessEnv = process.e
   const model = a.model ?? undefined;
   switch (a.providerId) {
     case "claude-code":
-      return new ClaudeCliAdvisor({ workdir: env.CLAUDE_ADVISOR_WORKDIR ?? env.CLAUDE_ORCHESTRATOR_WORKDIR, claudePath: env.CLAUDE_PATH, model: model ?? env.CLAUDE_ADVISOR_MODEL, env: { ...claudeCliEnv(env), ...pick(extras.env, ["CLAUDE_CONFIG_DIR"]) } });
+      return new ClaudeCliAdvisor({ workdir: env.CLAUDE_ADVISOR_WORKDIR ?? env.CLAUDE_ORCHESTRATOR_WORKDIR, claudePath: env.CLAUDE_ADVISOR_PATH ?? env.CLAUDE_PATH, model: model ?? env.CLAUDE_ADVISOR_MODEL, env: { ...claudeCliEnv(env), ...pick(extras.env, ["CLAUDE_CONFIG_DIR"]) } });
     case "codex":
-      return new CodexAdvisor({ workdir: env.CODEX_ADVISOR_WORKDIR, codexPath: env.CODEX_PATH, model: model ?? env.CODEX_ADVISOR_MODEL, env: { ...allowlistedEnv(env), ...pick(extras.env, ["CODEX_HOME"]) } });
+      return new CodexAdvisor({ workdir: env.CODEX_ADVISOR_WORKDIR, codexPath: env.CODEX_ADVISOR_PATH ?? env.CODEX_PATH, model: model ?? env.CODEX_ADVISOR_MODEL, env: { ...allowlistedEnv(env), ...pick(extras.env, ["CODEX_HOME"]) } });
     case "openai-api":
       return OpenAIAdvisor.fromEnv({ ...env, ...pick(extras.env, ["OPENAI_API_KEY"]), ...(model ? { OPENAI_ADVISOR_MODEL: model } : {}) });
     default:

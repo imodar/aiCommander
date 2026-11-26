@@ -275,3 +275,49 @@ describe("MCP servers on Connections", () => {
     expect(document.body.textContent).not.toContain("Bearer abc123");
   });
 });
+
+describe("GitHub writes through approvals (web)", () => {
+  it("runs an approved GitHub action once from the Approval Center and shows the result", async () => {
+    let a: Record<string, unknown> = {
+      id: `apr_${"c".repeat(24)}`, projectId, action: "github.pr.merge", target: "github:imodar/aiCommander#12", args: { method: "squash" }, argsHash: "d".repeat(64), revision: "e".repeat(40),
+      risk: "high", reason: "Merge #12", requestedBy: owner, requestedAt: now, expiresAt: "2099-01-01T00:00:00.000Z", state: "approved",
+    };
+    handler = (c) => {
+      if (c.path === `/api/projects/${projectId}`) return json(200, obs(project));
+      if (c.path === `/api/projects/${projectId}/approvals` && c.method === "GET") return json(200, obs([a]));
+      if (c.path.endsWith("/execute")) {
+        a = { ...a, state: "consumed", outcome: "succeeded", outcomeDetail: "merged as dddddddddddd" };
+        return json(200, { approval: a, outcome: "succeeded", detail: "merged as dddddddddddd" });
+      }
+      return undefined;
+    };
+    const user = userEvent.setup();
+    renderAt(`/p/${projectId}/approvals`);
+    await user.click(await screen.findByRole("button", { name: /Run on GitHub now/ }));
+    await waitFor(() => expect(calls.filter((c) => c.path.endsWith("/execute"))).toHaveLength(1));
+    expect((await screen.findAllByText(/merged as dddddddddddd/)).length).toBeGreaterThan(0);
+    expect(screen.queryByRole("button", { name: /Run on GitHub now/ })).toBeNull();
+  });
+
+  it("requests a merge of the exact head from the repository panel without writing anything", async () => {
+    const ghProject = { ...project, sourceRefs: [{ kind: "git", uri: "https://github.com/imodar/aiCommander", readOnly: true }] };
+    const pull = { number: 12, title: "Add things", author: "modar-bot", draft: false, headRef: "feat/x", headSha: "f".repeat(40), baseRef: "main", updatedAt: now, htmlUrl: "https://github.com/imodar/aiCommander/pull/12" };
+    handler = (c) => {
+      if (c.path === `/api/projects/${projectId}`) return json(200, obs(ghProject));
+      if (c.path === `/api/projects/${projectId}/github`) return json(200, { ...obs({ repo: { fullName: "imodar/aiCommander", private: true, defaultBranch: "main", description: null, pushedAt: now, htmlUrl: "https://github.com/imodar/aiCommander", openIssues: 0 }, pulls: [pull], defaultBranchChecks: null }), source: "adapter:github" });
+      if (c.path === `/api/projects/${projectId}/approvals` && c.method === "POST") return json(201, { id: `apr_${"1".repeat(24)}` });
+      return undefined;
+    };
+    const user = userEvent.setup();
+    renderAt(`/p/${projectId}/ops`);
+    await user.click(await screen.findByRole("button", { name: /Request merge/ }));
+    await user.click(screen.getByRole("button", { name: "Send for approval" }));
+    await waitFor(() =>
+      expect(calls.find((c) => c.method === "POST" && c.path.endsWith("/approvals"))?.body).toEqual({
+        action: "github.pr.merge", target: "github:imodar/aiCommander#12", args: { method: "squash" }, revision: "f".repeat(40), risk: "high", reason: "Merge #12 (Add things) with squash",
+      }),
+    );
+    expect(await screen.findByText(/Sent to the/)).toBeTruthy();
+    expect(calls.some((c) => c.path.endsWith("/execute"))).toBe(false);
+  });
+});

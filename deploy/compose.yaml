@@ -1,0 +1,82 @@
+# Commander on one host. Run from the repository root:
+#   cp deploy/commander.env.example deploy/commander.env   # then edit it
+#   docker compose -f deploy/compose.yaml up -d --build
+# Then: http://127.0.0.1:8787 (published on loopback only; put an HTTPS reverse
+# proxy in front before anything else reaches it, see docs/DEPLOY.md).
+#
+# Volumes (back up commander-data and commander-secrets SEPARATELY: the secrets
+# volume holds the encryption key for the stored tokens):
+#   commander-data     /data           projects, sessions, approvals, settings
+#   commander-secrets  /secrets        master.key + encrypted accounts, CLI profiles
+#   advisor-home       /home/advisor   the advisor's own Codex / Claude sign-in
+#                                      (mounted only in the advisor service)
+#   advisor-sock       /advisor-sock   the runner's unix socket, shared by both
+#
+# Sign the advisor in once (official device sign-in, inside the advisor container):
+#   docker compose -f deploy/compose.yaml exec advisor codex login --device-auth
+#
+# Monitoring of this host can be added with deploy/compose.monitoring.yaml.
+name: aicommander
+services:
+  commander:
+    build:
+      context: ..
+      dockerfile: deploy/server/Dockerfile
+      args:
+        NODE_IMAGE: ${NODE_IMAGE:-node:22-bookworm-slim}
+    image: aicommander-server:local
+    # A fixed hostname keeps the store's writer lock comparable across container restarts.
+    hostname: commander
+    restart: unless-stopped
+    init: true
+    # Clean stop on SIGTERM releases the writer lock; give it time before SIGKILL.
+    stop_grace_period: 20s
+    env_file: [commander.env]
+    ports: ["127.0.0.1:${COMMANDER_PORT:-8787}:8787"]
+    volumes:
+      - commander-data:/data
+      - commander-secrets:/secrets
+      - advisor-sock:/advisor-sock
+    group_add: ["10003"]
+    depends_on: [advisor]
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /run
+      - /home/commander:uid=10001,gid=10001,mode=0700
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 512
+    mem_limit: 2g
+
+  # The advisor: codex / claude as uid 10002 with its own home. It never sees /data or
+  # /secrets; Commander reaches it only through the runner socket (deploy/advisor-runner).
+  advisor:
+    image: aicommander-server:local
+    restart: unless-stopped
+    init: true
+    user: "10002:10003"
+    working_dir: /home/advisor/work
+    command: ["node", "/app/deploy/advisor-runner/runner.mjs"]
+    environment:
+      HOME: /home/advisor
+      ADVISOR_RUNNER_SOCKET: /advisor-sock/runner.sock
+    volumes:
+      - advisor-home:/home/advisor
+      - advisor-sock:/advisor-sock
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 256
+    mem_limit: 2g
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('net').connect('/advisor-sock/runner.sock').on('connect',()=>process.exit(0)).on('error',()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+
+volumes:
+  commander-data: {}
+  commander-secrets: {}
+  advisor-home: {}
+  advisor-sock: {}

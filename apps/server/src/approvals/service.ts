@@ -31,7 +31,7 @@ const Rec = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("decided"), id: z.string(), decision: z.enum(["approve", "reject"]), by: ActorRefSchema, at: Timestamp, note: z.string().optional() }),
   z.strictObject({ type: z.literal("consumed"), id: z.string(), by: ActorRefSchema, at: Timestamp, operationId: OperationId }),
   z.strictObject({ type: z.literal("invalidated"), id: z.string(), at: Timestamp, reason: z.string() }),
-  z.strictObject({ type: z.literal("resulted"), id: z.string(), at: Timestamp, outcome: z.enum(["succeeded", "failed", "unknown"]) }),
+  z.strictObject({ type: z.literal("resulted"), id: z.string(), at: Timestamp, outcome: z.enum(["succeeded", "failed", "unknown"]), detail: z.string().max(2000).optional() }),
 ]);
 type Rec = z.infer<typeof Rec>;
 
@@ -89,6 +89,9 @@ export class ApprovalService {
         a.consumedBy = r.by;
         a.consumedAt = r.at;
         a.operationId = r.operationId;
+      } else if (r.type === "resulted") {
+        a.outcome = r.outcome;
+        if (r.detail) a.outcomeDetail = r.detail;
       } else if (r.type === "invalidated") {
         a.state = "invalidated";
         a.invalidatedReason = r.reason;
@@ -220,9 +223,9 @@ export class ApprovalService {
         throw e;
       }
       const log = (await this.log(projectId, true))!;
-      await log.append(() => ({ type: "resulted", id, at: nowTimestamp(), outcome }));
+      await log.append(() => ({ type: "resulted", id, at: nowTimestamp(), outcome, ...(detail ? { detail: detail.slice(0, 2000) } : {}) }));
       this.audit("approval.result", { projectId, approvalId: id, by: actor.id, outcome });
-      return cur;
+      return (await this.all(projectId)).get(id)!;
     });
   }
 }
