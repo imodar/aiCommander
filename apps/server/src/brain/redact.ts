@@ -41,15 +41,22 @@ function redactAssignments(text: string): { text: string; count: number } {
     if (!sep) continue;
     const q = sep[3]!;
     const valueStart = keyEnd + sep[0].length;
+    if (text.startsWith("[REDACTED:", valueStart)) {
+      // An earlier pass already replaced this value. Skip only the placeholder (it ends at "]"),
+      // so an adjacent assignment such as ";DB_PASSWORD=..." is still scanned.
+      // Bounded search: placeholders are short, and an unbounded indexOf would be quadratic.
+      const close = text.slice(valueStart, valueStart + 64).indexOf("]");
+      if (close > 0) KEY_TOKEN.lastIndex = valueStart + close + 1;
+      continue;
+    }
     const re = q ? QUOTED_VALUE : BARE_VALUE;
     re.lastIndex = valueStart;
     const v = re.exec(text);
     if (!v) continue;
     const valueEnd = valueStart + v[0].length;
     if (q && text[valueEnd] !== q) continue;
-    // Resume after the value either way: the keys inside it must not re-scan the same text.
+    // Resume after the value: the keys inside it must not re-scan the same text.
     KEY_TOKEN.lastIndex = valueEnd;
-    if (v[0].startsWith("[REDACTED:")) continue;
     out += `${text.slice(pos, valueStart)}[REDACTED:assignment]`;
     pos = valueEnd;
     count++;
