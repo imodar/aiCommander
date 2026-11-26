@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { readFileSync, readlinkSync } from "node:fs";
-import { open, readdir, readFile, rename, stat, unlink } from "node:fs/promises";
+import { link, open, readdir, readFile, rename, stat, unlink } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { CrashHook } from "./crash";
@@ -202,7 +202,7 @@ export class WriterLock {
       const lock = new WriterLock(dir, info, ino, null);
       try {
         await lock.verify();
-        await lock.takeLegacyBarrier(opts.breakLockToken, me);
+        await lock.takeLegacyBarrier(opts.breakLockToken, me, opts.crash);
       } catch (e) {
         await lock.release().catch(() => {});
         throw e;
@@ -213,7 +213,7 @@ export class WriterLock {
   }
 
   /** Only the current generation holder ever touches the legacy file. */
-  private async takeLegacyBarrier(breakLockToken: string | undefined, me: ReturnType<typeof processIdentity>): Promise<void> {
+  private async takeLegacyBarrier(breakLockToken: string | undefined, me: ReturnType<typeof processIdentity>, crash?: CrashHook): Promise<void> {
     const legacyDir = path.dirname(this.legacyPath);
     const content = JSON.stringify({ pid: this.info.pid, hostname: this.info.hostname, token: this.info.token, startedAt: this.info.startedAt, ...me, generation: this.info.generation });
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -236,9 +236,26 @@ export class WriterLock {
       const held = parseInfo(f.raw);
       const state: HolderState = held && breakLockToken !== undefined && held.token === breakLockToken ? "stale" : held ? holderState(held, me) : "unknown";
       if (state !== "stale") throw locked(LEGACY_LOCK, state, held);
-      // Keep the old file as evidence rather than deleting it.
-      await rename(this.legacyPath, path.join(this.dir, `legacy-writer.lock.${Date.now()}.bak`));
-      await fsyncDir(legacyDir);
+      // Compare-and-move: an old build may have replaced the stale file with
+      // its own fresh lock since we read it. Move whatever is there to a
+      // unique name, then check it is the file we judged stale; if not, put
+      // it back (link fails if the slot was taken again) and refuse.
+      crash?.("lock:legacy-before-move");
+      const aside = path.join(this.dir, `legacy-writer.lock.${Date.now()}.${randomBytes(4).toString("hex")}.bak`);
+      try {
+        await rename(this.legacyPath, aside);
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code === "ENOENT") continue;
+        throw e;
+      }
+      const moved = await readIfExists(aside);
+      if (!moved || moved.ino !== f.ino || parseInfo(moved.raw)?.token !== held?.token) {
+        await link(aside, this.legacyPath).catch(() => {});
+        await unlink(aside).catch(() => {});
+        await fsyncDir(legacyDir);
+        throw new StoreError("LOCKED", "legacy lock changed during takeover; another writer started", {});
+      }
+      await fsyncDir(legacyDir); // keep the stale file as evidence
     }
     throw new StoreError("LOCKED", "could not take legacy lock barrier", {});
   }

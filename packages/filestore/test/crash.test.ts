@@ -472,3 +472,41 @@ describe("lock identity, turnover and legacy lock", () => {
     await expect(stat(legacy)).rejects.toThrow(/ENOENT/); // barrier removed on clean release
   });
 });
+
+describe("legacy lock takeover race (Codex round 2)", () => {
+  it("does not move away a fresh legacy lock that an old build acquired after we read the stale one", async () => {
+    await seedSession(0);
+    const legacy = path.join(root, "system", "writer.lock");
+    // Stale legacy lock with full identity (as left by a crashed new build): auto-stale.
+    await writeFile(legacy, JSON.stringify({ ...processIdentity(), pid: 2 ** 22 + 3, hostname: os.hostname(), token: "b".repeat(32), startedAt: "x" }));
+    const fresh = JSON.stringify({ pid: process.pid, hostname: os.hostname(), token: "c".repeat(32), startedAt: new Date().toISOString() });
+    const { writeFileSync, renameSync, statSync } = await import("node:fs");
+    let freshIno = 0;
+    // Old build wins the race: between our read and our move it replaces the file with its own lock.
+    const crash = (p: CrashPoint) => {
+      if (p !== "lock:legacy-before-move") return;
+      writeFileSync(legacy + ".tmp", fresh);
+      renameSync(legacy + ".tmp", legacy);
+      freshIno = statSync(legacy).ino;
+    };
+    const e = await openStore(root, { crash }).catch((err: unknown) => err);
+    expect(isStoreError(e, "LOCKED")).toBe(true);
+    // The old build's lock is back in place, same inode (its inode fencing still passes).
+    expect(statSync(legacy).ino).toBe(freshIno);
+    expect(JSON.parse(await readFile(legacy, "utf8")).token).toBe("c".repeat(32));
+  });
+
+  it("takes over a provably stale legacy lock and keeps it as evidence", async () => {
+    await seedSession(0);
+    const legacy = path.join(root, "system", "writer.lock");
+    await writeFile(legacy, JSON.stringify({ ...processIdentity(), pid: 2 ** 22 + 4, hostname: os.hostname(), token: "d".repeat(32), startedAt: "x" }));
+    const store = await openStore(root);
+    try {
+      expect(JSON.parse(await readFile(legacy, "utf8")).pid).toBe(process.pid);
+      const bak = (await readdir(path.join(root, "system", "locks"))).filter((n) => n.startsWith("legacy-writer.lock."));
+      expect(bak.length).toBe(1);
+    } finally {
+      await store.close();
+    }
+  });
+});

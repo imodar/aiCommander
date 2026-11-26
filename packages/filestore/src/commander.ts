@@ -456,8 +456,9 @@ export class CommanderStore {
     const keyOf = new Map<string, string>();
     for (const e of events) {
       if (e.type === "operation.intent") {
-        byKey.set(e.payload.idempotencyKey, { intent: e, outcome: "pending" });
-        keyOf.set(e.payload.operationId, e.payload.idempotencyKey);
+        const key = e.payload.idempotencyKey ?? `legacy:${e.payload.operationId}`; // pre-key records never match a new key
+        byKey.set(key, { intent: e, outcome: "pending" });
+        keyOf.set(e.payload.operationId, key);
       } else if (e.type === "operation.result") {
         const key = keyOf.get(e.payload.operationId);
         const st = key ? byKey.get(key) : undefined;
@@ -480,6 +481,7 @@ export class CommanderStore {
     input: { action: string; payloadHash: string; idempotencyKey: string; sessionId?: SessionId; dispatchAuthorized?: boolean },
     actor: ActorRef,
   ): Promise<{ operation: OperationState; existing: boolean }> {
+    if (!/^[\x21-\x7e]{1,200}$/.test(input.idempotencyKey)) throw new StoreError("VALIDATION", "invalid idempotency key");
     return this.withProject(projectId, (project) => {
       const sid = input.sessionId;
       if (!sid) return this.beginOperationLocked(projectId, project, undefined, input, actor);

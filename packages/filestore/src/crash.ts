@@ -11,6 +11,7 @@ export type CrashPoint =
   | "log:after-write" // whole record written, not yet fsynced (not acknowledged)
   | "log:after-fsync" // durable, caller not yet acknowledged
   | "commit:after-log" // event durable, projection not yet updated
-  | "lock:after-create"; // lock file created
+  | "lock:after-create" // lock file created
+  | "lock:legacy-before-move"; // stale legacy lock inspected, not yet moved aside
 
 export type CrashHook = (point: CrashPoint) => void;

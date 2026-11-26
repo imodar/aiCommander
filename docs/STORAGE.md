@@ -49,7 +49,7 @@ Status: implemented and tested locally. Not yet wired to an HTTP/SSE server.
      - other namespace and no identity → refused;
      - pid reuse → stale.
    - **Review history:** the first version (rename-aside) let 3 of 8 racers win. The second deleted old generations, which Codex showed could be reused after turnover.
-   - **Legacy:** a `system/writer.lock` from main @ 0baea57 is honored. It has no identity fields, so it needs `breakLockToken`, and it is kept as `.bak` evidence. While running, the writer holds `system/writer.lock` itself so an old build refuses to start beside it.
+   - **Legacy:** a `system/writer.lock` from main @ 0baea57 is honored. It has no identity fields, so it needs `breakLockToken`, and it is kept as `.bak` evidence. Taking it over is compare-and-move: move to a unique name, check it is the same file (inode and token) we judged stale, otherwise put it back and refuse, so a fresh lock an old build just took is never moved away. While running, the writer holds `system/writer.lock` itself so an old build refuses to start beside it.
 3. **Durable acknowledgement.** See table above and the trace; every crash-test assertion checks that everything acknowledged before the kill is present after reopen.
 4. **Recovery after interrupted operations.** Crash at each boundary of append, create-project, update-project, open-session and begin-operation; torn tail, NUL tail, corrupt line, reordered lines, corrupt projection.
 5. **No duplicate external side effects.** Status check and write happen in one critical section: `beginOperation`, `appendMessage` and `openSession` hold the project lock, and the session lock where relevant, across reading status, enforcing policy and appending. Lock order is always project → session. Test: 20 rounds of archive racing message + dispatch, and nothing is recorded after the archive.
@@ -107,7 +107,7 @@ Actor, message and delivery kinds stay as proposed: provisional, versioned via `
 
 ## Tests
 
-`npm install && npm run check` (typecheck + 77 tests). Crash and race tests spawn real separate Node processes.
+`npm install && npm run check` (typecheck + 80 tests). Crash and race tests spawn real separate Node processes.
 
 - `contracts.test.ts`: ids, strict objects, timestamps, limits, event discrimination, `Observed`, write policy matrix.
 - `store.test.ts`: functional behaviour, isolation, limits, symlinks, permissions, tmpfs refusal, projection rebuild.
