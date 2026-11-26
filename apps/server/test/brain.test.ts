@@ -132,6 +132,20 @@ describe("classification and redaction", () => {
     expect(redactSecrets("noteyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3").count).toBe(0);
   });
 
+  it("still redacts an assignment that follows an already-redacted value", () => {
+    const cases = [
+      "API_TOKEN=sk-ant-abcdefghijklmnopqrstuvwxyz0123;DB_PASSWORD=hunter2hunter2",
+      "API_TOKEN=sk-ant-abcdefghijklmnopqrstuvwxyz0123 DB_PASSWORD=hunter2hunter2",
+      "GH_TOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123456789&client_secret=zzzzzzzzzzzz",
+      '{"token": "sk-ant-abcdefghijklmnopqrstuvwxyz0123", "password": "correct horse battery"}',
+    ];
+    for (const c of cases) {
+      const r = redactSecrets(c);
+      expect(r.text, c).not.toMatch(/hunter2|zzzzzzzz|correct horse|abcdefghijklmnop/);
+      expect(r.count, c).toBe(2);
+    }
+  });
+
   it("keeps key, quote and separator around a redacted assignment", () => {
     expect(redactSecrets("x-api-key: abcdefghijkl").text).toBe("x-api-key: [REDACTED:assignment]");
     expect(redactSecrets('"secret" = "a b c d e f g h"').text).toBe('"secret" = "[REDACTED:assignment]"');
