@@ -105,7 +105,7 @@ function ThemeDirToggles() {
   useEffect(() => {
     document.documentElement.dir = dir;
   }, [dir]);
-  const cls = "w-8 h-8 rounded flex items-center justify-center text-on-surface-variant hover:bg-surface-container";
+  const cls = "w-9 h-9 rounded-full flex items-center justify-center text-on-surface-variant hover:bg-surface-container";
   return (
     <>
       <button type="button" className={cls} aria-label={`Switch to ${theme === "dark" ? "light" : "dark"} theme`} onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>
@@ -126,7 +126,7 @@ function ProjectPicker({ current }: { current: Project | null }) {
     <label className="flex flex-col gap-gutter-xs">
       <span className="font-label text-label-sm text-on-surface-variant px-gutter-xs">Active project</span>
       <select
-        className="w-full px-gutter-sm py-gutter-xs rounded bg-surface-container-lowest border border-outline-variant font-title text-title-sm"
+        className="w-full px-gutter-md py-2 rounded-full bg-surface-container-lowest border border-transparent focus-visible:border-primary font-title text-title-sm"
         value={current?.id ?? ""}
         onChange={(e) => e.target.value && nav(`/p/${encodeURIComponent(e.target.value)}/chat`)}
       >
@@ -157,24 +157,24 @@ export function Shell() {
   const mini = collapsed === "1";
 
   const linkCls = ({ isActive }: { isActive: boolean }) =>
-    `flex items-center gap-gutter-sm px-gutter-sm py-1.5 rounded font-label text-label-md transition-colors duration-100 ${
-      isActive ? "bg-primary text-on-primary" : "text-on-surface-variant hover:bg-surface-container"
+    `flex items-center gap-gutter-sm px-gutter-md py-2 rounded-full font-label text-label-lg transition-colors duration-100 ${
+      isActive ? "bg-primary text-on-primary font-semibold" : "text-on-surface-variant hover:bg-surface-container hover:text-on-surface"
     } ${mini ? "justify-center" : ""}`;
 
   return (
     <div className="min-h-screen flex bg-surface">
       <aside
-        className={`hidden lg:flex ${mini ? "w-16" : "w-56"} shrink-0 h-screen sticky top-0 bg-surface-container-low border-e border-outline-variant flex-col justify-between transition-[width] duration-200 ease-surface-enter`}
+        className={`hidden lg:flex ${mini ? "w-20" : "w-60"} shrink-0 h-screen sticky top-0 bg-surface border-e border-outline-variant flex-col justify-between transition-[width] duration-200 ease-surface-enter`}
       >
         <div className="flex flex-col gap-gutter-md p-gutter-md overflow-y-auto">
-          <div className={`flex items-center ${mini ? "justify-center" : "justify-between"} gap-gutter-sm pb-gutter-sm border-b border-outline-variant`}>
+          <div className={`flex items-center ${mini ? "justify-center" : "justify-between"} gap-gutter-sm pb-gutter-sm`}>
             {!mini && (
               <div className="flex items-center gap-gutter-sm min-w-0">
-                <div className="w-7 h-7 rounded bg-primary text-on-primary flex items-center justify-center shrink-0">
-                  <Icon name="terminal" size={16} />
+                <div className="w-9 h-9 rounded-full bg-primary text-on-primary flex items-center justify-center shrink-0">
+                  <Icon name="terminal" size={18} />
                 </div>
                 <div className="flex flex-col min-w-0">
-                  <span className="font-headline text-headline-sm">AI Command</span>
+                  <span className="font-headline text-headline-md">AI Command</span>
                   <span className="font-label text-label-sm text-on-surface-variant">Self-Hosted Ops</span>
                 </div>
               </div>
@@ -184,7 +184,7 @@ export function Shell() {
               aria-label={mini ? "Expand sidebar" : "Collapse sidebar"}
               aria-expanded={!mini}
               onClick={() => setCollapsed(mini ? "0" : "1")}
-              className="w-8 h-8 rounded flex items-center justify-center text-on-surface-variant hover:bg-surface-container"
+              className="w-9 h-9 rounded-full flex items-center justify-center text-on-surface-variant hover:bg-surface-container"
             >
               <Icon name="dock_to_left" className="flip-rtl" />
             </button>
@@ -208,7 +208,7 @@ export function Shell() {
             })}
           </nav>
         </div>
-        <div className="p-gutter-md border-t border-outline-variant flex flex-col gap-gutter-xs">
+        <div className="p-gutter-md flex flex-col gap-gutter-xs">
           {!mini && auth.status === "signed-in" && (
             <span className="font-label text-label-sm text-on-surface-variant truncate">Signed in as {auth.actor.displayName ?? auth.actor.id}</span>
           )}
@@ -220,9 +220,9 @@ export function Shell() {
       </aside>
 
       <div className="flex-1 min-w-0 flex flex-col">
-        <header className="sticky top-0 z-20 h-12 bg-surface-container-lowest border-b border-outline-variant px-gutter-md flex items-center justify-between gap-gutter-sm">
+        <header className="sticky top-0 z-20 h-14 bg-surface border-b border-outline-variant px-gutter-md lg:px-gutter-xl flex items-center justify-between gap-gutter-sm">
           <div className="flex items-center gap-gutter-sm min-w-0">
-            <div className="lg:hidden w-7 h-7 rounded bg-primary text-on-primary flex items-center justify-center shrink-0">
+            <div className="lg:hidden w-8 h-8 rounded-full bg-primary text-on-primary flex items-center justify-center shrink-0">
               <Icon name="terminal" size={16} />
             </div>
             <span className="font-title text-title-sm truncate">{current?.name ?? (projectId ? "…" : "All projects")}</span>
@@ -235,7 +235,7 @@ export function Shell() {
             <ThemeDirToggles />
             <button
               type="button"
-              className="lg:hidden w-8 h-8 rounded flex items-center justify-center text-on-surface-variant hover:bg-surface-container"
+              className="lg:hidden w-9 h-9 rounded-full flex items-center justify-center text-on-surface-variant hover:bg-surface-container"
               aria-label="Sign out"
               onClick={signOut}
             >
@@ -266,7 +266,7 @@ function MobileNav({ items }: { items: NavItem[] }) {
   return (
     <nav
       aria-label="Mobile navigation"
-      className="lg:hidden fixed bottom-0 inset-x-0 z-20 h-16 box-content bg-surface-container-lowest border-t border-outline-variant px-gutter-sm grid items-center"
+      className="lg:hidden fixed bottom-0 inset-x-0 z-20 h-16 box-content bg-surface border-t border-outline-variant px-gutter-sm grid items-center"
       style={{ gridTemplateColumns: `repeat(${items.length}, minmax(0, 1fr))`, paddingBottom: "env(safe-area-inset-bottom)" }}
     >
       {items.map((it) => (
