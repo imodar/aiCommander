@@ -27,11 +27,17 @@ const signingKey = readFileSync(keyFile);
 const port = Number(process.env.PORT ?? 8787);
 const loopback = new URL(publicBase).protocol === "http:";
 
-const loginKey = randomBytes(24).toString("base64url");
-const sessionValue = randomBytes(32).toString("base64url");
+// One-time login key: valid once, for 10 minutes after start. Restart the runner for a new one.
+let loginKey: string | null = randomBytes(24).toString("base64url");
+const loginKeyExpiresAt = Date.now() + 10 * 60_000;
+// The owner session it creates expires server-side after an hour, whatever the cookie says.
+const SESSION_TTL_MS = 60 * 60_000;
+let session: { value: string; expiresAt: number } | null = null;
 const COOKIE = "aic_dev_owner";
+const sameSecret = (a: string, b: string) => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
 
-const store = await CommanderStore.open(dataDir);
+// Tests may run on tmpfs; never set this for real data.
+const store = await CommanderStore.open(dataDir, process.env.AICOMMANDER_DEV_ALLOW_UNTRUSTED_FS === "1" ? { filesystemPolicy: "allow-untrusted-for-tests" } : {});
 const ep = await createMcpEndpoint(store, {
   publicBaseUrl: new URL(publicBase),
   signingKey,
@@ -39,9 +45,8 @@ const ep = await createMcpEndpoint(store, {
   enableWriteTools: process.env.MCP_ENABLE_WRITE === "1",
   ownerAuth: async (req) => {
     const m = /(?:^|;\s*)aic_dev_owner=([^;]+)/.exec(req.headers.cookie ?? "");
-    const a = Buffer.from(m?.[1] ?? "");
-    const b = Buffer.from(sessionValue);
-    return a.length === b.length && timingSafeEqual(a, b) ? { id: "owner", displayName: "Owner (dev login)" } : null;
+    if (!session || session.expiresAt < Date.now() || !m?.[1] || !sameSecret(m[1], session.value)) return null;
+    return { id: "owner", displayName: "Owner (dev login)" };
   },
   loginUrl: (returnTo) => `/dev-login?return=${encodeURIComponent(returnTo)}`,
 });
@@ -59,15 +64,25 @@ app.get("/dev-login", (req, res) => {
   const ret = typeof req.query.return === "string" ? req.query.return : "/";
   const key = typeof req.query.key === "string" ? req.query.key : "";
   const safeReturn = ret.startsWith("/authorize?") ? ret : "/";
-  if (key.length !== loginKey.length || !timingSafeEqual(Buffer.from(key), Buffer.from(loginKey))) {
-    res.status(401).type("text").send("Open the one-time login link printed by the server first, then retry from ChatGPT.");
+  res.setHeader("Cache-Control", "no-store");
+  res.setHeader("Referrer-Policy", "no-referrer");
+  const m = /(?:^|;\s*)aic_dev_owner=([^;]+)/.exec(req.headers.cookie ?? "");
+  if (session && session.expiresAt > Date.now() && m?.[1] && sameSecret(m[1], session.value)) {
+    res.redirect(302, safeReturn); // already logged in
     return;
   }
-  res.cookie(COOKIE, sessionValue, { httpOnly: true, sameSite: "lax", secure: !loopback, path: "/", maxAge: 3600_000 });
+  const valid = loginKey !== null && Date.now() < loginKeyExpiresAt && sameSecret(key, loginKey);
+  if (!valid) {
+    res.status(401).type("text").send("Not logged in. The one-time login link is used up or expired: restart the dev runner for a new one.");
+    return;
+  }
+  loginKey = null; // consumed
+  session = { value: randomBytes(32).toString("base64url"), expiresAt: Date.now() + SESSION_TTL_MS };
+  res.cookie(COOKIE, session.value, { httpOnly: true, sameSite: "lax", secure: !loopback, path: "/", maxAge: SESSION_TTL_MS });
   res.redirect(302, safeReturn);
 });
 app.use(ep.app);
 app.listen(port, "127.0.0.1", () => {
   console.log(`MCP endpoint: ${ep.config.mcpUrl.href}`);
-  console.log(`One-time owner login (open in the browser you use for ChatGPT): ${new URL(`/dev-login?key=${loginKey}`, publicBase).href}`);
+  console.log(`One-time owner login, valid 10 minutes (open in the browser you use for ChatGPT): ${new URL(`/dev-login?key=${loginKey}`, publicBase).href}`);
 });

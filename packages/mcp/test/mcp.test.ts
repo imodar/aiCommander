@@ -482,3 +482,53 @@ describe("open registration limits", () => {
     expect(over.json.error).toBe("invalid_client_metadata");
   });
 });
+
+describe("races (Codex review findings)", () => {
+  it("concurrent use of one refresh token rotates at most once and revokes the grant", async () => {
+    const h = await start();
+    const { client, tokens } = await fullGrant(h.base);
+    const results = await Promise.all(
+      Array.from({ length: 5 }, () => token(h.base, client, { grant_type: "refresh_token", refresh_token: tokens.refresh_token })),
+    );
+    const ok = results.filter((r) => r.status === 200);
+    expect(ok.length).toBeLessThanOrEqual(1);
+    expect(h.audit.some((e) => e.type === "oauth.refresh_reuse_detected")).toBe(true);
+    // the grant is revoked durably: whatever was issued is dead, also after a restart of the provider state
+    for (const r of ok) {
+      expect((await token(h.base, client, { grant_type: "refresh_token", refresh_token: r.json.refresh_token })).status).toBe(400);
+      expect((await fetch(`${h.base}/mcp`, { method: "POST", headers: { authorization: `Bearer ${r.json.access_token}` } })).status).toBe(401);
+    }
+    const raw = JSON.parse(await readFile(path.join(h.root, "system", "mcp", "oauth.json"), "utf8"));
+    expect(raw.grants.every((g: any) => typeof g.revokedAt === "number")).toBe(true);
+  });
+
+  it("one approval yields at most one authorization code, even with slow owner auth", async () => {
+    const h = await start({
+      ownerAuth: async (req) => {
+        await new Promise((r) => setTimeout(r, 30));
+        return req.headers.cookie === OWNER_COOKIE ? { id: "owner-1" } : null;
+      },
+    });
+    const { json: client } = await register(h.base);
+    const u = new URL(`${h.base}/authorize`);
+    for (const [k, v] of Object.entries({ response_type: "code", client_id: client.client_id, redirect_uri: REDIRECT, code_challenge: pkce().challenge, code_challenge_method: "S256" })) u.searchParams.set(k, v);
+    const html = await (await fetch(u, { headers: { cookie: OWNER_COOKIE } })).text();
+    const body = new URLSearchParams({
+      consent_id: /name="consent_id" value="([^"]+)"/.exec(html)![1]!,
+      csrf: /name="csrf" value="([^"]+)"/.exec(html)![1]!,
+      decision: "approve",
+    });
+    const posts = await Promise.all(
+      Array.from({ length: 4 }, () =>
+        fetch(`${h.base}/oauth/consent`, {
+          method: "POST",
+          redirect: "manual",
+          headers: { "content-type": "application/x-www-form-urlencoded", cookie: OWNER_COOKIE, origin: h.base },
+          body,
+        }),
+      ),
+    );
+    const codes = posts.map((r) => r.headers.get("location")).filter((l) => l && new URL(l).searchParams.get("code"));
+    expect(codes).toHaveLength(1);
+  });
+});

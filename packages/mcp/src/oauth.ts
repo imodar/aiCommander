@@ -141,8 +141,10 @@ export class CommanderOAuthProvider implements OAuthServerProvider {
     const run = this.chain.then(async () => {
       const draft: OAuthState = structuredClone(this.state);
       const result = fn(draft);
-      await this.files.writeJson(STATE_PATH, OAuthState, draft); // durable before acknowledging
-      this.state = draft;
+      if (JSON.stringify(draft) !== JSON.stringify(this.state)) {
+        await this.files.writeJson(STATE_PATH, OAuthState, draft); // durable before acknowledging
+        this.state = draft;
+      }
       return result;
     });
     this.chain = run.catch(() => undefined);
@@ -289,7 +291,13 @@ export class CommanderOAuthProvider implements OAuthServerProvider {
       res.status(403).type("text").send("Authorization could not be verified.");
       return;
     }
-    this.pending.delete(key); // one-time use
+    // ownerAuth was awaited: another request may have consumed this consent meanwhile. Re-check and
+    // consume synchronously (no await in between) so one approval yields at most one code.
+    if (this.pending.get(key) !== p) {
+      res.status(400).type("text").send("This authorization request was already used. Start again from your client.");
+      return;
+    }
+    this.pending.delete(key);
     const target = new URL(p.params.redirectUri);
     if (p.params.state !== undefined) target.searchParams.set("state", p.params.state);
     target.searchParams.set("iss", this.cfg.publicBaseUrl.href); // RFC 9207
@@ -380,28 +388,43 @@ export class CommanderOAuthProvider implements OAuthServerProvider {
 
   async exchangeRefreshToken(client: OAuthClientInformationFull, refreshToken: string, scopes?: string[], resource?: URL): Promise<OAuthTokens> {
     const h = sha256(refreshToken);
-    const current = this.state.grants.find((g) => g.refreshHash === h);
-    if (!current) {
-      const stolen = this.state.grants.find((g) => g.previousRefreshHashes.includes(h));
-      if (stolen && !stolen.revokedAt) {
-        await this.revokeGrant(stolen.id);
-        this.cfg.audit({ at: new Date().toISOString(), type: "oauth.refresh_reuse_detected", clientId: stolen.clientId, ownerId: stolen.ownerId, outcome: "deny" });
-      }
-      throw new InvalidGrantError("invalid refresh token");
-    }
-    if (current.clientId !== client.client_id || current.revokedAt || current.expiresAt < nowSec()) throw new InvalidGrantError("invalid refresh token");
-    if (resource && this.resolveResource(resource) !== current.resource) throw new InvalidTargetError("resource mismatch");
-    // A refresh may narrow scopes, never widen them. Unknown scopes are ignored.
-    const narrowed = scopes && scopes.length ? current.scopes.filter((s) => scopes.includes(s)) : current.scopes;
     const nextRefresh = token();
-    const updated = await this.mutate((s) => {
-      const g = s.grants.find((x) => x.id === current.id);
-      if (!g || g.refreshHash !== h || g.revokedAt) throw new InvalidGrantError("invalid refresh token"); // lost a race
+    // Lookup, replay detection and rotation all run inside one serialized mutation, so two concurrent
+    // requests with the same refresh token cannot both see it as current. A replay revokes the grant
+    // durably before the error is returned.
+    const outcome = await this.mutate((s): { kind: "ok"; grant: Grant } | { kind: "reuse"; grant: Grant } | { kind: "invalid" } | { kind: "target" } => {
+      const g = s.grants.find((x) => x.refreshHash === h);
+      if (!g) {
+        const stolen = s.grants.find((x) => x.previousRefreshHashes.includes(h));
+        if (stolen && !stolen.revokedAt) {
+          stolen.revokedAt = nowSec();
+          return { kind: "reuse", grant: { ...stolen } };
+        }
+        return { kind: "invalid" };
+      }
+      if (g.clientId !== client.client_id || g.revokedAt || g.expiresAt < nowSec()) return { kind: "invalid" };
+      if (resource) {
+        try {
+          if (this.resolveResource(resource) !== g.resource) return { kind: "target" };
+        } catch {
+          return { kind: "target" };
+        }
+      }
+      // A refresh may narrow scopes, never widen them. Unknown scopes are ignored.
+      const narrowed = scopes && scopes.length ? g.scopes.filter((x) => scopes.includes(x)) : g.scopes;
       g.previousRefreshHashes = [...g.previousRefreshHashes, g.refreshHash].slice(-20);
       g.refreshHash = sha256(nextRefresh);
       g.scopes = narrowed.length ? narrowed : [SCOPE_READ];
-      return { ...g };
+      return { kind: "ok", grant: { ...g } };
     });
+    if (outcome.kind === "reuse") {
+      for (const [k, v] of this.access) if (v.grantId === outcome.grant.id) this.access.delete(k);
+      this.cfg.audit({ at: new Date().toISOString(), type: "oauth.refresh_reuse_detected", clientId: outcome.grant.clientId, ownerId: outcome.grant.ownerId, outcome: "deny" });
+      throw new InvalidGrantError("invalid refresh token");
+    }
+    if (outcome.kind === "invalid") throw new InvalidGrantError("invalid refresh token");
+    if (outcome.kind === "target") throw new InvalidTargetError("resource mismatch");
+    const updated = outcome.grant;
     for (const [k, v] of this.access) if (v.grantId === updated.id) this.access.delete(k);
     const { accessToken, expiresIn } = this.issueAccess(updated);
     this.cfg.audit({ at: new Date().toISOString(), type: "oauth.token_refreshed", clientId: updated.clientId, ownerId: updated.ownerId, scopes: updated.scopes, outcome: "allow" });
