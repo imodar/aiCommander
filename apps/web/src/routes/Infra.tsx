@@ -1,47 +1,63 @@
 import { useEffect, useState } from "react";
 import { api } from "../api/endpoints";
 import { Badge, Card, ErrorState, Loading, ObservedMeta, PageHeader, StateBox, type Tone } from "../components/ui";
-import { bytes, num, relativeTime } from "../lib/format";
+import { bytes, duration, num } from "../lib/format";
 import { useObserved } from "../lib/hooks";
 
 /*
- * Provisional view types for the monitoring thread's DTOs
- * (packages/contracts/src/infrastructure.ts on feat/infra-monitoring).
- * Every metric is nullable: null = unknown, never 0. Replace with the shared
- * types once that branch merges.
+ * Mirrors packages/contracts/src/infrastructure.ts on feat/infra-monitoring
+ * (only the fields shown here). Switch to the shared import once it merges.
+ * Every metric is nullable: null = unknown, never 0.
  */
 interface ServerSummary {
   id: string;
-  name?: string;
-  reachability?: "reachable" | "unreachable" | "unknown" | string;
-  lastSeenAt?: string | null;
+  displayName: string;
+  transport: "bridge" | "ssh";
+  reachable: boolean;
+  capabilities: { hostMetrics: boolean; docker: boolean; containerLogs: boolean };
+  hostname: string | null;
+  os: string | null;
+  lastSeenAt: string | null;
+}
+interface FilesystemUsage {
+  mountPoint: string;
+  totalBytes: number | null;
+  usedBytes: number | null;
+  usedPercent: number | null;
 }
 interface HostMetrics {
-  cpuPercent?: number | null;
-  load1?: number | null;
-  memoryUsedBytes?: number | null;
-  memoryTotalBytes?: number | null;
-  diskUsedBytes?: number | null;
-  diskTotalBytes?: number | null;
-  uptimeSeconds?: number | null;
+  sampledAt: string;
+  uptimeSeconds: number | null;
+  cpu: { logicalCores: number | null; usagePercent: number | null; load1: number | null; load5: number | null; load15: number | null };
+  memory: { totalBytes: number | null; availableBytes: number | null; usedPercent: number | null };
+  filesystems: FilesystemUsage[];
+  oomKillsSinceBoot: number | null;
 }
+type ContainerState = "created" | "running" | "paused" | "restarting" | "removing" | "exited" | "dead" | "unknown";
+type ContainerHealth = "healthy" | "unhealthy" | "starting" | "none" | "unknown";
 interface ContainerSummary {
   id: string;
-  name?: string;
-  image?: string;
-  state?: string;
-  health?: string | null;
-  stack?: string | null;
+  name: string;
+  image: string;
+  state: ContainerState;
+  health: ContainerHealth;
+  statusText: string;
+  labels: { composeProject: string | null; composeService: string | null };
 }
 interface ComposeStack {
   name: string;
-  services?: number | null;
-  running?: number | null;
-  status?: string;
+  health: "healthy" | "degraded" | "down";
+  services: { name: string; containers: { id: string; state: ContainerState; health: ContainerHealth }[] }[];
 }
 
-const stateTone = (s: string | null | undefined): Tone =>
-  s === "running" || s === "healthy" || s === "reachable" ? "success" : s === "exited" || s === "unhealthy" || s === "unreachable" || s === "dead" ? "error" : s === "restarting" || s === "starting" || s === "paused" ? "warning" : "neutral";
+const stateTone = (s: string): Tone =>
+  s === "running" || s === "healthy"
+    ? "success"
+    : s === "exited" || s === "unhealthy" || s === "dead" || s === "down"
+      ? "error"
+      : s === "restarting" || s === "starting" || s === "paused" || s === "degraded"
+        ? "warning"
+        : "neutral";
 
 export function Infra() {
   const [servers, reloadServers] = useObserved((s) => api.infra<ServerSummary[]>("servers", s), []);
@@ -66,12 +82,12 @@ export function Infra() {
               <div role="tablist" aria-label="Servers" className="flex flex-wrap gap-gutter-xs">
                 {list.map((s) => (
                   <button key={s.id} role="tab" type="button" aria-selected={s.id === serverId} onClick={() => setPicked(s.id)} className={`flex items-center gap-gutter-xs px-gutter-md py-1.5 rounded border font-label text-label-md ${s.id === serverId ? "border-primary bg-surface-container-lowest" : "border-outline-variant hover:bg-surface-container"}`}>
-                    {s.name ?? s.id}
-                    <Badge tone={stateTone(s.reachability)} dot>{s.reachability ?? "unknown"}</Badge>
+                    {s.displayName}
+                    <Badge tone={s.reachable ? "success" : "error"} dot>{s.reachable ? "reachable" : "unreachable"}</Badge>
                   </button>
                 ))}
               </div>
-              {serverId && <ServerPanel key={serverId} serverId={serverId} />}
+              {serverId && <ServerPanel key={serverId} server={list.find((x) => x.id === serverId)!} />}
             </>
           )}
         </>
@@ -80,7 +96,8 @@ export function Infra() {
   );
 }
 
-function ServerPanel({ serverId }: { serverId: string }) {
+function ServerPanel({ server }: { server: ServerSummary }) {
+  const serverId = server.id;
   const id = encodeURIComponent(serverId);
   const [metrics, reloadMetrics] = useObserved((s) => api.infra<HostMetrics>(`servers/${id}/metrics`, s), [serverId]);
   const [containers, reloadContainers] = useObserved((s) => api.infra<ContainerSummary[]>(`containers?serverId=${id}`, s), [serverId]);
@@ -105,38 +122,60 @@ function ServerPanel({ serverId }: { serverId: string }) {
         {metrics.state === "ready" && (
           <>
             <ObservedMeta o={metrics.observed} />
-            <dl className="mt-gutter-md grid grid-cols-2 gap-gutter-sm font-body text-body-sm">
-              <Metric label="CPU" value={num(m?.cpuPercent, "%", 0)} />
-              <Metric label="Load (1m)" value={num(m?.load1, "", 2)} />
-              <Metric label="Memory" value={m?.memoryUsedBytes != null || m?.memoryTotalBytes != null ? `${bytes(m?.memoryUsedBytes)} / ${bytes(m?.memoryTotalBytes)}` : "Unknown"} />
-              <Metric label="Disk" value={m?.diskUsedBytes != null || m?.diskTotalBytes != null ? `${bytes(m?.diskUsedBytes)} / ${bytes(m?.diskTotalBytes)}` : "Unknown"} />
-              <Metric label="Uptime" value={m?.uptimeSeconds != null ? relativeTime(new Date(Date.now() - m.uptimeSeconds * 1000).toISOString()).replace(" ago", "") : "Unknown"} />
-            </dl>
+            <p className="font-mono text-mono-sm text-on-surface-variant mt-gutter-xs">
+              {server.hostname ?? "hostname unknown"} · {server.os ?? "OS unknown"} · via {server.transport}
+            </p>
+            {!server.capabilities.hostMetrics ? (
+              <p className="font-body text-body-sm text-on-surface-variant mt-gutter-md">Host metrics are not enabled on this bridge.</p>
+            ) : (
+              <dl className="mt-gutter-md grid grid-cols-2 gap-gutter-sm font-body text-body-sm">
+                <Metric label="CPU" value={num(m?.cpu.usagePercent, "%", 0)} hint={m && m.cpu.usagePercent === null ? "needs a second sample" : undefined} />
+                <Metric label="Load 1 / 5 / 15" value={m ? `${num(m.cpu.load1, "", 2)} / ${num(m.cpu.load5, "", 2)} / ${num(m.cpu.load15, "", 2)}` : "Unknown"} />
+                <Metric label="Memory used" value={m?.memory.usedPercent != null ? `${num(m.memory.usedPercent, "%", 0)} of ${bytes(m.memory.totalBytes)}` : "Unknown"} />
+                <Metric label="Uptime" value={m?.uptimeSeconds != null ? duration(m.uptimeSeconds * 1000) : "Unknown"} />
+                <Metric label="Cores" value={num(m?.cpu.logicalCores)} />
+                <Metric label="OOM kills since boot" value={num(m?.oomKillsSinceBoot)} />
+              </dl>
+            )}
+            {m && m.filesystems.length > 0 && (
+              <ul className="mt-gutter-md flex flex-col gap-gutter-xs">
+                {m.filesystems.map((f) => (
+                  <li key={f.mountPoint} className="flex items-center justify-between gap-gutter-sm font-mono text-mono-sm">
+                    <span className="truncate">{f.mountPoint}</span>
+                    <span className={`tabular-nums ${f.usedPercent != null && f.usedPercent >= 90 ? "text-error" : "text-on-surface-variant"}`}>
+                      {num(f.usedPercent, "%", 0)} of {bytes(f.totalBytes)}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
           </>
         )}
       </Card>
       <Card className="p-gutter-lg lg:col-span-2">
         <h2 className="font-title text-title-md mb-gutter-sm">Containers</h2>
+        {!server.capabilities.docker && <p className="font-body text-body-sm text-on-surface-variant">Docker is not enabled on this bridge.</p>}
         {containers.state === "loading" && <Loading />}
         {containers.state === "error" && <ErrorState error={containers.error} onRetry={reloadContainers} what="containers" />}
         {containers.state === "ready" && (
           <>
             <ObservedMeta o={containers.observed} />
-            {!containers.data?.length ? (
+            {containers.observed.capability !== "supported" && !containers.data?.length ? null : !containers.data?.length ? (
               <StateBox icon="deployed_code" title="No containers reported" />
             ) : (
               <div className="overflow-x-auto mt-gutter-sm">
                 <table className="w-full text-start font-body text-body-sm">
                   <thead className="font-label text-label-sm text-on-surface-variant">
-                    <tr><th className="text-start py-1">Name</th><th className="text-start">Image</th><th className="text-start">State</th><th className="text-start">Health</th></tr>
+                    <tr><th className="text-start py-1">Name</th><th className="text-start">Image</th><th className="text-start">State</th><th className="text-start">Health</th><th className="text-start">Stack</th></tr>
                   </thead>
                   <tbody>
                     {containers.data.map((c) => (
                       <tr key={c.id} className="border-t border-outline-variant">
-                        <td className="py-1.5 font-mono text-mono-sm">{c.name ?? c.id.slice(0, 12)}</td>
-                        <td className="font-mono text-mono-sm text-on-surface-variant truncate max-w-48">{c.image ?? "Unknown"}</td>
-                        <td><Badge tone={stateTone(c.state)} dot>{c.state ?? "unknown"}</Badge></td>
-                        <td>{c.health ? <Badge tone={stateTone(c.health)}>{c.health}</Badge> : <span className="text-on-surface-variant">none</span>}</td>
+                        <td className="py-1.5 font-mono text-mono-sm">{c.name}</td>
+                        <td className="font-mono text-mono-sm text-on-surface-variant truncate max-w-48" title={c.image}>{c.image}</td>
+                        <td><Badge tone={stateTone(c.state)} dot title={c.statusText}>{c.state}</Badge></td>
+                        <td>{c.health === "none" ? <span className="text-on-surface-variant">no check</span> : <Badge tone={stateTone(c.health)}>{c.health}</Badge>}</td>
+                        <td className="font-mono text-mono-sm text-on-surface-variant">{c.labels.composeProject ?? "—"}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -153,15 +192,18 @@ function ServerPanel({ serverId }: { serverId: string }) {
         {stacks.state === "ready" && (
           <>
             <ObservedMeta o={stacks.observed} />
-            {!stacks.data?.length ? (
+            {stacks.observed.capability !== "supported" && !stacks.data?.length ? null : !stacks.data?.length ? (
               <StateBox icon="stacks" title="No compose stacks reported" />
             ) : (
               <ul className="mt-gutter-sm grid gap-gutter-sm sm:grid-cols-2 lg:grid-cols-3">
                 {stacks.data.map((s) => (
-                  <li key={s.name} className="rounded border border-outline-variant p-gutter-sm flex items-center justify-between gap-gutter-xs">
-                    <span className="font-mono text-mono-md truncate">{s.name}</span>
+                  <li key={s.name} className="rounded border border-outline-variant p-gutter-sm flex flex-col gap-gutter-xs">
+                    <div className="flex items-center justify-between gap-gutter-xs">
+                      <span className="font-mono text-mono-md truncate">{s.name}</span>
+                      <Badge tone={stateTone(s.health)} dot>{s.health}</Badge>
+                    </div>
                     <span className="font-label text-label-sm text-on-surface-variant tabular-nums">
-                      {num(s.running)} / {num(s.services)} running
+                      {s.services.filter((v) => v.containers.some((c) => c.state === "running")).length} of {s.services.length} services running
                     </span>
                   </li>
                 ))}
@@ -174,11 +216,12 @@ function ServerPanel({ serverId }: { serverId: string }) {
   );
 }
 
-function Metric({ label, value }: { label: string; value: string }) {
+function Metric({ label, value, hint }: { label: string; value: string; hint?: string | undefined }) {
   return (
     <div>
       <dt className="font-label text-label-sm text-on-surface-variant">{label}</dt>
-      <dd className={`font-mono text-mono-md tabular-nums ${value === "Unknown" ? "text-on-surface-variant" : ""}`}>{value}</dd>
+      <dd className={`font-mono text-mono-md tabular-nums ${value.startsWith("Unknown") ? "text-on-surface-variant" : ""}`}>{value}</dd>
+      {hint && <dd className="font-label text-label-sm text-on-surface-variant">{hint}</dd>}
     </div>
   );
 }

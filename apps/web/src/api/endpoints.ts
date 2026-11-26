@@ -27,5 +27,8 @@ export const api = {
   brainDoc: <T>(pid: string, docId: string, signal?: AbortSignal) =>
     getObserved<T>(`/api/projects/${seg(pid)}/brain/${seg(docId)}`, signal),
 
+  /** Owner-only. Reads the project's workspace source read-only. */
+  importBrain: (pid: string, sourceIndex = 0) => post<unknown>(`/api/projects/${seg(pid)}/brain/import`, { sourceIndex }).then((r) => r.data),
+
   infra: <T>(path: string, signal?: AbortSignal) => getObserved<T>(`/api/infra/${path}`, signal),
 };

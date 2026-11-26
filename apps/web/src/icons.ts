@@ -9,6 +9,6 @@ export const ICONS = [
   "description", "dns", "dock_to_left", "edit", "error", "explore_off", "flag", "folder", "folder_managed",
   "folder_open", "format_textdirection_r_to_l", "forum", "help", "info", "light_mode", "link", "link_off",
   "local_shipping", "lock", "logout", "menu_book", "monitoring", "pending_actions", "play_arrow", "report",
-  "search_off", "send", "sensors", "speaker_notes_off", "stacks", "terminal",
+  "search_off", "send", "sensors", "speaker_notes_off", "stacks", "sync", "terminal",
 ] as const;
 export type IconName = (typeof ICONS)[number];

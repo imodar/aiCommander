@@ -69,6 +69,7 @@ function CreateProject({ onDone }: { onDone: () => void }) {
   const [slug, setSlug] = useState("");
   const [slugTouched, setSlugTouched] = useState(false);
   const [description, setDescription] = useState("");
+  const [source, setSource] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const effectiveSlug = slugTouched ? slug : slugify(name);
@@ -78,7 +79,9 @@ function CreateProject({ onDone }: { onDone: () => void }) {
     setBusy(true);
     setError(null);
     try {
-      const p = await api.createProject({ name: name.trim(), slug: effectiveSlug, ...(description.trim() ? { description: description.trim() } : {}) });
+      const p = await api.createProject({ name: name.trim(), slug: effectiveSlug, ...(description.trim() ? { description: description.trim() } : {}),
+        sourceRefs: source.trim() ? [{ kind: "workspace", uri: source.trim(), readOnly: true }] : [],
+      });
       onDone();
       nav(`/p/${encodeURIComponent(p.id)}/chat`);
     } catch (err) {
@@ -103,6 +106,11 @@ function CreateProject({ onDone }: { onDone: () => void }) {
         <label className="flex flex-col gap-gutter-xs sm:col-span-2">
           <span className="font-label text-label-md">Description (optional)</span>
           <textarea className={input} rows={2} maxLength={2000} value={description} onChange={(e) => setDescription(e.target.value)} />
+        </label>
+        <label className="flex flex-col gap-gutter-xs sm:col-span-2">
+          <span className="font-label text-label-md">Workspace source (optional, read-only)</span>
+          <input className={`${input} font-mono`} maxLength={2048} placeholder="/srv/checkouts/plusintranet" value={source} onChange={(e) => setSource(e.target.value)} />
+          <span className="font-body text-body-sm text-on-surface-variant">A checkout on the server under an allowed import root. It is only ever read, never written or executed.</span>
         </label>
         {error && <p role="alert" className="sm:col-span-2 font-body text-body-sm text-error">{error}</p>}
         <div className="sm:col-span-2 flex justify-end gap-gutter-sm">

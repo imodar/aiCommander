@@ -1,31 +1,37 @@
+import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
+import { ApiRequestError } from "../api/client";
 import { api } from "../api/endpoints";
-import { Badge, Card, ErrorState, Icon, Loading, ObservedMeta, PageHeader, StateBox } from "../components/ui";
+import { Badge, Button, Card, ErrorState, Icon, Loading, ObservedMeta, PageHeader, StateBox } from "../components/ui";
 import { bytes, relativeTime } from "../lib/format";
 import { useObserved } from "../lib/hooks";
 import { renderMarkdown } from "../lib/markdown";
 
 /*
- * Provisional view types. The backend publishes BrainIndex/BrainDocument in
- * packages/contracts/src/api.ts; switch to those once merged. Fields are
- * read defensively so a shape mismatch shows "unknown" instead of crashing.
+ * Mirrors BrainIndex/BrainDocument in packages/contracts/src/api.ts on
+ * feat/server-api. Switch to the shared import once that PR merges.
  */
-interface BrainDocRef {
+interface BrainDocMeta {
   id: string;
   path: string;
-  sha256?: string;
-  commit?: string;
-  bytes?: number;
-  title?: string;
-  applicability?: string;
-  importedAt?: string;
+  kind: string;
+  sourceSha256: string;
+  storedSha256: string;
+  bytes: number;
+  redactions: number;
+  applicability: "verified" | "unknown";
 }
 interface BrainIndex {
-  source?: { uri?: string; commit?: string };
-  documents: BrainDocRef[];
+  schemaVersion: 1;
+  source: { kind: "git" | "workspace"; uri: string; commit: string | null; branch: string | null };
+  importedAt: string;
+  importedBy: { kind: string; id: string; displayName?: string };
+  documents: BrainDocMeta[];
+  skipped: { path: string; reason: string }[];
 }
-interface BrainDocument extends BrainDocRef {
-  content: string;
+interface BrainDocument {
+  meta: BrainDocMeta;
+  markdown: string;
 }
 
 export function Brain() {
@@ -43,14 +49,24 @@ export function Brain() {
         <div className="grid gap-gutter-lg lg:grid-cols-3">
           <Card className={`${docId ? "hidden lg:block" : ""} p-gutter-md`}>
             <ObservedMeta o={index.observed} />
-            {index.data?.source?.uri && (
-              <p className="font-mono text-mono-sm text-on-surface-variant mt-gutter-sm break-all">
-                {index.data.source.uri}
-                {index.data.source.commit && ` @ ${index.data.source.commit.slice(0, 12)}`}
-              </p>
+            {index.data && (
+              <div className="mt-gutter-sm flex flex-col gap-gutter-xs">
+                <p className="font-mono text-mono-sm text-on-surface-variant break-all">
+                  {index.data.source.uri}
+                  {index.data.source.branch && ` (${index.data.source.branch})`}
+                  {index.data.source.commit && ` @ ${index.data.source.commit.slice(0, 12)}`}
+                </p>
+                <p className="font-label text-label-sm text-on-surface-variant">
+                  Imported {relativeTime(index.data.importedAt)} by {index.data.importedBy.displayName ?? index.data.importedBy.id} · {docs.length} documents
+                  {index.data.skipped.length > 0 && ` · ${index.data.skipped.length} skipped`}
+                </p>
+              </div>
             )}
+            <ImportButton projectId={projectId} onDone={reload} hasImport={!!index.data} />
             {docs.length === 0 ? (
-              <StateBox icon="menu_book" title="Nothing imported">No Markdown instructions have been imported for this project yet.</StateBox>
+              <StateBox icon="menu_book" title="Nothing imported">
+                No Markdown instructions have been imported for this project yet. Import reads the project's workspace source read-only.
+              </StateBox>
             ) : (
               <ul className="mt-gutter-md flex flex-col gap-0.5">
                 {docs.map((d) => (
@@ -61,7 +77,8 @@ export function Brain() {
                       className={`flex items-center gap-gutter-xs px-gutter-sm py-1.5 rounded font-mono text-mono-sm ${d.id === docId ? "bg-primary text-on-primary" : "hover:bg-surface-container"}`}
                     >
                       <Icon name="description" size={16} />
-                      <span className="truncate">{d.path}</span>
+                      <span className="truncate flex-1">{d.path}</span>
+                      {d.redactions > 0 && <Icon name="lock" size={14} />}
                     </Link>
                   </li>
                 ))}
@@ -77,28 +94,54 @@ export function Brain() {
   );
 }
 
+function ImportButton({ projectId, onDone, hasImport }: { projectId: string; onDone: () => void; hasImport: boolean }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  async function run() {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.importBrain(projectId);
+      onDone();
+    } catch (e) {
+      setError(e instanceof ApiRequestError ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <div className="mt-gutter-sm flex flex-col gap-gutter-xs">
+      <Button onClick={() => void run()} disabled={busy}>
+        <Icon name="sync" /> {busy ? "Importing…" : hasImport ? "Re-import" : "Import instructions"}
+      </Button>
+      {error && <p role="alert" className="font-body text-body-sm text-error">{error}</p>}
+    </div>
+  );
+}
+
 function Doc({ projectId, docId, back }: { projectId: string; docId: string; back: string }) {
   const [doc, reload] = useObserved((s) => api.brainDoc<BrainDocument>(projectId, docId, s), [projectId, docId]);
   if (doc.state === "loading") return <Loading />;
   if (doc.state === "error") return <ErrorState error={doc.error} onRetry={reload} what="document" />;
   const d = doc.data;
   if (!d) return <Card><StateBox icon="help" title="Document unavailable"><ObservedMeta o={doc.observed} /></StateBox></Card>;
+  const m = d.meta;
   return (
     <Card className="p-gutter-lg">
       <Link to={back} className="lg:hidden inline-flex items-center gap-gutter-xs font-label text-label-md text-primary mb-gutter-sm">
         <Icon name="arrow_back" className="flip-rtl" /> All documents
       </Link>
-      <h2 className="font-mono text-mono-md break-all">{d.path}</h2>
+      <h2 className="font-mono text-mono-md break-all">{m.path}</h2>
       <div className="flex flex-wrap gap-gutter-xs mt-gutter-xs mb-gutter-sm">
         <Badge tone="neutral">read-only</Badge>
-        <Badge tone={d.applicability === "verified" ? "success" : "warning"}>applicability {d.applicability ?? "unknown"}</Badge>
-        {d.sha256 && <Badge>sha256 {d.sha256.slice(0, 12)}…</Badge>}
-        {d.commit && <Badge>commit {d.commit.slice(0, 10)}</Badge>}
-        {d.bytes !== undefined && <Badge>{bytes(d.bytes)}</Badge>}
-        {d.importedAt && <Badge>imported {relativeTime(d.importedAt)}</Badge>}
+        <Badge>{m.kind}</Badge>
+        <Badge tone={m.applicability === "verified" ? "success" : "warning"}>applicability {m.applicability}</Badge>
+        <Badge title={m.sourceSha256}>sha256 {m.sourceSha256.slice(0, 12)}…</Badge>
+        <Badge>{bytes(m.bytes)}</Badge>
+        {m.redactions > 0 && <Badge tone="warning">{m.redactions} secret{m.redactions === 1 ? "" : "s"} redacted</Badge>}
       </div>
       <ObservedMeta o={doc.observed} />
-      <article className="prose-ac mt-gutter-md" dangerouslySetInnerHTML={{ __html: renderMarkdown(d.content) }} />
+      <article className="prose-ac mt-gutter-md" dangerouslySetInnerHTML={{ __html: renderMarkdown(d.markdown) }} />
     </Card>
   );
 }
