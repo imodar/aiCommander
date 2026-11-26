@@ -579,6 +579,37 @@ describe("revocation and upgrade (Codex review round 3)", () => {
     expect(h.audit.some((e) => e.type === "oauth.token_revoked")).toBe(true);
   });
 
+  it("a forged family token revokes nothing, from another client or the same one (issue 6)", async () => {
+    const h = await start();
+    const a = await fullGrant(h.base);
+    const b = await fullGrant(h.base);
+    const family = a.tokens.refresh_token.split(".")[0]!;
+    const forged = `${family}.${randomBytes(32).toString("base64url")}`;
+    const revokeAs = (client: Record<string, any>, tok: string) =>
+      fetch(`${h.base}/revoke`, {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ client_id: client.client_id, client_secret: client.client_secret, token: tok }),
+      });
+    // Another client: neither /revoke nor /token with A's family id touches A's grant.
+    expect((await revokeAs(b.client, forged)).status).toBe(200);
+    expect((await revokeAs(b.client, a.tokens.refresh_token)).status).toBe(200);
+    expect((await token(h.base, b.client, { grant_type: "refresh_token", refresh_token: forged })).status).toBe(400);
+    // The same client with an invented suffix: invalid, not a replay.
+    expect((await revokeAs(a.client, forged)).status).toBe(200);
+    expect((await token(h.base, a.client, { grant_type: "refresh_token", refresh_token: forged })).status).toBe(400);
+    expect(h.audit.some((e) => e.type === "oauth.refresh_reuse_detected" || e.type === "oauth.token_revoked")).toBe(false);
+    expect((await fetch(`${h.base}/mcp`, { method: "POST", headers: { authorization: `Bearer ${a.tokens.access_token}` } })).status).not.toBe(401);
+    const r1 = await token(h.base, a.client, { grant_type: "refresh_token", refresh_token: a.tokens.refresh_token });
+    expect(r1.status).toBe(200);
+    // A genuinely issued, rotated token is still recognized as a replay after many rotations.
+    let cur = r1.json.refresh_token as string;
+    for (let i = 0; i < 5; i++) cur = (await token(h.base, a.client, { grant_type: "refresh_token", refresh_token: cur })).json.refresh_token;
+    expect((await token(h.base, a.client, { grant_type: "refresh_token", refresh_token: a.tokens.refresh_token })).status).toBe(400);
+    expect(h.audit.some((e) => e.type === "oauth.refresh_reuse_detected")).toBe(true);
+    expect((await token(h.base, a.client, { grant_type: "refresh_token", refresh_token: cur })).status).toBe(400);
+  });
+
   it("revokes pre-family grants on load so they do not show as connected", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "aic-mcp-"));
     const key = randomBytes(32);
