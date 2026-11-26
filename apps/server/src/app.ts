@@ -3,6 +3,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import cookie from "@fastify/cookie";
 import { LoginRequest, type MeResponse, nowTimestamp } from "@aicommander/contracts";
 import type { CommanderStore } from "@aicommander/filestore";
+import { type Advisor, type Orchestrator, Relay } from "@aicommander/relay";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import { parseHash, verifyPassword } from "./auth/password";
 import { ownerPrincipal, type Principal, type Scope, ServicePrincipals } from "./auth/principals";
@@ -29,6 +30,8 @@ export interface AppDeps {
   /** Overridable for tests. */
   now?: () => number;
   sseHeartbeatMs?: number;
+  /** Advisor and orchestrator runtimes. When given, owner chat to the advisor goes through the relay. */
+  advisorRuntimes?: { advisor: Advisor; orchestrator: Orchestrator } | undefined;
 }
 
 export interface AppContext {
@@ -39,6 +42,8 @@ export interface AppContext {
   brain: BrainService;
   sessions: SessionStore;
   sseHeartbeatMs: number;
+  /** Advisor relay, or null when no advisor runtimes are configured. */
+  relay: Relay | null;
   requireScope(req: FastifyRequest, scope: Scope): Principal;
   /** Resolves the signed-in owner from a raw Cookie header without extending the session (for mounted sub-apps). */
   ownerFromCookieHeader(header: string | undefined): { id: string; displayName?: string } | null;
@@ -216,7 +221,19 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
   });
 
   const bus = new ChangeBus();
+  const relay = deps.advisorRuntimes ? new Relay(notifyingStore(store, bus), deps.advisorRuntimes.advisor, deps.advisorRuntimes.orchestrator) : null;
+  if (relay) {
+    // Hops interrupted by a previous crash or restart become "unknown" and are never re-sent.
+    for (const project of await store.listProjects()) {
+      for (const session of await store.listSessions(project.id)) {
+        if (session.status === "closed") continue;
+        const changed = await relay.reconcile(project.id, session.id);
+        if (changed.length) bus.notify(project.id);
+      }
+    }
+  }
   const ctx: AppContext = {
+    relay,
     config,
     store,
     bus,
@@ -235,4 +252,21 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
   };
   registerApiRoutes(app, ctx);
   return { app, ctx };
+}
+
+const RELAY_WRITES = new Set(["appendMessage", "setDeliveryState", "bindRuntime"]);
+
+/** The relay writes to the store directly; this view pushes each of its writes to live event streams. */
+function notifyingStore(store: CommanderStore, bus: ChangeBus): CommanderStore {
+  return new Proxy(store, {
+    get(target, prop, receiver) {
+      const v = Reflect.get(target, prop, receiver);
+      if (typeof prop !== "string" || !RELAY_WRITES.has(prop) || typeof v !== "function") return typeof v === "function" ? v.bind(target) : v;
+      return async (...args: unknown[]) => {
+        const r = await (v as (...a: unknown[]) => Promise<unknown>).apply(target, args);
+        bus.notify(args[0] as Parameters<ChangeBus["notify"]>[0]);
+        return r;
+      };
+    },
+  });
 }

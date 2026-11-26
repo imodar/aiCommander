@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { CommanderStore } from "@aicommander/filestore";
 import type { FastifyInstance } from "fastify";
-import { buildApp, type AppContext } from "../src/app";
+import { type AppDeps, buildApp, type AppContext } from "../src/app";
 import { hashPassword } from "../src/auth/password";
 import { newServiceToken, ServicePrincipals } from "../src/auth/principals";
 import type { ServerConfig } from "../src/config";
@@ -28,6 +28,7 @@ export async function startServer(opts: {
   config?: Partial<ServerConfig>;
   principals?: (tokens: Record<string, string>) => unknown[];
   sseHeartbeatMs?: number;
+  advisorRuntimes?: AppDeps["advisorRuntimes"];
   /** Registers extra routes/mounts before the app boots. */
   setup?: (t: { app: FastifyInstance; ctx: AppContext; store: CommanderStore }) => Promise<void> | void;
 } = {}): Promise<TestServer> {
@@ -56,7 +57,7 @@ export async function startServer(opts: {
   const tokens: Record<string, string> = {};
   const principals = opts.principals ? ServicePrincipals.fromJson(opts.principals(tokens)) : ServicePrincipals.empty();
   const clock = { t: Date.now() };
-  const { app, ctx } = await buildApp({ config, store, principals, now: () => clock.t, sseHeartbeatMs: opts.sseHeartbeatMs ?? 15_000 });
+  const { app, ctx } = await buildApp({ config, store, principals, now: () => clock.t, sseHeartbeatMs: opts.sseHeartbeatMs ?? 15_000, advisorRuntimes: opts.advisorRuntimes });
   await opts.setup?.({ app, ctx, store });
   await app.ready();
   return {

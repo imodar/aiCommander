@@ -1,5 +1,6 @@
 import { CommanderStore, isStoreError } from "@aicommander/filestore";
 import { InfraMonitor, loadInfraConfig } from "@aicommander/monitoring";
+import { type Advisor, ClaudeCliAdvisor, ClaudeCliOrchestrator, ClaudeOrchestrator, CodexAdvisor, OpenAIAdvisor, type Orchestrator } from "@aicommander/relay";
 import { buildApp } from "./app";
 import { registerStatic } from "./http/static";
 import { registerInfra } from "./integrations/infra";
@@ -13,7 +14,11 @@ async function main(): Promise<void> {
   const store = await CommanderStore.open(config.dataRoot);
   const r = store.report;
   const principals = config.servicePrincipalsFile ? await ServicePrincipals.load(config.servicePrincipalsFile) : ServicePrincipals.empty();
-  const { app, ctx } = await buildApp({ config, store, principals });
+  const advisorRuntimes = runtimesFromEnv(process.env);
+  const { app, ctx } = await buildApp({ config, store, principals, advisorRuntimes });
+  if (advisorRuntimes) {
+    app.log.info({ advisor: advisorRuntimes.advisor.status(), orchestrator: advisorRuntimes.orchestrator.status() }, "advisor relay enabled; the orchestrator is a local Claude Code session started by Commander");
+  }
 
   const monitor = config.infraConfigFile ? new InfraMonitor({ servers: await loadInfraConfig(config.infraConfigFile) }) : null;
   registerInfra(app, ctx, monitor);
@@ -80,3 +85,21 @@ main().catch((e: unknown) => {
   }
   process.exit(1);
 });
+
+/**
+ * AICOMMANDER_ADVISOR: claude (the owner's signed-in Claude Code CLI, no tools), codex (the owner's signed-in Codex CLI),
+ * openai (API key), or unset/off.
+ * AICOMMANDER_ORCHESTRATOR: cli (default, the owner's signed-in Claude Code CLI) or sdk (API key).
+ * Adapter settings come from their own variables (docs/RELAY.md).
+ */
+function runtimesFromEnv(env: NodeJS.ProcessEnv): { advisor: Advisor; orchestrator: Orchestrator } | undefined {
+  const a = env.AICOMMANDER_ADVISOR ?? "off";
+  if (a === "off" || a === "") return undefined;
+  if (a !== "claude" && a !== "codex" && a !== "openai") throw new Error(`AICOMMANDER_ADVISOR must be claude, codex, openai or off, not ${a}`);
+  const o = env.AICOMMANDER_ORCHESTRATOR ?? "cli";
+  if (o !== "cli" && o !== "sdk") throw new Error(`AICOMMANDER_ORCHESTRATOR must be cli or sdk, not ${o}`);
+  return {
+    advisor: a === "claude" ? ClaudeCliAdvisor.fromEnv(env) : a === "codex" ? CodexAdvisor.fromEnv(env) : OpenAIAdvisor.fromEnv(env),
+    orchestrator: o === "cli" ? ClaudeCliOrchestrator.fromEnv(env) : ClaudeOrchestrator.fromEnv(env),
+  };
+}

@@ -62,7 +62,9 @@ Set these through the deployment's secret store. Never put them in the repositor
 | `CODEX_ADVISOR_WORKDIR` | yes (Codex) | Read-only working directory for the advisor |
 | `CODEX_PATH` | no | Owner's `codex` binary; defaults to the SDK's bundled CLI |
 | `CODEX_ADVISOR_MODEL` | no | Defaults to the CLI's configured model |
-| `COMMANDER_ADVISOR` | no | `codex` (default) or `openai` |
+| `COMMANDER_ADVISOR` | no | `codex` (default), `claude` or `openai` |
+| `CLAUDE_ADVISOR_WORKDIR` | no | Working directory for the Claude advisor process (it has no tools); defaults to `CLAUDE_ORCHESTRATOR_WORKDIR` |
+| `CLAUDE_ADVISOR_MODEL` | no | Defaults to the CLI's own model |
 | `OPENAI_API_KEY` | only for `openai` | OpenAI Platform key (project-scoped, with a spend limit) |
 | `OPENAI_ADVISOR_MODEL` | only for `openai` | Responses API model id. No default: it depends on the account. |
 | `COMMANDER_ORCHESTRATOR` | no | `cli` (default, owner's Claude Code login) or `sdk` (Agent SDK + API key) |
@@ -72,9 +74,13 @@ Set these through the deployment's secret store. Never put them in the repositor
 | `ANTHROPIC_API_KEY` | only for `sdk` | Anthropic Console key (dedicated workspace with a spend limit) |
 | `CLAUDE_ORCHESTRATOR_CONFIG_DIR` | only for `sdk` | Native session store for resume, for example `<data root>/runtimes/claude-code` (0700) |
 
+## Claude advisor
+
+`ClaudeCliAdvisor` runs the owner's `claude -p` with **no tools** (`--tools ""`) and an enforced reply schema (`--json-schema`, `{action, text}`), plus the same isolation flags as the orchestrator (no settings, hooks or MCP servers, no API key). It can only answer or ask the orchestrator through the relay. Its native session is bound under runtime `claude-advisor`, separate from the orchestrator's `claude-code` binding.
+
 ## In the server
 
-Set `AICOMMANDER_ADVISOR=codex` (or `openai`) to enable it; `AICOMMANDER_ORCHESTRATOR` is `cli` (default) or `sdk`. The adapters read the variables above. Then an owner `chat` message in an **open** session that names no recipient, or only the advisor, goes through the relay: `POST …/messages` answers `201` as soon as the owner's message is stored, the advisor and orchestrator hops follow over the session's event stream, and a second message while one is running gets `409`. Messages to other recipients, and messages in paused sessions, take the plain store path. On startup the server reconciles every non-closed session (interrupted hops become `unknown`, never re-sent).
+Set `AICOMMANDER_ADVISOR=claude` (the owner's Claude Code login, for Claude-only setups), `codex` or `openai` to enable it; `AICOMMANDER_ORCHESTRATOR` is `cli` (default) or `sdk`. The adapters read the variables above. Then an owner `chat` message in an **open** session that names no recipient, or only the advisor, goes through the relay: `POST …/messages` answers `201` as soon as the owner's message is stored, the advisor and orchestrator hops follow over the session's event stream, and a second message while one is running gets `409`. Messages to other recipients, and messages in paused sessions, take the plain store path. On startup the server reconciles every non-closed session (interrupted hops become `unknown`, never re-sent).
 
 ## Live check
 
