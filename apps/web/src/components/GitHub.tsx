@@ -1,9 +1,11 @@
 import type { GitHubCheckSummary, GitHubPull } from "@aicommander/contracts";
-import { useState } from "react";
+import { type FormEvent, type ReactNode, useState } from "react";
+import { Link } from "react-router-dom";
+import { ApiRequestError } from "../api/client";
 import { api } from "../api/endpoints";
 import { relativeTime } from "../lib/format";
 import { useObserved } from "../lib/hooks";
-import { Badge, Card, ErrorState, Icon, Loading, type Tone } from "./ui";
+import { Badge, Button, Card, ErrorState, Icon, Loading, type Tone } from "./ui";
 
 const checkTone: Record<GitHubCheckSummary["state"], Tone> = { success: "success", failure: "error", pending: "warning", neutral: "neutral", none: "neutral" };
 const checkLabel: Record<GitHubCheckSummary["state"], string> = { success: "checks pass", failure: "checks fail", pending: "checks running", neutral: "checks neutral", none: "no checks" };
@@ -14,7 +16,7 @@ export function Checks({ c }: { c: GitHubCheckSummary | undefined | null }) {
   return <Badge tone={checkTone[c.state]} dot {...(title ? { title } : {})}>{checkLabel[c.state]}{c.total ? ` (${c.total})` : ""}</Badge>;
 }
 
-export function PullList({ pulls }: { pulls: GitHubPull[] }) {
+export function PullList({ pulls, actions }: { pulls: GitHubPull[]; actions?: (p: GitHubPull) => ReactNode }) {
   if (!pulls.length) return <p className="font-body text-body-sm text-on-surface-variant">No open pull requests.</p>;
   return (
     <ul className="flex flex-col divide-y divide-outline-variant">
@@ -28,6 +30,7 @@ export function PullList({ pulls }: { pulls: GitHubPull[] }) {
             <Checks c={p.checks} />
             <span className="font-label text-label-sm text-on-surface-variant">{p.author}, {relativeTime(p.updatedAt)}</span>
           </span>
+          {actions && <div className="basis-full">{actions(p)}</div>}
         </li>
       ))}
     </ul>
@@ -97,7 +100,7 @@ export function GitHubConnection() {
         </div>
       )}
       <p className="font-label text-label-sm text-on-surface-variant border-t border-outline-variant pt-gutter-xs">
-        Read-only. Merges and other writes go through the Approval Center, and GitHub's own reviews, rules and checks stay in charge.
+        Read-only here. Merges, comments and new pull requests go through the Approval Center, and GitHub's own reviews, rules and checks stay in charge.
       </p>
     </Card>
   );
@@ -125,9 +128,73 @@ export function ProjectRepoPanel({ projectId }: { projectId: string }) {
       {d && (
         <>
           <a href={d.repo.htmlUrl} target="_blank" rel="noreferrer noopener" className="font-body text-body-md text-primary">{d.repo.fullName}</a>
-          <PullList pulls={d.pulls} />
+          <PullList pulls={d.pulls} actions={(p) => <RequestWrite projectId={projectId} repo={d.repo.fullName} pull={p} />} />
+          <p className="font-label text-label-sm text-on-surface-variant">Requests go to the Approval Center. Nothing is written to GitHub until you approve and run it there.</p>
         </>
       )}
     </Card>
+  );
+}
+
+/** Asks for a GitHub write on one pull request. It only creates an approval request; nothing is written here. */
+function RequestWrite({ projectId, repo, pull }: { projectId: string; repo: string; pull: GitHubPull }) {
+  const [mode, setMode] = useState<null | "merge" | "comment">(null);
+  const [method, setMethod] = useState<"squash" | "merge" | "rebase">("squash");
+  const [body, setBody] = useState("");
+  const [state, setState] = useState<{ busy: boolean; error: string | null; sent: boolean }>({ busy: false, error: null, sent: false });
+  const input = "px-gutter-sm py-gutter-xs rounded bg-surface-container-lowest border border-outline-variant font-body text-body-md";
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    setState({ busy: true, error: null, sent: false });
+    try {
+      await api.requestApproval(
+        projectId,
+        mode === "merge"
+          ? { action: "github.pr.merge", target: `github:${repo}#${pull.number}`, args: { method }, revision: pull.headSha, risk: "high", reason: `Merge #${pull.number} (${pull.title.slice(0, 200)}) with ${method}` }
+          : { action: "github.pr.comment", target: `github:${repo}#${pull.number}`, args: { body }, risk: "low", reason: `Comment on #${pull.number}` },
+      );
+      setState({ busy: false, error: null, sent: true });
+      setMode(null);
+      setBody("");
+    } catch (err) {
+      setState({ busy: false, error: err instanceof ApiRequestError ? err.error.message : String(err), sent: false });
+    }
+  };
+  return (
+    <div className="flex flex-col gap-gutter-xs pt-gutter-xs">
+      {mode === null && (
+        <div className="flex flex-wrap items-center gap-gutter-xs">
+          <Button onClick={() => setMode("merge")}><Icon name="merge" /> Request merge</Button>
+          <Button onClick={() => setMode("comment")}><Icon name="add_comment" /> Request comment</Button>
+          {state.sent && (
+            <span className="font-label text-label-sm text-on-surface-variant">
+              Sent to the <Link className="text-primary hover:underline" to={`/p/${encodeURIComponent(projectId)}/approvals`}>Approval Center</Link>.
+            </span>
+          )}
+        </div>
+      )}
+      {mode !== null && (
+        <form className="flex flex-wrap items-end gap-gutter-xs" onSubmit={(e) => void submit(e)}>
+          {mode === "merge" ? (
+            <label className="flex flex-col gap-gutter-xs">
+              <span className="font-label text-label-sm text-on-surface-variant">Merge method (head {pull.headSha.slice(0, 7)})</span>
+              <select className={input} value={method} onChange={(e) => setMethod(e.target.value as "squash" | "merge" | "rebase")}>
+                <option value="squash">Squash</option>
+                <option value="merge">Merge commit</option>
+                <option value="rebase">Rebase</option>
+              </select>
+            </label>
+          ) : (
+            <label className="flex flex-col gap-gutter-xs grow">
+              <span className="font-label text-label-sm text-on-surface-variant">Comment</span>
+              <textarea className={input} rows={2} maxLength={10000} value={body} onChange={(e) => setBody(e.target.value)} />
+            </label>
+          )}
+          <Button type="submit" variant="primary" disabled={state.busy || (mode === "comment" && !body.trim())}>{state.busy ? "Sending…" : "Send for approval"}</Button>
+          <Button onClick={() => setMode(null)}>Cancel</Button>
+        </form>
+      )}
+      {state.error && <p role="alert" className="font-body text-body-sm text-error">{state.error}</p>}
+    </div>
   );
 }

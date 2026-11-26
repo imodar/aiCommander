@@ -4,6 +4,7 @@ import { z } from "zod";
 import type { AppContext } from "../app";
 import { canAccessProject } from "../auth/principals";
 import { HttpError } from "../http/errors";
+import { isGitHubAction, validateGitHubRequest } from "../github/executor";
 
 const ResultRequest = z.strictObject({ outcome: z.enum(["succeeded", "failed", "unknown"]), detail: z.string().max(2000).optional() });
 
@@ -57,7 +58,14 @@ export function registerApprovalRoutes(app: FastifyInstance, ctx: AppContext): v
   app.post("/api/projects/:pid/approvals", async (req, reply) => {
     const p = ctx.requireScope(req, "write");
     const { pid } = ids(req);
-    const a = await svc.create(pid, parse(CreateApprovalRequest, req.body), p.actor);
+    const body = parse(CreateApprovalRequest, req.body);
+    if (isGitHubAction(body.action) || body.action.startsWith("github.pr.")) {
+      // The executable GitHub actions (namespace github.pr.*) are checked up front, so the owner only ever approves a well-formed write on this project's repository.
+      const project = await ctx.store.getProject(pid);
+      if (!project) throw new HttpError(404, "not_found", "project not found");
+      validateGitHubRequest(project, body.action, body.target, body.args, body.revision);
+    }
+    const a = await svc.create(pid, body, p.actor);
     changed(pid);
     return reply.status(201).send(a);
   });
@@ -73,8 +81,10 @@ export function registerApprovalRoutes(app: FastifyInstance, ctx: AppContext): v
   app.post("/api/projects/:pid/approvals/:aid/consume", async (req) => {
     const p = ctx.requireScope(req, "write");
     const { pid, aid } = ids(req);
+    const body = parse(ConsumeApprovalRequest, req.body);
+    if (isGitHubAction(body.action)) throw new HttpError(409, "conflict", "GitHub actions run through POST .../execute, which writes to GitHub itself");
     try {
-      return await svc.consume(pid, aid!, parse(ConsumeApprovalRequest, req.body), p.actor);
+      return await svc.consume(pid, aid!, body, p.actor);
     } finally {
       changed(pid);
       ctx.bus.notify(pid); // the operation intent is in the project stream
@@ -89,5 +99,22 @@ export function registerApprovalRoutes(app: FastifyInstance, ctx: AppContext): v
     changed(pid);
     ctx.bus.notify(pid);
     return a;
+  });
+
+  /** Runs an approved GitHub action (merge, comment, open PR). Requester or owner; exactly once. */
+  app.post("/api/projects/:pid/approvals/:aid/execute", async (req) => {
+    const p = ctx.requireScope(req, "write");
+    const { pid, aid } = ids(req);
+    const project = await ctx.store.getProject(pid);
+    if (!project) throw new HttpError(404, "not_found", "project not found");
+    try {
+      const r = await ctx.githubExec.execute(pid, project, aid!, p.actor);
+      req.log.info({ audit: "github.write", projectId: pid, approvalId: aid, action: r.approval.action, target: r.approval.target, outcome: r.outcome, by: p.actor.id }, "approved GitHub write");
+      ctx.ownerEvents.emit({ type: "github.changed" });
+      return r;
+    } finally {
+      changed(pid);
+      ctx.bus.notify(pid);
+    }
   });
 }

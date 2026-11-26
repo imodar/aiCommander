@@ -79,6 +79,9 @@ export const Approval = z.strictObject({
   consumedBy: ActorRef.optional(),
   consumedAt: Timestamp.optional(),
   operationId: OperationId.optional(),
+  /** What the executor reported after acting. "unknown" is honest: it may or may not have happened. */
+  outcome: z.enum(["succeeded", "failed", "unknown"]).optional(),
+  outcomeDetail: z.string().optional(),
   invalidatedReason: z.string().optional(),
 });
 export type Approval = z.infer<typeof Approval>;

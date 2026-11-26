@@ -62,6 +62,7 @@ export async function startServer(opts: {
     runtimesFile: null,
     secretsDir: null,
     githubApiUrl: "https://api.github.com",
+    githubWrites: false,
     allowUntrustedFilesystem: true,
     ...opts.config,
   };

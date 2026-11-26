@@ -22,6 +22,34 @@ function who(a: { kind: string; id: string; displayName?: string | undefined } |
   return `${a.displayName ?? a.id} (${a.kind})`;
 }
 
+/** An approved GitHub action runs once, from here. The server re-reads GitHub first and refuses if the code moved. */
+function RunOnGitHub({ a, projectId, onChanged }: { a: Approval; projectId: string; onChanged: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<{ tone: "error" | "ok"; text: string } | null>(null);
+  const run = async () => {
+    setBusy(true);
+    setMsg(null);
+    try {
+      const r = await api.executeApproval(projectId, a.id);
+      setMsg({ tone: r.outcome === "succeeded" ? "ok" : "error", text: `${r.outcome}: ${r.detail}` });
+    } catch (e) {
+      setMsg({ tone: "error", text: e instanceof ApiRequestError ? e.error.message : String(e) });
+    } finally {
+      setBusy(false);
+      onChanged();
+    }
+  };
+  return (
+    <div className="flex flex-col gap-gutter-xs border-t border-outline-variant pt-gutter-sm">
+      <div>
+        <Button variant="primary" disabled={busy} onClick={() => void run()}><Icon name="send" /> {busy ? "Running on GitHub…" : "Run on GitHub now"}</Button>
+      </div>
+      <p className="font-label text-label-sm text-on-surface-variant">Runs once. If the pull request or branch changed since you approved, nothing is written and the approval becomes invalid.</p>
+      {msg && <p role={msg.tone === "error" ? "alert" : "status"} className={`font-body text-body-sm ${msg.tone === "error" ? "text-error" : ""}`}>{msg.text}</p>}
+    </div>
+  );
+}
+
 function ApprovalCard({ a, projectId, onChanged }: { a: Approval; projectId: string; onChanged: () => void }) {
   const now = useNow(30_000);
   const [note, setNote] = useState("");
@@ -86,6 +114,12 @@ function ApprovalCard({ a, projectId, onChanged }: { a: Approval; projectId: str
             <dd>{who(a.consumedBy)}{a.operationId ? <> as operation <span className="font-mono text-mono-sm">{a.operationId}</span></> : null}</dd>
           </>
         )}
+        {a.outcome && (
+          <>
+            <dt className="text-on-surface-variant">Result</dt>
+            <dd><Badge tone={a.outcome === "succeeded" ? "success" : a.outcome === "failed" ? "error" : "warning"} dot>{a.outcome}</Badge> {a.outcomeDetail}</dd>
+          </>
+        )}
         {a.invalidatedReason && (
           <>
             <dt className="text-on-surface-variant">Invalidated</dt>
@@ -97,6 +131,7 @@ function ApprovalCard({ a, projectId, onChanged }: { a: Approval; projectId: str
         <summary className="cursor-pointer text-on-surface-variant">Exact arguments</summary>
         <pre className="mt-gutter-xs p-gutter-sm rounded bg-surface-container font-mono text-mono-sm overflow-x-auto whitespace-pre-wrap break-all">{JSON.stringify(a.args, null, 2)}</pre>
       </details>
+      {a.state === "approved" && a.action.startsWith("github.") && <RunOnGitHub a={a} projectId={projectId} onChanged={onChanged} />}
       {a.state === "pending" && (
         <div className="flex flex-col gap-gutter-xs border-t border-outline-variant pt-gutter-sm">
           <label className="flex flex-col gap-gutter-xs">

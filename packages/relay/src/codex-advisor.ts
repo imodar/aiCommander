@@ -144,7 +144,7 @@ export class CodexAdvisor implements Advisor {
   }
 
   static fromEnv(env: NodeJS.ProcessEnv = process.env): CodexAdvisor {
-    return new CodexAdvisor({ workdir: env.CODEX_ADVISOR_WORKDIR, codexPath: env.CODEX_PATH, model: env.CODEX_ADVISOR_MODEL });
+    return new CodexAdvisor({ workdir: env.CODEX_ADVISOR_WORKDIR, codexPath: env.CODEX_ADVISOR_PATH ?? env.CODEX_PATH, model: env.CODEX_ADVISOR_MODEL });
   }
 
   status(): AdapterStatus {

@@ -68,7 +68,7 @@ export class ClaudeCliAdvisor implements Advisor {
   }
 
   static fromEnv(env: NodeJS.ProcessEnv = process.env): ClaudeCliAdvisor {
-    return new ClaudeCliAdvisor({ workdir: env.CLAUDE_ADVISOR_WORKDIR ?? env.CLAUDE_ORCHESTRATOR_WORKDIR, claudePath: env.CLAUDE_PATH, model: env.CLAUDE_ADVISOR_MODEL });
+    return new ClaudeCliAdvisor({ workdir: env.CLAUDE_ADVISOR_WORKDIR ?? env.CLAUDE_ORCHESTRATOR_WORKDIR, claudePath: env.CLAUDE_ADVISOR_PATH ?? env.CLAUDE_PATH, model: env.CLAUDE_ADVISOR_MODEL });
   }
 
   /** Credential source the CLI reported on its last run. */
