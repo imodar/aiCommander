@@ -8,9 +8,16 @@ import { registerInfra } from "./integrations/infra";
 import { mountMcp, readSigningKey } from "./integrations/mcp";
 import { ServicePrincipals } from "./auth/principals";
 import { loadConfig } from "./config";
+import { EndpointService } from "./ops/endpoints";
+import { applyPendingRestore, defaultBackupRoot, RecoveryService } from "./ops/recovery";
+import { registerOps } from "./ops/routes";
 
 async function main(): Promise<void> {
   const config = loadConfig();
+  const backup = config.backup ?? { root: defaultBackupRoot(config.dataRoot), keep: 14, intervalHours: 24 };
+  // A restore staged from Backup & Recovery is applied here, before the store opens, under the writer lock.
+  const applied = await applyPendingRestore(config.dataRoot, backup.root, { allowUntrustedFilesystem: false });
+  if (applied) console.error(`restored backup ${applied.backupId}; previous data kept at ${applied.previousDataKeptAt}`);
   // Opening the store takes the exclusive writer lock and runs recovery; it refuses unsafe filesystems.
   const store = await CommanderStore.open(config.dataRoot);
   const r = store.report;
@@ -25,9 +32,13 @@ async function main(): Promise<void> {
   if (advisorRuntimes) {
     app.log.info({ advisor: advisorRuntimes.advisor.status(), orchestrator: advisorRuntimes.orchestrator.status() }, "advisor relay enabled; the orchestrator is a local Claude Code session started by Commander");
   }
+  if (applied) await ctx.security.record({ type: "restore.applied", outcome: "succeeded", detail: `${applied.backupId}; previous data at ${applied.previousDataKeptAt}` });
 
   const monitor = config.infraConfigFile ? new InfraMonitor({ servers: await loadInfraConfig(config.infraConfigFile) }) : null;
   registerInfra(app, ctx, monitor);
+  const recovery = new RecoveryService(store, { dataRoot: config.dataRoot, backupRoot: backup.root, keep: backup.keep, intervalHours: backup.intervalHours, allowUntrustedFilesystem: false });
+  const endpoints = await EndpointService.load(store);
+  registerOps(app, ctx, { recovery, endpoints, infra: monitor });
   if (config.mcp) {
     await mountMcp(ctx, store, {
       publicBaseUrl: config.mcp.publicBaseUrl,
@@ -38,6 +49,17 @@ async function main(): Promise<void> {
   }
   if (config.webDist) await registerStatic(app, config.webDist);
   monitor?.start();
+  endpoints.start((config.endpointProbeSeconds ?? 60) * 1000);
+  const system = { kind: "service" as const, id: "scheduler", displayName: "Backup schedule" };
+  recovery.startSchedule(system, (res) => {
+    if (res.ok) {
+      app.log.info({ backup: res.backup.id }, "scheduled backup created");
+      void ctx.security.record({ type: "backup.created", outcome: "succeeded", actor: system, detail: `${res.backup.id}: ${res.backup.files} file(s)` }).catch(() => {});
+    } else {
+      app.log.error({ err: res.error }, "scheduled backup failed");
+      void ctx.security.record({ type: "backup.created", outcome: "failed", actor: system, detail: String(res.error instanceof Error ? res.error.message : res.error).slice(0, 300) }).catch(() => {});
+    }
+  });
   app.log.info({ web: Boolean(config.webDist), monitoring: Boolean(monitor), mcp: Boolean(config.mcp) }, "integrations");
   app.log.info(
     {
@@ -63,6 +85,8 @@ async function main(): Promise<void> {
     const t = setTimeout(() => process.exit(1), 10_000);
     t.unref();
     monitor?.stop();
+    endpoints.stop();
+    recovery.stopSchedule();
     let code = 0;
     try {
       await app.close();
