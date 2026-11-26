@@ -2,7 +2,7 @@
 
 Self-hosted multi-project control center. See the planning docs (ARCHITECTURE, SECURITY, DELIVERY) for scope.
 
-This repository currently holds workstream B: shared data contracts and the durable file store. Details in [docs/STORAGE.md](docs/STORAGE.md).
+Packages: data contracts and durable file store ([docs/STORAGE.md](docs/STORAGE.md)); authenticated MCP endpoint for external ChatGPT ([docs/MCP.md](docs/MCP.md)).
 
 ```sh
 npm install
