@@ -44,6 +44,40 @@ export function setDelivery(items: ChatItem[], id: MessageId, to: DeliveryState)
   return items.map((i) => (i.message.id === id ? { ...i, message: { ...i.message, deliveryState: newer(i.message.deliveryState, to) } } : i));
 }
 
+/**
+ * Delivery changes can arrive before the message itself is known here (live
+ * event while the snapshot is still loading). They are parked and applied as
+ * soon as the message shows up, instead of being dropped.
+ */
+export class PendingDelivery {
+  private readonly byId = new Map<string, DeliveryState>();
+
+  /** Apply now if the message is present, otherwise remember it. */
+  apply(items: ChatItem[], id: MessageId, to: DeliveryState): ChatItem[] {
+    if (items.some((i) => i.message.id === id && !i.local)) return setDelivery(items, id, to);
+    const prev = this.byId.get(id);
+    this.byId.set(id, prev ? newer(prev, to) : to);
+    return items;
+  }
+
+  /** Apply parked changes to server messages that are now present. */
+  flush(items: ChatItem[]): ChatItem[] {
+    if (this.byId.size === 0) return items;
+    let out = items;
+    for (const [id, to] of this.byId) {
+      if (out.some((i) => i.message.id === id && !i.local)) {
+        out = setDelivery(out, id as MessageId, to);
+        this.byId.delete(id);
+      }
+    }
+    return out;
+  }
+
+  get size() {
+    return this.byId.size;
+  }
+}
+
 export function upsertLocal(items: ChatItem[], item: ChatItem & { local: true }): ChatItem[] {
   const rest = items.filter((i) => i.message.id !== item.message.id);
   // Never downgrade a server-confirmed copy back to a local placeholder.

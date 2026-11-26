@@ -70,6 +70,8 @@ function describe(i: StreamItem): { icon: IconName; title: string; detail?: stri
         detail: e.payload.reason,
         tone: e.payload.to === "paused" ? "warning" : e.payload.to === "open" ? "success" : "neutral",
       };
+    case "session.closed": // legacy event from stores written before session statuses existed
+      return { icon: "speaker_notes_off", title: "Session closed", detail: e.payload.reason, tone: "neutral" };
     case "session.runtime_bound":
       return { icon: "link", title: `Runtime bound: ${e.payload.binding.runtime}`, detail: `state ${e.payload.binding.state}`, tone: "tertiary" };
     case "message.appended":

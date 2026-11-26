@@ -16,7 +16,7 @@ import { ApiRequestError } from "../api/client";
 import { api } from "../api/endpoints";
 import { useActor } from "../auth/AuthContext";
 import { Badge, Button, Card, ErrorState, Icon, Loading, ObservedMeta, StateBox, type Tone } from "../components/ui";
-import { deliveryLabel, mergeServerMessages, replaceSnapshot, setDelivery, upsertLocal, type ChatItem } from "../lib/chat";
+import { deliveryLabel, mergeServerMessages, PendingDelivery, replaceSnapshot, upsertLocal, type ChatItem } from "../lib/chat";
 import { bytes, clockTime, relativeTime } from "../lib/format";
 import { useObserved, useProjectEvents } from "../lib/hooks";
 
@@ -42,7 +42,7 @@ export function CommandRoom() {
     onItem: (i) => {
       if (i.kind !== "platform") return;
       const t = i.event.type;
-      if (t === "session.opened" || t === "session.status_changed" || t === "session.runtime_bound") reloadSessions();
+      if (t === "session.opened" || t === "session.status_changed" || t === "session.closed" || t === "session.runtime_bound") reloadSessions();
       else if (t === "message.appended" && !pending.current)
         pending.current = setTimeout(() => {
           pending.current = null;
@@ -204,13 +204,15 @@ function actorName(a: ActorRef) {
 function Conversation({ projectId, session }: { projectId: ProjectId; session: Session }) {
   const me = useActor();
   const [items, setItems] = useState<ChatItem[]>([]);
+  const pendingDelivery = useRef(new PendingDelivery());
+  const merge = useCallback((cur: ChatItem[], msgs: Message[]) => pendingDelivery.current.flush(mergeServerMessages(cur, msgs)), []);
   const [snap, reloadSnap] = useObserved((s) => api.messages(projectId, session.id, s), [projectId, session.id]);
   const bottom = useRef<HTMLDivElement>(null);
   const stickToBottom = useRef(true);
   const scroller = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (snap.state === "ready") setItems((cur) => replaceSnapshot(cur, snap.data ?? []));
+    if (snap.state === "ready") setItems((cur) => pendingDelivery.current.flush(replaceSnapshot(cur, snap.data ?? [])));
   }, [snap]);
 
   const msgStream = streams.sessionMessages(session.id);
@@ -218,8 +220,8 @@ function Conversation({ projectId, session }: { projectId: ProjectId; session: S
     onItem: (i) => {
       if (i.kind !== "platform" || i.event.stream !== msgStream) return;
       const ev = i.event;
-      if (ev.type === "message.appended") setItems((cur) => mergeServerMessages(cur, [ev.payload.message]));
-      else if (ev.type === "message.delivery_changed") setItems((cur) => setDelivery(cur, ev.payload.messageId, ev.payload.to));
+      if (ev.type === "message.appended") setItems((cur) => merge(cur, [ev.payload.message]));
+      else if (ev.type === "message.delivery_changed") setItems((cur) => pendingDelivery.current.apply(cur, ev.payload.messageId, ev.payload.to));
     },
     onResync: reloadSnap,
   });
@@ -254,13 +256,13 @@ function Conversation({ projectId, session }: { projectId: ProjectId; session: S
           kind: message.kind,
           content: message.content,
         });
-        setItems((cur) => mergeServerMessages(cur, [saved]));
+        setItems((cur) => merge(cur, [saved]));
       } catch (err) {
         const msg = err instanceof ApiRequestError ? err.message : String(err);
         setItems((cur) => upsertLocal(cur, { local: true, status: "failed", error: msg, message }));
       }
     },
-    [me, projectId, session.id],
+    [me, merge, projectId, session.id],
   );
 
   const participants = session.participants.filter((p) => !(p.kind === me.kind && p.id === me.id));
