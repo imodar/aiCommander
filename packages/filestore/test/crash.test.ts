@@ -474,3 +474,33 @@ describe("lock identity, turnover and legacy lock", () => {
     await expect(stat(legacy)).rejects.toThrow(/ENOENT/); // new builds never create it
   });
 });
+
+describe("lock generations are published complete (Codex round 4)", () => {
+  it("never auto-breaks an empty or unreadable generation, however old", async () => {
+    await seedSession(0);
+    const locks = path.join(root, "system", "locks");
+    const gen = path.join(locks, "writer.000000000009.lock");
+    await writeFile(gen, ""); // what a paused pre-fix writer could leave
+    const { utimesSync } = await import("node:fs");
+    utimesSync(gen, new Date(0), new Date(0));
+    const e = await openStore(root).catch((err: unknown) => err);
+    expect(isStoreError(e, "LOCKED")).toBe(true);
+    expect((e as { details: { state: string } }).details.state).toBe("unknown");
+    // Operator recovery after confirming the holder is gone: mark that generation released (never delete it).
+    await writeFile(path.join(locks, "writer.000000000009.released"), "");
+    const store = await openStore(root);
+    await store.close();
+  });
+
+  it("leaves no pending files and only complete generation files", async () => {
+    await seedSession(0);
+    for (let i = 0; i < 3; i++) await (await openStore(root)).close();
+    const names = await readdir(path.join(root, "system", "locks"));
+    expect(names.filter((n) => n.startsWith(".pending."))).toEqual([]);
+    for (const n of names.filter((x) => x.endsWith(".lock"))) {
+      const info = JSON.parse(await readFile(path.join(root, "system", "locks", n), "utf8")) as { token: string; generation: number };
+      expect(info.token).toMatch(/^[0-9a-f]{32}$/);
+      expect(n).toBe(`writer.${String(info.generation).padStart(12, "0")}.lock`);
+    }
+  });
+});
