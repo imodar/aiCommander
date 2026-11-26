@@ -14,16 +14,17 @@ import { mkdtemp } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { CommanderStore } from "@aicommander/filestore";
-import { type Advisor, ClaudeOrchestrator, CodexAdvisor, OpenAIAdvisor, Relay } from "../src/index";
+import { type Advisor, ClaudeCliOrchestrator, ClaudeOrchestrator, CodexAdvisor, type Orchestrator, OpenAIAdvisor, Relay } from "../src/index";
 
 const root = process.argv[2] ?? (await mkdtemp(path.join(os.tmpdir(), "aic-smoke-")));
 const env = { ...process.env, CLAUDE_ORCHESTRATOR_CONFIG_DIR: process.env.CLAUDE_ORCHESTRATOR_CONFIG_DIR ?? path.join(root, "runtimes", "claude-code") };
 // COMMANDER_ADVISOR=codex (default: the owner's signed-in Codex CLI, no API key) or openai (Responses API key).
 const advisor: Advisor = (env.COMMANDER_ADVISOR ?? "codex") === "openai" ? OpenAIAdvisor.fromEnv(env) : CodexAdvisor.fromEnv(env);
-const orchestrator = ClaudeOrchestrator.fromEnv(env);
+// COMMANDER_ORCHESTRATOR=cli (default: the owner's signed-in Claude Code CLI, no API key) or sdk (Agent SDK + API key).
+const orchestrator: Orchestrator = (env.COMMANDER_ORCHESTRATOR ?? "cli") === "sdk" ? ClaudeOrchestrator.fromEnv(env) : ClaudeCliOrchestrator.fromEnv(env);
 const st = { advisor: advisor.status(), orchestrator: orchestrator.status() };
 console.log(JSON.stringify({ dataRoot: root, ...st }, null, 2));
-console.log("NOTE: this smoke test uses an isolated Claude session it starts itself. It is NOT the existing plusINTRANET orchestrator.");
+console.log("NOTE: the orchestrator here is a LOCAL Claude Code session that this test starts itself. It is NOT the existing plusINTRANET orchestrator.");
 if (advisor instanceof CodexAdvisor) console.log(`codex login: ${JSON.stringify(await advisor.probeLogin())}`);
 if (st.advisor.state !== "ready" || st.orchestrator.state !== "ready") {
   console.log("NOT CONFIGURED: nothing was sent.");
@@ -43,6 +44,7 @@ try {
   }
   const s = await store.getSession(project.id, session.id);
   console.log(`\nruntime bindings: ${JSON.stringify(s?.runtimeBindings)}`);
+  if (orchestrator instanceof ClaudeCliOrchestrator) console.log(`claude credential source reported by the CLI: ${orchestrator.lastCredentialSource ?? "(no run)"}`);
   const realHop = out.status === "answered" && out.orchestratorCalls > 0 && (await store.listMessages(project.id, session.id)).some((m) => m.kind === "instruction" && m.deliveryState === "delivered");
   console.log(`\nRESULT: ${realHop ? "ANSWERED with a delivered Claude hop" : `${out.status.toUpperCase()}${"reason" in out ? `: ${out.reason}` : " (advisor did not consult Claude)"}`}`);
   process.exitCode = realHop ? 0 : 1;

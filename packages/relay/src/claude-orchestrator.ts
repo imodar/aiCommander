@@ -136,54 +136,75 @@ export class ClaudeOrchestrator implements Orchestrator {
   }
 
   async run(req: OrchestratorRequest, onEvent?: (e: OrchestratorEvent) => void): Promise<OrchestratorResult> {
-    const toolUses: string[] = [];
-    if (this.reason) return { ok: false, text: "", nativeSessionId: null, error: `Claude orchestrator not configured: ${this.reason}`, toolUses };
+    if (this.reason) return { ok: false, text: "", nativeSessionId: null, error: `Claude orchestrator not configured: ${this.reason}`, toolUses: [] };
 
     const ac = new AbortController();
     const onAbort = () => ac.abort();
     req.signal.addEventListener("abort", onAbort, { once: true });
     const timer = setTimeout(() => ac.abort(), this.cfg.timeoutMs);
-    let nativeSessionId: string | null = null;
-    let lastText = "";
-
     try {
-      for await (const msg of this.queryFn({ prompt: req.prompt, options: this.buildOptions(req, ac) })) {
-        if (msg.type === "system" && msg.subtype === "init") {
-          nativeSessionId = msg.session_id;
-          onEvent?.({ type: "session", nativeSessionId });
-          if (msg.apiKeySource !== "ANTHROPIC_API_KEY") {
-            ac.abort();
-            return { ok: false, text: "", nativeSessionId, error: `refused: credential source is "${msg.apiKeySource}", only an Anthropic API key is permitted`, toolUses };
-          }
-        } else if (msg.type === "assistant" && msg.parent_tool_use_id === null) {
-          for (const block of msg.message.content) {
-            if (block.type === "tool_use") {
-              toolUses.push(block.name);
-              onEvent?.({ type: "tool_use", tool: block.name });
-            } else if (block.type === "text" && block.text.trim()) {
-              lastText = block.text;
-              onEvent?.({ type: "text", text: block.text });
-            }
-          }
-        } else if (msg.type === "result") {
-          nativeSessionId = msg.session_id ?? nativeSessionId;
-          const base = { nativeSessionId, numTurns: msg.num_turns, costUsd: msg.total_cost_usd, toolUses };
-          if (msg.subtype === "success" && !msg.is_error) return { ...base, ok: true, text: this.clip(msg.result || lastText) };
-          const detail = msg.subtype === "success" ? msg.result : [msg.subtype, ...msg.errors].join(": ");
-          return { ...base, ok: false, text: this.clip(lastText), error: `Claude run failed: ${String(detail).slice(0, 500)}` };
-        }
-      }
-      return { ok: false, text: this.clip(lastText), nativeSessionId, error: ac.signal.aborted ? "cancelled or timed out" : "Claude run ended without a result", toolUses };
-    } catch (e) {
-      const why = ac.signal.aborted ? "cancelled or timed out" : e instanceof Error ? e.message.slice(0, 300) : "unknown error";
-      return { ok: false, text: this.clip(lastText), nativeSessionId, error: `Claude run failed: ${why}`, toolUses };
+      return await consumeClaudeStream(this.queryFn({ prompt: req.prompt, options: this.buildOptions(req, ac) }), {
+        abort: ac,
+        onEvent,
+        maxResultChars: this.cfg.maxResultChars,
+        checkCredential: (src) => (src === "ANTHROPIC_API_KEY" ? null : `refused: credential source is "${src}", only an Anthropic API key is permitted`),
+      });
     } finally {
       clearTimeout(timer);
       req.signal.removeEventListener("abort", onAbort);
     }
   }
+}
 
-  private clip(text: string): string {
-    return text.length <= this.cfg.maxResultChars ? text : `${text.slice(0, this.cfg.maxResultChars)}\n[truncated by Commander]`;
+export interface ConsumeOptions {
+  abort: AbortController;
+  onEvent?: ((e: OrchestratorEvent) => void) | undefined;
+  maxResultChars: number;
+  /** Returns a refusal reason for an unacceptable credential source, or null to continue. */
+  checkCredential: (apiKeySource: string) => string | null;
+}
+
+/**
+ * Turns a Claude Code message stream (Agent SDK messages, or the CLI's
+ * `--output-format stream-json` lines, which have the same shape) into one
+ * orchestrator result. Only the final `result` message counts as success.
+ */
+export async function consumeClaudeStream(stream: AsyncIterable<SDKMessage>, o: ConsumeOptions): Promise<OrchestratorResult> {
+  const toolUses: string[] = [];
+  let nativeSessionId: string | null = null;
+  let lastText = "";
+  const clip = (t: string) => (t.length <= o.maxResultChars ? t : `${t.slice(0, o.maxResultChars)}\n[truncated by Commander]`);
+  try {
+    for await (const msg of stream) {
+      if (msg.type === "system" && msg.subtype === "init") {
+        nativeSessionId = msg.session_id;
+        o.onEvent?.({ type: "session", nativeSessionId });
+        const refusal = o.checkCredential(String(msg.apiKeySource));
+        if (refusal) {
+          o.abort.abort();
+          return { ok: false, text: "", nativeSessionId, error: refusal, toolUses };
+        }
+      } else if (msg.type === "assistant" && msg.parent_tool_use_id === null) {
+        for (const block of msg.message.content) {
+          if (block.type === "tool_use") {
+            toolUses.push(block.name);
+            o.onEvent?.({ type: "tool_use", tool: block.name });
+          } else if (block.type === "text" && block.text.trim()) {
+            lastText = block.text;
+            o.onEvent?.({ type: "text", text: block.text });
+          }
+        }
+      } else if (msg.type === "result") {
+        nativeSessionId = msg.session_id ?? nativeSessionId;
+        const base = { nativeSessionId, numTurns: msg.num_turns, costUsd: msg.total_cost_usd, toolUses };
+        if (msg.subtype === "success" && !msg.is_error) return { ...base, ok: true, text: clip(msg.result || lastText) };
+        const detail = msg.subtype === "success" ? msg.result : [msg.subtype, ...(msg.errors ?? [])].join(": ");
+        return { ...base, ok: false, text: clip(lastText), error: `Claude run failed: ${String(detail).slice(0, 500)}` };
+      }
+    }
+    return { ok: false, text: clip(lastText), nativeSessionId, error: o.abort.signal.aborted ? "cancelled or timed out" : "Claude run ended without a result", toolUses };
+  } catch (e) {
+    const why = o.abort.signal.aborted ? "cancelled or timed out" : e instanceof Error ? e.message.slice(0, 300) : "unknown error";
+    return { ok: false, text: clip(lastText), nativeSessionId, error: `Claude run failed: ${why}`, toolUses };
   }
 }

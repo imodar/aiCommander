@@ -1,0 +1,129 @@
+import { EventEmitter } from "node:events";
+import type { ChildProcess, SpawnOptions } from "node:child_process";
+import { mkdtemp, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { PassThrough } from "node:stream";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { ClaudeCliOrchestrator, claudeCliEnv, type SpawnFn } from "../src/index";
+
+let dir: string;
+beforeEach(async () => {
+  dir = await mkdtemp(path.join(os.tmpdir(), "aic-cli-"));
+});
+afterEach(async () => {
+  await rm(dir, { recursive: true, force: true });
+});
+
+const init = (apiKeySource = "none") => ({ type: "system", subtype: "init", session_id: "cli-sess-1", apiKeySource });
+const assistant = (content: unknown[]) => ({ type: "assistant", parent_tool_use_id: null, message: { content } });
+const result = (text: string) => ({ type: "result", subtype: "success", is_error: false, result: text, session_id: "cli-sess-1", num_turns: 2, total_cost_usd: 0 });
+
+/** Fake `claude` process: writes the scripted stdout lines, then exits. */
+function fakeSpawn(lines: (object | string)[], opts: { code?: number; stderr?: string; hang?: boolean } = {}) {
+  const calls: { cmd: string; args: string[]; options: SpawnOptions; stdin: string }[] = [];
+  let killed = false;
+  const spawnFn: SpawnFn = (cmd, args, options) => {
+    const child = new EventEmitter() as ChildProcess & EventEmitter;
+    const stdout = new PassThrough();
+    const stderr = new PassThrough();
+    const stdin = new PassThrough();
+    const call = { cmd, args, options, stdin: "" };
+    calls.push(call);
+    stdin.on("data", (d: Buffer) => (call.stdin += d.toString()));
+    Object.assign(child, { stdout, stderr, stdin, exitCode: null, killed: false });
+    const finish = (code: number | null) => {
+      stdout.end();
+      stderr.end();
+      (child as { exitCode: number | null }).exitCode = code;
+      setImmediate(() => child.emit("close", code));
+    };
+    child.kill = () => {
+      killed = true;
+      (child as { killed: boolean }).killed = true;
+      finish(null);
+      return true;
+    };
+    setImmediate(() => {
+      for (const l of lines) stdout.write(`${typeof l === "string" ? l : JSON.stringify(l)}\n`);
+      if (opts.stderr) stderr.write(opts.stderr);
+      if (!opts.hang) finish(opts.code ?? 0);
+    });
+    return child;
+  };
+  return { spawnFn, calls, wasKilled: () => killed };
+}
+
+const sig = () => new AbortController().signal;
+
+describe("ClaudeCliOrchestrator", () => {
+  it("is not configured without a working directory", () => {
+    expect(ClaudeCliOrchestrator.fromEnv({}).status()).toMatchObject({ state: "not_configured", reason: "missing CLAUDE_ORCHESTRATOR_WORKDIR" });
+  });
+
+  it("says plainly that it is a local Claude Code session", () => {
+    expect(new ClaudeCliOrchestrator({ workdir: dir }).status()).toMatchObject({ state: "ready", model: "local Claude Code session (CLI default model)" });
+  });
+
+  it("runs the CLI read-only with the prompt on stdin and parses the stream", async () => {
+    const f = fakeSpawn([init(), "not json", assistant([{ type: "tool_use", name: "Glob" }]), assistant([{ type: "text", text: "partial" }]), result("src, test")]);
+    const o = new ClaudeCliOrchestrator({ workdir: dir, env: { PATH: "/bin", HOME: "/h", ANTHROPIC_API_KEY: "sk-ant-should-not-pass" } }, f.spawnFn);
+    const events: string[] = [];
+    const r = await o.run({ prompt: "list dirs", signal: sig() }, (e) => events.push(e.type));
+
+    expect(r).toMatchObject({ ok: true, text: "src, test", nativeSessionId: "cli-sess-1", toolUses: ["Glob"], numTurns: 2 });
+    expect(events).toEqual(["session", "tool_use", "text"]);
+    expect(o.lastCredentialSource).toBe("none");
+
+    const c = f.calls[0]!;
+    expect(c.stdin).toBe("list dirs");
+    expect(c.args).not.toContain("list dirs");
+    expect(c.options).toMatchObject({ cwd: dir, shell: false });
+    expect(c.options.env).toEqual({ PATH: "/bin", HOME: "/h" });
+    const flag = (name: string) => c.args[c.args.indexOf(name) + 1];
+    expect(c.args[0]).toBe("-p");
+    expect(flag("--output-format")).toBe("stream-json");
+    expect(flag("--tools")).toBe("Read,Glob,Grep");
+    expect(flag("--allowedTools")).toBe("Read,Glob,Grep");
+    expect(flag("--permission-mode")).toBe("dontAsk");
+    expect(flag("--setting-sources")).toBe("");
+    expect(c.args).toContain("--strict-mcp-config");
+    expect(c.args).not.toContain("--resume");
+    expect(c.args.join(" ")).not.toMatch(/dangerously|bypassPermissions/);
+  });
+
+  it("resumes the bound native session", async () => {
+    const f = fakeSpawn([init(), result("ok")]);
+    await new ClaudeCliOrchestrator({ workdir: dir, env: {} }, f.spawnFn).run({ prompt: "x", resumeNativeSessionId: "cli-sess-0", signal: sig() });
+    const a = f.calls[0]!.args;
+    expect(a[a.indexOf("--resume") + 1]).toBe("cli-sess-0");
+  });
+
+  it("refuses to run on a separately billed API key", async () => {
+    const f = fakeSpawn([init("ANTHROPIC_API_KEY"), result("should not count")], { hang: true });
+    const r = await new ClaudeCliOrchestrator({ workdir: dir, env: {} }, f.spawnFn).run({ prompt: "x", signal: sig() });
+    expect(r.ok).toBe(false);
+    expect(r.error).toMatch(/refused: .*ANTHROPIC_API_KEY/);
+    expect(f.wasKilled()).toBe(true);
+  });
+
+  it("reports a CLI that exits without a result, with keys redacted", async () => {
+    const f = fakeSpawn([], { code: 1, stderr: "Invalid API key sk-ant-ABCDEFGHIJKLMNOP · Please run /login\n" });
+    const r = await new ClaudeCliOrchestrator({ workdir: dir, env: {} }, f.spawnFn).run({ prompt: "x", signal: sig() });
+    expect(r).toMatchObject({ ok: false, error: "Claude CLI exited (1): Invalid API key [redacted] · Please run /login" });
+  });
+
+  it("kills the CLI when the request is cancelled", async () => {
+    const f = fakeSpawn([init()], { hang: true });
+    const ac = new AbortController();
+    const p = new ClaudeCliOrchestrator({ workdir: dir, env: {} }, f.spawnFn).run({ prompt: "x", signal: ac.signal });
+    setTimeout(() => ac.abort(), 20);
+    const r = await p;
+    expect(r).toMatchObject({ ok: false, error: "cancelled or timed out", nativeSessionId: "cli-sess-1" });
+    expect(f.wasKilled()).toBe(true);
+  });
+
+  it("never passes API keys through the default environment", () => {
+    expect(claudeCliEnv({ PATH: "/bin", HOME: "/h", ANTHROPIC_API_KEY: "k", OPENAI_API_KEY: "k", GITHUB_TOKEN: "t", CLAUDE_CODE_OAUTH_TOKEN: "t" })).toEqual({ PATH: "/bin", HOME: "/h" });
+  });
+});
