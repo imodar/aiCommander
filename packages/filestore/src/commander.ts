@@ -494,6 +494,27 @@ export class CommanderStore {
     });
   }
 
+  /**
+   * Checks, under the project and session locks, that a new provider call may be dispatched now.
+   * Both statuses come from one consistent snapshot, so a pause or archive either happened before
+   * (refused, with the reason) or after this decision. Returns null when dispatch is allowed.
+   */
+  async dispatchRefusal(projectId: ProjectId, sessionId: SessionId): Promise<string | null> {
+    try {
+      return await this.withProject(projectId, (project) =>
+        this.files.mutex.run(`session:${sessionId}`, async () => {
+          const { ev, msgs } = await this.requireSessionLogs(projectId, sessionId);
+          const { session } = await this.syncSessionProjection(projectId, sessionId, ev, msgs);
+          this.enforce(project, session, "dispatch");
+          return null;
+        }),
+      );
+    } catch (e) {
+      if (e instanceof StoreError && (e.code === "CONFLICT" || e.code === "NOT_FOUND")) return e.message;
+      throw e;
+    }
+  }
+
   private async beginOperationLocked(
     projectId: ProjectId,
     project: Project,

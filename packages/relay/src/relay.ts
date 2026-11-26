@@ -357,11 +357,15 @@ export class Relay {
 
   /** Returns why nothing may be dispatched now, or null. Checked before every external call. */
   private async dispatchGate(projectId: ProjectId, sessionId: SessionId): Promise<string | null> {
+    // One snapshot under the store's project and session locks, so a pause between two reads
+    // cannot let another provider turn through.
+    const refusal = await this.store.dispatchRefusal(projectId, sessionId);
+    if (refusal === null) return null;
     const project = await this.store.getProject(projectId);
     if (project?.status !== "active") return `Project is ${project?.status ?? "missing"}: messages are kept, but nothing is dispatched until it is resumed.`;
     const session = await this.store.getSession(projectId, sessionId);
     if (session?.status !== "open") return `Session is ${session?.status ?? "missing"}: messages are kept, but nothing is dispatched until it is reopened.`;
-    return null;
+    return `Not dispatched: ${refusal}.`;
   }
 
   private async activeBinding(projectId: ProjectId, sessionId: SessionId, runtime: string) {

@@ -192,6 +192,38 @@ describe("Relay", () => {
     expect((await summary())[1]).toMatchObject({ kind: "instruction", state: "failed" });
   });
 
+  it("checks each advisor turn from one locked snapshot of project and session (issue 7)", async () => {
+    const answers: Array<string | null> = [];
+    // Reading project and session separately would let a pause committed between the two reads
+    // through. The turn check must not depend on those separate reads at all.
+    let reads = 0;
+    const counting = new Proxy(store, {
+      get(t, prop, r) {
+        const v = Reflect.get(t, prop, r);
+        if (prop === "getProject" || prop === "getSession") reads++;
+        return typeof v === "function" ? v.bind(t) : v;
+      },
+    });
+    const advisor: Advisor = {
+      runtime: "openai",
+      status: () => ready("openai"),
+      respond: async (req) => {
+        const before = reads;
+        answers.push(await req.mayContinue!());
+        expect(reads).toBe(before);
+        await store.updateProject(projectId, { status: "paused" }, owner);
+        answers.push(await req.mayContinue!());
+        return { ok: false, text: "", error: answers[1] ?? "?", orchestratorCalls: 0 };
+      },
+    };
+    await new Relay(counting, advisor, new FakeOrchestrator()).submit(projectId, sessionId, owner, "hello");
+    expect(answers[0]).toBeNull();
+    expect(answers[1]).toMatch(/Project is paused/);
+    expect(await store.dispatchRefusal(projectId, sessionId)).toMatch(/paused/);
+    await store.updateProject(projectId, { status: "active" }, owner);
+    expect(await store.dispatchRefusal(projectId, sessionId)).toBeNull();
+  });
+
   it("keeps provider output as a late result when the session is archived mid-run", async () => {
     const orch = new FakeOrchestrator();
     const archiving: Orchestrator = { runtime: "claude-code", status: () => ready("claude-code"), run: async (req) => (await store.setSessionStatus(projectId, sessionId, "archived", owner), orch.run(req)) };
