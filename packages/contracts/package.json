@@ -1,0 +1,9 @@
+{
+  "name": "@aicommander/contracts",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Typed, runtime-validated data contracts shared by backend, frontend and adapters. Browser-safe: no Node APIs.",
+  "exports": { ".": "./src/index.ts" },
+  "dependencies": { "zod": "4.6.7" }
+}

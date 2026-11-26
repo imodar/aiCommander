@@ -1,0 +1,85 @@
+/**
+ * Separate writer process used by crash tests. Driven by env vars:
+ *   ROOT      store root
+ *   MODE      crash-op | append-loop | doc-loop | hold
+ *   OP        (crash-op) create-project | append | update-project | open-session
+ *   CRASH_AT  (crash-op) crash point name; the process SIGKILLs itself there
+ *   PROJECT, SESSION, MESSAGE_ID  ids for the op
+ * Prints one line per acknowledged write: "ACK <id-or-n>", then "DONE".
+ */
+import type { CrashPoint, ProjectId, SessionId, MessageId } from "./types";
+import { CommanderStore } from "../../src/index";
+import { newId } from "@aicommander/contracts";
+
+const env = process.env;
+const root = env.ROOT!;
+const crashAt = env.CRASH_AT as CrashPoint | undefined;
+const owner = { kind: "owner" as const, id: "owner-1" };
+
+function crash(point: CrashPoint) {
+  if (point === crashAt) process.kill(process.pid, "SIGKILL");
+}
+
+const out = (s: string) => process.stdout.write(s + "\n");
+
+async function main() {
+  const store = await CommanderStore.open(root, {
+    filesystemPolicy: "allow-untrusted-for-tests",
+    ...(crashAt ? { crash } : {}),
+  });
+  const projectId = env.PROJECT as ProjectId;
+  const sessionId = env.SESSION as SessionId;
+
+  switch (env.MODE) {
+    case "hold":
+      out("READY");
+      await new Promise(() => {});
+      break;
+    case "crash-op": {
+      if (env.OP === "create-project") {
+        const p = await store.createProject({ name: "Crash", slug: env.SLUG ?? "crash" }, owner);
+        out(`ACK ${p.id}`);
+      } else if (env.OP === "update-project") {
+        await store.updateProject(projectId, { name: "Renamed" }, owner);
+        out("ACK update");
+      } else if (env.OP === "open-session") {
+        const s = await store.openSession(projectId, { title: "Crash session" }, owner);
+        out(`ACK ${s.id}`);
+      } else if (env.OP === "append") {
+        const r = await store.appendMessage(projectId, sessionId, {
+          id: env.MESSAGE_ID as MessageId,
+          sender: owner,
+          kind: "chat",
+          content: { type: "text", text: "crash me" },
+        });
+        out(`ACK ${r.message.id}`);
+      }
+      break;
+    }
+    case "append-loop": {
+      for (let i = 0; ; i++) {
+        const id = newId("message");
+        const r = await store.appendMessage(projectId, sessionId, {
+          id,
+          sender: owner,
+          kind: "chat",
+          content: { type: "text", text: `message ${i} `.repeat(1 + (i % 50)) },
+        });
+        out(`ACK ${r.message.id}`);
+      }
+    }
+    case "doc-loop": {
+      for (let i = 1; ; i++) {
+        await store.writeDocument(projectId, "brain", "notes.md", `# Version ${i}\n\n${"line\n".repeat(200 + (i % 300))}END ${i}\n`);
+        out(`ACK ${i}`);
+      }
+    }
+  }
+  out("DONE");
+  await store.close();
+}
+
+main().catch((e) => {
+  process.stderr.write(String(e?.stack ?? e) + "\n");
+  process.exit(2);
+});

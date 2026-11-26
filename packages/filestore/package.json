@@ -1,0 +1,9 @@
+{
+  "name": "@aicommander/filestore",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Single-writer, crash-safe file store (JSON snapshots, JSONL event logs, Markdown) for the AI Command Center backend.",
+  "exports": { ".": "./src/index.ts" },
+  "dependencies": { "@aicommander/contracts": "0.1.0", "zod": "4.6.7" }
+}
