@@ -16,7 +16,8 @@ export default defineConfig({
     proxy: { "/api": { target: api, changeOrigin: false, ws: false } },
   },
   preview: { host: "127.0.0.1", port: 4173, proxy: { "/api": { target: api } } },
-  build: { sourcemap: true, target: "es2022" },
+  // Never inline assets as data: URLs, so the server CSP needs no font-src/img-src data:.
+  build: { sourcemap: true, target: "es2022", assetsInlineLimit: 0 },
   test: {
     environment: "jsdom",
     include: ["test/**/*.test.{ts,tsx}"],

@@ -35,10 +35,19 @@ export function CommandRoom() {
     if (!sessionId && list[0]) nav(`/p/${encodeURIComponent(projectId)}/chat/${encodeURIComponent(list[0].id)}`, { replace: true });
   }, [sessionId, list, nav, projectId]);
 
+  // Message counts and ordering in the list come from the server; coalesce bursts into one refetch.
+  const pending = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => { if (pending.current) clearTimeout(pending.current); }, []);
   useProjectEvents(projectId, {
     onItem: (i) => {
-      if (i.kind === "platform" && (i.event.type === "session.opened" || i.event.type === "session.status_changed" || i.event.type === "session.runtime_bound"))
-        reloadSessions();
+      if (i.kind !== "platform") return;
+      const t = i.event.type;
+      if (t === "session.opened" || t === "session.status_changed" || t === "session.runtime_bound") reloadSessions();
+      else if (t === "message.appended" && !pending.current)
+        pending.current = setTimeout(() => {
+          pending.current = null;
+          reloadSessions();
+        }, 400);
     },
     onResync: reloadSessions,
   });
