@@ -1,4 +1,12 @@
 import type {
+  Account,
+  AccountsView,
+  CreateAccountRequest,
+  CreateMcpServerRequest,
+  LoginFlow,
+  McpServer,
+  McpServersView,
+  UpdateMcpServerRequest,
   AgentActivityItem,
   AgentDefinition,
   AgentView,
@@ -80,7 +88,26 @@ export const api = {
 
   runtimes: (signal?: AbortSignal) => getObserved<RuntimeRegistry>("/api/runtimes", signal),
   testRuntime: (providerId: string) => post<RuntimeHealth>(`/api/runtimes/${seg(providerId)}/test`).then((r) => r.data),
-  assignRuntime: (role: string, providerId: string, model: string | null) =>
-    put<RuntimeAssignment>(`/api/runtimes/assignments/${seg(role)}`, { providerId, model }).then((r) => r.data),
+  assignRuntime: (role: string, providerId: string, model: string | null, accountId?: string) =>
+    put<RuntimeAssignment>(`/api/runtimes/assignments/${seg(role)}`, { providerId, model, ...(accountId ? { accountId } : {}) }).then((r) => r.data),
   unassignRuntime: (role: string) => del<void>(`/api/runtimes/assignments/${seg(role)}`),
+
+  /** Accounts (owner only). Secrets are sent once and never come back. */
+  accounts: (signal?: AbortSignal) => getObserved<AccountsView>("/api/accounts", signal),
+  createAccount: (body: CreateAccountRequest) => post<Account>("/api/accounts", body).then((r) => r.data),
+  updateAccount: (id: string, body: { label?: string; secret?: string; active?: true }) => request<Account>(`/api/accounts/${seg(id)}`, { method: "PATCH", body }).then((r) => r.data),
+  removeAccount: (id: string) => del<void>(`/api/accounts/${seg(id)}`),
+  checkAccount: (id: string) => post<Account>(`/api/accounts/${seg(id)}/check`).then((r) => r.data),
+  loginFlow: (id: string) => get<{ flow: LoginFlow | null }>(`/api/accounts/${seg(id)}/login`).then((r) => r.flow),
+  startLogin: (id: string) => post<LoginFlow>(`/api/accounts/${seg(id)}/login`).then((r) => r.data),
+  sendLoginCode: (id: string, code: string) => post<LoginFlow>(`/api/accounts/${seg(id)}/login/code`, { code }).then((r) => r.data),
+  cancelLogin: (id: string) => del<{ flow: LoginFlow | null }>(`/api/accounts/${seg(id)}/login`).then((r) => r.data),
+  logoutAccount: (id: string) => post<Account>(`/api/accounts/${seg(id)}/logout`).then((r) => r.data),
+
+  /** MCP servers for Commander's own agents (owner only). */
+  mcpServers: (signal?: AbortSignal) => getObserved<McpServersView>("/api/mcp-servers", signal),
+  createMcpServer: (body: CreateMcpServerRequest) => post<McpServer>("/api/mcp-servers", body).then((r) => r.data),
+  updateMcpServer: (id: string, body: UpdateMcpServerRequest) => request<McpServer>(`/api/mcp-servers/${seg(id)}`, { method: "PATCH", body }).then((r) => r.data),
+  removeMcpServer: (id: string) => del<void>(`/api/mcp-servers/${seg(id)}`),
+  testMcpServer: (id: string) => post<McpServer>(`/api/mcp-servers/${seg(id)}/test`).then((r) => r.data),
 };

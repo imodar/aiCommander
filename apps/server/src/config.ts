@@ -33,6 +33,10 @@ export interface ServerConfig {
   github: GitHubConfig | null;
   /** Optional JSON file naming runtime commands and API key files (never keys themselves). */
   runtimesFile: string | null;
+  /** Encrypted secret store for accounts and MCP servers (outside the data root). null = those pages are read-only. */
+  secretsDir: string | null;
+  /** GitHub API base, also used for tokens added on the Accounts page. */
+  githubApiUrl: string;
   /** Test-only: allow a data root on tmpfs/overlay. */
   allowUntrustedFilesystem: boolean;
 }
@@ -63,6 +67,7 @@ const Env = z.object({
   AICOMMANDER_GITHUB_APP_INSTALLATION_ID: z.coerce.number().int().positive().optional(),
   AICOMMANDER_GITHUB_API_URL: z.url().default("https://api.github.com"),
   AICOMMANDER_RUNTIMES_FILE: z.string().refine(isAbsolute, "must be an absolute path").optional(),
+  AICOMMANDER_SECRETS_DIR: z.string().refine(isAbsolute, "must be an absolute path").optional(),
   AICOMMANDER_ALLOW_NON_LOOPBACK_BIND: z.enum(["0", "1"]).default("0"),
 });
 
@@ -132,6 +137,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     mcp: e.AICOMMANDER_MCP_SIGNING_KEY_FILE && e.AICOMMANDER_PUBLIC_BASE_URL ? { signingKeyFile: e.AICOMMANDER_MCP_SIGNING_KEY_FILE, publicBaseUrl: new URL(e.AICOMMANDER_PUBLIC_BASE_URL) } : null,
     github,
     runtimesFile: e.AICOMMANDER_RUNTIMES_FILE ?? null,
+    secretsDir: e.AICOMMANDER_SECRETS_DIR ?? null,
+    githubApiUrl: e.AICOMMANDER_GITHUB_API_URL,
     allowUntrustedFilesystem: false,
   };
 }

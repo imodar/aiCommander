@@ -62,14 +62,16 @@ function RoleRow({ role, label, hint, reg, onChanged }: { role: string; label: s
   const candidates = reg.providers.filter((p) => p.configured && p.roles.includes(role === "advisor" || role === "orchestrator" ? role : "worker"));
   const [providerId, setProviderId] = useState(current?.providerId ?? "");
   const [model, setModel] = useState(current?.model ?? "default");
+  const [accountId, setAccountId] = useState(current?.accountId ?? "");
   const [state, setState] = useState<{ busy: boolean; error: string | null; saved: boolean }>({ busy: false, error: null, saved: false });
   const models = reg.providers.find((p) => p.id === providerId)?.models ?? [];
-  const dirty = providerId !== (current?.providerId ?? "") || (model === "default" ? null : model) !== (current?.model ?? null);
+  const accounts = reg.providers.find((p) => p.id === providerId)?.accounts ?? [];
+  const dirty = providerId !== (current?.providerId ?? "") || (model === "default" ? null : model) !== (current?.model ?? null) || accountId !== (current?.accountId ?? "");
   const save = async () => {
     setState({ busy: true, error: null, saved: false });
     try {
       if (!providerId) await api.unassignRuntime(role);
-      else await api.assignRuntime(role, providerId, model === "default" ? null : model);
+      else await api.assignRuntime(role, providerId, model === "default" ? null : model, accountId || undefined);
       setState({ busy: false, error: null, saved: true });
       onChanged();
     } catch (e) {
@@ -82,14 +84,14 @@ function RoleRow({ role, label, hint, reg, onChanged }: { role: string; label: s
       <div className="flex flex-wrap items-baseline justify-between gap-gutter-sm">
         <span className="font-title text-title-sm">{label}</span>
         <span className="font-label text-label-sm text-on-surface-variant">
-          {current ? `now: ${reg.providers.find((p) => p.id === current.providerId)?.label ?? current.providerId}${current.model ? ` / ${current.model}` : ""}, set ${relativeTime(current.updatedAt)}` : "not assigned"}
+          {current ? `now: ${reg.providers.find((p) => p.id === current.providerId)?.label ?? current.providerId}${current.model ? ` / ${current.model}` : ""}${current.accountId ? ` as ${reg.providers.find((p) => p.id === current.providerId)?.accounts?.find((a) => a.id === current.accountId)?.label ?? "an account"}` : ""}, set ${relativeTime(current.updatedAt)}` : "not assigned"}
         </span>
       </div>
       <p className="font-body text-body-sm text-on-surface-variant">{hint}</p>
       <div className="flex flex-wrap items-end gap-gutter-sm">
         <label className="flex flex-col gap-gutter-xs">
           <span className="font-label text-label-sm text-on-surface-variant">Runtime</span>
-          <select className={select} value={providerId} onChange={(e) => { setProviderId(e.target.value); setModel("default"); }}>
+          <select className={select} value={providerId} onChange={(e) => { setProviderId(e.target.value); setModel("default"); setAccountId(""); }}>
             <option value="">Not assigned</option>
             {candidates.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
           </select>
@@ -100,6 +102,15 @@ function RoleRow({ role, label, hint, reg, onChanged }: { role: string; label: s
             {(models.length ? models : [{ id: "default", label: "Runtime default" }]).map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
           </select>
         </label>
+        {accounts.length > 0 && (
+          <label className="flex flex-col gap-gutter-xs">
+            <span className="font-label text-label-sm text-on-surface-variant">Account</span>
+            <select className={select} value={accountId} onChange={(e) => setAccountId(e.target.value)}>
+              <option value="">Machine default</option>
+              {accounts.filter((a) => !a.id.startsWith("system-")).map((a) => <option key={a.id} value={a.id}>{a.label}{a.state === "ok" ? "" : ` (${a.state})`}</option>)}
+            </select>
+          </label>
+        )}
         <Button variant="primary" disabled={!dirty || state.busy} onClick={() => void save()}>{state.busy ? "Saving…" : "Save"}</Button>
         {state.saved && !dirty && <span className="font-label text-label-sm text-on-surface-variant">Saved. Applies to the next message.</span>}
       </div>
@@ -131,7 +142,7 @@ export function Providers() {
               {reg.providers.map((p) => <ProviderRow key={p.id} p={p} onChanged={reload} />)}
             </div>
             <p className="font-label text-label-sm text-on-surface-variant">
-              Command-line runtimes use the sign-in you already have on this machine. API runtimes and GLM need a key file named in AICOMMANDER_RUNTIMES_FILE on the server; the key is never shown here.
+              Command-line runtimes use this machine's sign-in, or an account you add under Accounts & Keys. API runtimes and GLM need a key from Accounts & Keys or a key file in AICOMMANDER_RUNTIMES_FILE; keys are never shown here.
             </p>
           </section>
         </>

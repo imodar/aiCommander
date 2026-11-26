@@ -13,6 +13,8 @@ import { readSecretFile } from "../secrets";
 
 export type GitHubConfig =
   | { mode: "token"; tokenFile: string; apiUrl: string }
+  /** A token stored through the Accounts page (encrypted vault); read per request, never cached in config. */
+  | { mode: "token"; tokenSource: () => Promise<string>; apiUrl: string }
   | { mode: "app"; appId: string; privateKeyFile: string; installationId: number; apiUrl: string };
 
 const REPO_RE = /^([A-Za-z0-9-]{1,39})\/([A-Za-z0-9._-]{1,100})$/;
@@ -92,7 +94,7 @@ export class GitHubClient {
   }
 
   private async auth(): Promise<string> {
-    if (this.config.mode === "token") return `Bearer ${await readSecretFile(this.config.tokenFile, "GitHub token")}`;
+    if (this.config.mode === "token") return `Bearer ${"tokenSource" in this.config ? await this.config.tokenSource() : await readSecretFile(this.config.tokenFile, "GitHub token")}`;
     if (this.appToken && this.appToken.expiresAt - 5 * 60_000 > this.now()) return `Bearer ${this.appToken.token}`;
     const key = await readSecretFile(this.config.privateKeyFile, "GitHub App private key", 64 * 1024);
     const r = await this.fetchRaw(`/app/installations/${this.config.installationId}/access_tokens`, `Bearer ${this.appJwt(key)}`);

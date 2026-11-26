@@ -19,6 +19,10 @@ import type { CommanderStore } from "@aicommander/filestore";
 import { z } from "zod";
 import { HttpError } from "../http/errors";
 import { readSecretFile } from "../secrets";
+import type { AccountsService } from "../accounts/service";
+
+/** Which managed account kind can back each runtime (Accounts page). */
+const ACCOUNT_KIND = { "claude-code": "claude-cli", codex: "codex-cli", glm: "zai-api-key", "anthropic-api": "anthropic-api-key", "openai-api": "openai-api-key", "zai-api": "zai-api-key" } as const;
 
 /*
  * Which runtimes this host can use. CLIs (Claude Code, Codex) run on the
@@ -30,7 +34,7 @@ import { readSecretFile } from "../secrets";
  * every call, so a switch takes effect on the next request without restart.
  */
 
-interface ProviderDef {
+export interface ProviderDef {
   id: ProviderId;
   kind: "cli" | "api";
   label: string;
@@ -118,8 +122,10 @@ export const RuntimesFile = z.strictObject({
       }),
     )
     .default({}),
+  /** Absolute commands the owner allows as stdio MCP servers (the UI can only pick from these). */
+  mcpCommands: z.array(z.string().refine(path.isAbsolute, "must be absolute")).max(32).default([]),
 });
-export type RuntimesFile = z.infer<typeof RuntimesFile>;
+export type RuntimesFile = z.input<typeof RuntimesFile> & { providers: z.infer<typeof RuntimesFile>["providers"]; mcpCommands?: string[] };
 
 /** The runtimes file holds paths only, but it decides which binaries run: it must not be writable by others. */
 export async function loadRuntimesFile(file: string): Promise<RuntimesFile> {
@@ -135,10 +141,11 @@ export async function loadRuntimesFile(file: string): Promise<RuntimesFile> {
 const Assignments = z.record(RuntimeRole, RuntimeAssignmentSchema);
 const ASSIGNMENTS_PATH = ["settings", "runtimes.json"];
 
-async function which(cmd: string): Promise<string | null> {
+export async function which(cmd: string): Promise<string | null> {
   if (cmd.includes("/")) return (await access(cmd, constants.X_OK).then(() => true, () => false)) ? cmd : null;
   for (const dir of (process.env.PATH ?? "").split(path.delimiter)) {
-    if (!dir) continue;
+    // npm puts node_modules/.bin first on PATH; a CLI bundled by a dependency is not the owner's install.
+    if (!dir || dir.split(path.sep).includes("node_modules")) continue;
     const p = path.join(dir, cmd);
     if (await access(p, constants.X_OK).then(() => true, () => false)) return p;
   }
@@ -155,11 +162,47 @@ function run(cmd: string, args: string[], timeoutMs: number): Promise<{ ok: bool
   });
 }
 
-function safeBaseUrl(u: string): string {
+/**
+ * The binary a CLI runtime runs, resolved the same way the relay does: the
+ * runtimes file first, then CLAUDE_PATH / CODEX_PATH, then PATH (skipping
+ * node_modules/.bin), so the health check and the real runtime agree.
+ */
+export function cliCommand(id: "claude-code" | "codex" | "glm", file: RuntimesFile): Promise<string | null> {
+  const env = id === "codex" ? process.env.CODEX_PATH : process.env.CLAUDE_PATH;
+  return which(file.providers[id]?.command ?? env ?? (id === "codex" ? "codex" : "claude"));
+}
+
+export function safeBaseUrl(u: string): string {
   const url = new URL(u);
   const loopback = /^(127\.0\.0\.1|localhost|\[::1\])$/.test(url.hostname);
   if (url.protocol !== "https:" && !(loopback && url.protocol === "http:")) throw new Error(`runtime baseUrl must be https: ${u}`);
   return url.origin;
+}
+
+/** GET the provider's models list with a key. Never throws; the key is not logged. */
+export async function probeApi(
+  def: ProviderDef,
+  key: string,
+  baseUrl: string | undefined,
+  opts: { fetch?: typeof fetch; timeoutMs?: number },
+): Promise<RuntimeHealth & { liveModels?: Array<{ id: string; label: string }> }> {
+  try {
+    const base = safeBaseUrl(baseUrl ?? def.api!.baseUrl);
+    const res = await (opts.fetch ?? fetch)(`${base}${def.api!.path}`, {
+      headers: { ...def.api!.headers(key), accept: "application/json" },
+      redirect: "error",
+      signal: AbortSignal.timeout(opts.timeoutMs ?? 10_000),
+    });
+    if (!res.ok) return { state: "failing", detail: `models endpoint answered HTTP ${res.status}` };
+    const body = (await res.json().catch(() => null)) as { data?: Array<{ id?: unknown; display_name?: unknown }> } | null;
+    const live = (body?.data ?? [])
+      .filter((m) => typeof m.id === "string" && ModelId.safeParse(m.id).success)
+      .slice(0, 63)
+      .map((m) => ({ id: m.id as string, label: typeof m.display_name === "string" ? m.display_name.slice(0, 120) : (m.id as string) }));
+    return { state: "ok", detail: `${live.length} models listed`, ...(live.length ? { liveModels: [DEFAULT, ...live] } : {}) };
+  } catch (e) {
+    return { state: "failing", detail: `request failed: ${(e as Error).name}` };
+  }
 }
 
 export class RuntimeRegistryService {
@@ -171,6 +214,20 @@ export class RuntimeRegistryService {
     private readonly opts: { fetch?: typeof fetch; timeoutMs?: number } = {},
   ) {}
 
+  private accounts: AccountsService | null = null;
+
+  /** Late-bound to avoid a construction cycle: accounts can back runtimes (keys, CLI profiles). */
+  useAccounts(a: AccountsService): void {
+    this.accounts = a;
+  }
+
+  private async accountsFor(id: ProviderId) {
+    if (!this.accounts) return [];
+    const kind = ACCOUNT_KIND[id];
+    // CLI runtimes list every profile; key runtimes only accounts that hold a key.
+    return (await this.accounts.ofKind(kind)).filter((a) => a.hasSecret || a.kind === "claude-cli" || a.kind === "codex-cli");
+  }
+
   private conf(id: ProviderId) {
     return this.file.providers[id] ?? {};
   }
@@ -179,12 +236,12 @@ export class RuntimeRegistryService {
     const c = this.conf(def.id);
     if (c.disabled) return { configured: false };
     if (def.kind === "cli") {
-      const bin = await which(c.command ?? def.command!);
+      const bin = await cliCommand(def.id as "claude-code" | "codex" | "glm", this.file);
       // GLM runs Claude Code against Z.ai, so it also needs its key file.
-      if (def.id === "glm" && !c.keyFile) return { configured: false, ...(bin ? { command: bin } : {}) };
+      if (def.id === "glm" && !c.keyFile && (await this.accountsFor("glm")).length === 0) return { configured: false, ...(bin ? { command: bin } : {}) };
       return bin ? { configured: true, command: bin } : { configured: false };
     }
-    return { configured: Boolean(c.keyFile) };
+    return { configured: Boolean(c.keyFile) || (await this.accountsFor(def.id)).length > 0 };
   }
 
   async list(): Promise<RuntimeRegistry> {
@@ -210,6 +267,7 @@ export class RuntimeRegistryService {
         roles: def.roles,
         health: h ? { state: h.state, ...(h.checkedAt ? { checkedAt: h.checkedAt } : {}), ...(h.detail ? { detail: h.detail } : {}) } : { state: "unknown", detail: r.configured ? "not checked yet" : "not configured on this server" },
         models: models.slice(0, 64),
+        accounts: (await this.accountsFor(def.id)).slice(0, 64).map((a) => ({ id: a.id, label: a.label, state: a.status.state })),
       });
     }
     return { providers, assignments: await this.assignments() };
@@ -230,38 +288,24 @@ export class RuntimeRegistryService {
     if (def.kind === "cli") {
       const v = await run(r.command!, ["--version"], this.opts.timeoutMs ?? 10_000);
       if (!v.ok) return set({ state: "failing", checkedAt: at, detail: `${path.basename(r.command!)} --version failed` });
-      if (id === "glm") {
+      if (id === "glm" && conf.keyFile) {
         try {
-          await readSecretFile(conf.keyFile!, "GLM key");
+          await readSecretFile(conf.keyFile, "GLM key");
         } catch (e) {
           return set({ state: "failing", checkedAt: at, detail: (e as Error).message, version: v.out });
         }
       }
-      return set({ state: "ok", checkedAt: at, version: v.out, detail: "CLI responds; sign-in is checked by the CLI itself when it runs" });
+      return set({ state: "ok", checkedAt: at, version: v.out, detail: "the CLI starts (version check only). Sign-in and credits are not tested here; see Accounts & Keys" });
     }
     let key: string;
     try {
-      key = await readSecretFile(conf.keyFile!, `${def.label} key`);
+      const acc = conf.keyFile ? null : (await this.accountsFor(id))[0];
+      key = acc ? await this.accounts!.secretOf(acc.id) : await readSecretFile(conf.keyFile!, `${def.label} key`);
     } catch (e) {
       return set({ state: "failing", checkedAt: at, detail: (e as Error).message });
     }
-    try {
-      const base = safeBaseUrl(conf.baseUrl ?? def.api!.baseUrl);
-      const res = await (this.opts.fetch ?? fetch)(`${base}${def.api!.path}`, {
-        headers: { ...def.api!.headers(key), accept: "application/json" },
-        redirect: "error",
-        signal: AbortSignal.timeout(this.opts.timeoutMs ?? 10_000),
-      });
-      if (!res.ok) return set({ state: "failing", checkedAt: at, detail: `models endpoint answered HTTP ${res.status}` });
-      const body = (await res.json().catch(() => null)) as { data?: Array<{ id?: unknown; display_name?: unknown }> } | null;
-      const live = (body?.data ?? [])
-        .filter((m) => typeof m.id === "string" && ModelId.safeParse(m.id).success)
-        .slice(0, 63)
-        .map((m) => ({ id: m.id as string, label: typeof m.display_name === "string" ? m.display_name.slice(0, 120) : (m.id as string) }));
-      return set({ state: "ok", checkedAt: at, detail: `${live.length} models listed`, ...(live.length ? { liveModels: [DEFAULT, ...live] } : {}) });
-    } catch (e) {
-      return set({ state: "failing", checkedAt: at, detail: `request failed: ${(e as Error).name}` });
-    }
+    const probe = await probeApi(def, key, conf.baseUrl, this.opts);
+    return set({ ...probe, checkedAt: at });
   }
 
   async assignments(): Promise<Record<string, RuntimeAssignment>> {
@@ -279,14 +323,25 @@ export class RuntimeRegistryService {
     const cls = roleClassOf(role);
     if (!def.roles.includes(cls)) throw new HttpError(409, "conflict", `${def.label} cannot fill the ${cls} role`);
     if (!(await this.resolve(def)).configured) throw new HttpError(409, "conflict", `${def.label} is not configured on this server`);
+    if (input.accountId && !(await this.accountsFor(def.id)).some((a) => a.id === input.accountId)) throw new HttpError(409, "conflict", `that account cannot run ${def.label}`);
     const model = input.model === "default" ? null : input.model;
     return this.store.files.mutex.run("settings:runtimes", async () => {
       const all = await this.assignments();
-      const a: RuntimeAssignment = { providerId: input.providerId, model, updatedAt: nowTimestamp() };
+      const a: RuntimeAssignment = { providerId: input.providerId, model, ...(input.accountId ? { accountId: input.accountId } : {}), updatedAt: nowTimestamp() };
       all[role] = a;
       await this.store.files.writeJson(ASSIGNMENTS_PATH, Assignments, all);
       return a;
     });
+  }
+
+  /**
+   * Env additions for running a role's runtime as its assigned account (relay, workers):
+   * CLAUDE_CONFIG_DIR / CODEX_HOME for a CLI profile, or the key for an API account. {} = machine default.
+   */
+  async envFor(role: string): Promise<Record<string, string>> {
+    const a = await this.assignmentFor(role);
+    if (!a?.accountId || !this.accounts) return {};
+    return this.accounts.envFor(a.providerId, a.accountId);
   }
 
   async unassign(role: string): Promise<void> {

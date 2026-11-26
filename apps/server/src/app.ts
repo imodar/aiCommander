@@ -19,6 +19,11 @@ import { ApprovalService } from "./approvals/service";
 import { registerApprovalRoutes } from "./approvals/routes";
 import { OwnerEvents, registerOwnerEvents } from "./events/owner";
 import { GitHubClient } from "./github/client";
+import { AccountsService } from "./accounts/service";
+import { registerAccountRoutes } from "./accounts/routes";
+import type { SecretVault } from "./accounts/vault";
+import { McpServersService } from "./mcp-servers/service";
+import { registerMcpServerRoutes } from "./mcp-servers/routes";
 import { registerGitHubRoutes } from "./github/routes";
 import { RuntimeRegistryService, type RuntimesFile } from "./runtimes/registry";
 import { registerRuntimeRoutes } from "./runtimes/routes";
@@ -46,6 +51,8 @@ export interface AppDeps {
   runtimesFile?: RuntimesFile;
   /** Overridable for tests: outbound fetch for GitHub and provider health checks. */
   fetch?: typeof fetch;
+  /** Opened AICOMMANDER_SECRETS_DIR (main.ts); null/absent = accounts and MCP servers cannot store secrets. */
+  vault?: SecretVault | null;
 }
 
 export interface AppContext {
@@ -61,8 +68,10 @@ export interface AppContext {
   ownerEvents: OwnerEvents;
   approvals: ApprovalService;
   runtimes: RuntimeRegistryService;
-  /** null when GitHub is not configured on this server. */
-  github: GitHubClient | null;
+  accounts: AccountsService;
+  mcpServers: McpServersService;
+  /** The GitHub client: env configuration first, else the active GitHub account. null = not connected. */
+  githubClient(): Promise<GitHubClient | null>;
   requireScope(req: FastifyRequest, scope: Scope): Principal;
   /** Resolves the signed-in owner from a raw Cookie header without extending the session (for mounted sub-apps). */
   ownerFromCookieHeader(header: string | undefined): { id: string; displayName?: string } | null;
@@ -251,6 +260,19 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
       }
     }
   }
+  const ownerEvents = new OwnerEvents();
+  const fetchOpt = deps.fetch ? { fetch: deps.fetch } : {};
+  const runtimesFile = deps.runtimesFile ?? { providers: {}, mcpCommands: [] };
+  const accounts = new AccountsService(store, deps.vault ?? null, runtimesFile, {
+    ...fetchOpt,
+    githubApiUrl: config.githubApiUrl,
+    onChange: (what) => ownerEvents.emit(what === "github" ? { type: "github.changed" } : { type: "accounts.changed" }),
+  });
+  const runtimes = new RuntimeRegistryService(store, runtimesFile, fetchOpt);
+  runtimes.useAccounts(accounts);
+  const envGitHub = config.github ? new GitHubClient(config.github, fetchOpt) : null;
+  let accountGitHub: { key: string; client: GitHubClient } | null = null;
+  app.addHook("preClose", async () => accounts.close());
   const ctx: AppContext = {
     relay,
     config,
@@ -260,10 +282,21 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
     brain: new BrainService(store, config.importRoots),
     sessions,
     sseHeartbeatMs: deps.sseHeartbeatMs ?? 15_000,
-    ownerEvents: new OwnerEvents(),
+    ownerEvents,
     approvals: new ApprovalService(store, (event, fields) => app.log.info({ audit: event, ...fields }, "approval audit"), deps.now),
-    runtimes: new RuntimeRegistryService(store, deps.runtimesFile ?? { providers: {} }, deps.fetch ? { fetch: deps.fetch } : {}),
-    github: config.github ? new GitHubClient(config.github, deps.fetch ? { fetch: deps.fetch } : {}) : null,
+    runtimes,
+    accounts,
+    mcpServers: new McpServersService(store, deps.vault ?? null, runtimesFile.mcpCommands ?? [], { ...fetchOpt, onChange: () => ownerEvents.emit({ type: "mcp.changed" }) }),
+    githubClient: async () => {
+      if (envGitHub) return envGitHub;
+      const active = await accounts.activeGitHub();
+      if (!active) return null;
+      const key = `${active.id}:${active.updatedAt}`;
+      if (accountGitHub?.key !== key) {
+        accountGitHub = { key, client: new GitHubClient({ mode: "token", apiUrl: config.githubApiUrl, tokenSource: () => accounts.secretOf(active.id) }, fetchOpt) };
+      }
+      return accountGitHub.client;
+    },
     requireScope,
     ownerFromCookieHeader: (header) => {
       if (!header) return null;
@@ -279,6 +312,8 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
   registerGitHubRoutes(app, ctx);
   registerRuntimeRoutes(app, ctx);
   registerOwnerEvents(app, ctx);
+  registerAccountRoutes(app, ctx);
+  registerMcpServerRoutes(app, ctx);
   return { app, ctx };
 }
 

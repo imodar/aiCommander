@@ -50,6 +50,7 @@ export function navItems(pid: string | undefined): NavGroup[] {
         { to: `${p}/endpoints`, icon: "account_tree", label: "Endpoints", short: "Endpoints", needsProject: true },
         { to: "/connections", icon: "hub", label: "Connections", short: "Connections" },
         { to: "/providers", icon: "swap_horiz", label: "Providers & Runtimes", short: "Providers" },
+        { to: "/accounts", icon: "key", label: "Accounts & Keys", short: "Accounts" },
       ],
     },
     {
