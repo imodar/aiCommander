@@ -2,7 +2,8 @@
 
 Self-hosted multi-project control center. See the planning docs (ARCHITECTURE, SECURITY, DELIVERY) for scope.
 
-This repository currently holds workstream B: shared data contracts and the durable file store. Details in [docs/STORAGE.md](docs/STORAGE.md).
+- `packages/contracts`: shared data contracts. `packages/filestore`: durable single-writer file store ([docs/STORAGE.md](docs/STORAGE.md)).
+- `apps/server`: HTTP API (REST + SSE), owner authentication, service tokens and read-only brain import ([docs/SERVER.md](docs/SERVER.md)).
 
 ```sh
 npm install

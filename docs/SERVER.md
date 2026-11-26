@@ -1,0 +1,102 @@
+# Backend API server (`apps/server`)
+
+Fastify 5 HTTP server: REST for commands and queries, SSE for live events, owner sign-in, service tokens, and read-only import of project instruction Markdown. It is the **only writer** of the data root (the file store takes an exclusive lock on open).
+
+## Run
+
+```sh
+npm install
+mkdir -p -m 700 /srv/aicommander-data
+printf '%s' "$OWNER_PASSWORD" | npm run -s --workspace @aicommander/server hash-password   # prints scrypt$...
+AICOMMANDER_DATA_ROOT=/srv/aicommander-data \
+AICOMMANDER_OWNER_USERNAME=modar \
+AICOMMANDER_OWNER_PASSWORD_HASH='scrypt$...' \
+AICOMMANDER_ALLOWED_ORIGINS=https://commander.example.com \
+npm start
+```
+
+Local http development: add `AICOMMANDER_INSECURE_DEV_COOKIES=1` and use `http://127.0.0.1:<port>` as the origin.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `AICOMMANDER_DATA_ROOT` | required | Absolute path of the data volume (0700, trusted local filesystem, see STORAGE.md) |
+| `AICOMMANDER_OWNER_USERNAME` | required | Owner login name |
+| `AICOMMANDER_OWNER_PASSWORD_HASH` | required | Output of `hash-password`. Never the password itself |
+| `AICOMMANDER_ALLOWED_ORIGINS` | required | Comma-separated exact origins allowed to make state-changing requests |
+| `AICOMMANDER_HOST` / `AICOMMANDER_PORT` | `127.0.0.1` / `8787` | Listen address |
+| `AICOMMANDER_TRUST_PROXY` | `false` | Hop count or proxy address when behind a reverse proxy (`true` is refused) |
+| `AICOMMANDER_INSECURE_DEV_COOKIES` | `0` | `1` drops `Secure` and the `__Host-` cookie prefix, for local http only |
+| `AICOMMANDER_SESSION_IDLE_MINUTES` / `_ABSOLUTE_HOURS` | `480` / `24` | Login session lifetime |
+| `AICOMMANDER_SERVICE_PRINCIPALS_FILE` | none | 0600 JSON file of service tokens (digests only), see below |
+| `AICOMMANDER_IMPORT_ROOTS` | none (import disabled) | Colon-separated directories under which workspace sources may be imported |
+| `AICOMMANDER_LOG_LEVEL` | `info` | pino level |
+
+## Authentication
+
+- **Owner (browser):** `POST /api/auth/login {username, password}` → 204 and an `HttpOnly; SameSite=Strict` cookie (`__Host-aic_session` with `Secure` in production). Passwords are scrypt (N=2^15, r=8). Five failures per client address per 15 minutes, 50 globally, then 429 with `Retry-After`. Sessions live in memory: a restart signs the owner out.
+- **CSRF:** every non-GET request with the cookie must send `X-CSRF-Token` (from `GET /api/auth/me`) and, when the browser sends them, an allowed `Origin` and a non-cross-site `Sec-Fetch-Site`. Only `application/json` bodies are parsed (text/plain and form posts get 415).
+- **Service principals (bearer):** `Authorization: Bearer aic_...`. The file holds SHA-256 digests, never tokens; it must be mode 0600:
+  ```json
+  [{ "actor": {"kind": "agent", "id": "agent-bridge"}, "tokenSha256": "<hex>", "projects": ["prj_..."], "scopes": ["read", "write"] }]
+  ```
+  `projects` may be `"*"`. Scopes are `read` and `write`; `admin` (create projects, import) is owner-only.
+- A project the caller may not access answers exactly like a missing one (404).
+
+## Routes
+
+All bodies are JSON. Errors are `{ "error": ApiError }` (`packages/contracts/src/observed.ts`). Reads return `Observed<T>` with `source: "filestore"`.
+
+| Method and path | Scope | Body → response |
+|---|---|---|
+| `GET /api/health` | public | `{status: "ok"}` |
+| `POST /api/auth/login` | public | `LoginRequest` → 204 |
+| `POST /api/auth/logout` | any | → 204 |
+| `GET /api/auth/me` | cookie | → `MeResponse {actor, csrfToken, expiresAt}` |
+| `GET /api/projects` | read | → `Observed<Project[]>` (only accessible projects) |
+| `POST /api/projects` | admin | `CreateProjectInput` → 201 `Project` |
+| `GET /api/projects/:pid` | read | → `Observed<Project>` |
+| `GET /api/projects/:pid/sessions` | read | → `Observed<Session[]>` |
+| `POST /api/projects/:pid/sessions` | write | `OpenSessionInput` → 201 `Session` |
+| `GET /api/projects/:pid/sessions/:sid` | read | → `Observed<Session>` |
+| `GET /api/projects/:pid/sessions/:sid/messages` | read | → `Observed<Message[]>` |
+| `POST /api/projects/:pid/sessions/:sid/messages` | write | `AppendMessageRequest` (no `sender`; the server sets it from the identity) → 201 new / 200 idempotent retry `Message`; 409 when the id is reused with other content or the project/session refuses writes |
+| `GET /api/projects/:pid/events` | read | SSE, see below |
+| `GET /api/projects/:pid/brain` | read | → `Observed<BrainIndex>`; `data: null` with `capability: "disabled"` or `freshness: "unknown"` when nothing was imported |
+| `POST /api/projects/:pid/brain/import` | admin | `ImportBrainRequest {sourceIndex?}` → 201 `BrainIndex` |
+| `GET /api/projects/:pid/brain/:docId` | read | → `Observed<BrainDocument>` (raw untrusted Markdown) |
+
+A message is acknowledged (201) only after its event is fsynced; `deliveryState: "persisted"` means exactly that, nothing about delivery to a runtime.
+
+## Live events (SSE)
+
+`GET /api/projects/:pid/events` (cookie or bearer). Each frame:
+
+```
+id: <opaque resume cursor>
+event: <EventEnvelope.type>
+data: <EventEnvelope JSON>
+```
+
+- History is replayed first, then new events are pushed as they commit.
+- Reconnect with `Last-Event-ID` (EventSource does this) or `?cursor=`: delivery resumes exactly after the last frame received. The cursor holds the last seq per stream, so it does not depend on clocks. Malformed cursors restart from the beginning; clients should dedupe on `EventEnvelope.id`.
+- Order: each stream (project, session events, session messages) is in seq order; across streams the merge is by `recordedAt` and only approximate.
+- Heartbeat comment every 15 s. The stream ends when the login session expires or is logged out. At most 8 open streams per identity. A client that does not drain its buffer within 30 s is disconnected and resumes with its cursor.
+- In-process writers must call `ctx.bus.notify(projectId)` after a commit; the heartbeat also re-checks, so a missed notify delays delivery by at most one heartbeat.
+
+## Project brain import (read-only)
+
+Imports instruction Markdown from a project's `workspace` source ref: a checkout mounted read-only under one of `AICOMMANDER_IMPORT_ROOTS`. `git` URLs are not fetched.
+
+- Files: `CLAUDE.md` and `AGENTS.md` anywhere, `.claude/README.md`, and `.md` files under `.claude/{agents,rules,skills,commands}/`. Other dot-directories, `node_modules`, `vendor` and build output are skipped.
+- Nothing in the source is written or executed, and no `git` command is run; the commit and branch are read from `.git/HEAD` and refs as text.
+- Symlinks are not followed (files are opened with `O_NOFOLLOW` and the opened descriptor's real path is checked against the source root). Limits: depth 8, 1000 files, 512 KiB per file, 16 MiB per import.
+- Each document records its path, kind, `sourceSha256` (original bytes), `storedSha256`, and a redaction count. Common credential formats are replaced with `[REDACTED:<kind>]` before storage; this is best effort, not a guarantee. `applicability` is `unknown` until something actually evaluates it.
+- Stored copies are content-addressed and the manifest is written last, so a crash mid-import leaves the previous import intact. A stored copy whose hash no longer matches is refused (500 `storage_corrupt`).
+- Verified against the real plusINTRANET checkout at 8ed5d7a: 43 documents, 0 skipped, source tree unchanged afterwards.
+
+## Not built yet
+
+- Session status changes (paused/archived) over HTTP: waiting for the storage PR's `setSessionStatus` and `decideWrite`; the store already refuses writes to archived projects.
+- Static serving of the built frontend, mounting the MCP endpoint, Docker image.
+- Audit stream for sign-ins and imports (currently structured log lines only).
+- Cleanup of superseded brain snapshots (old content-addressed files are kept).
