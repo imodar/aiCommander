@@ -84,6 +84,11 @@ export class ServicePrincipals {
     return new ServicePrincipals(entries);
   }
 
+  /** Configured principals without their digests, for display. */
+  list(): Principal[] {
+    return this.entries.map((e) => e.principal);
+  }
+
   authenticate(token: string): Principal | null {
     if (!token.startsWith(TOKEN_PREFIX) || token.length > 200) return null;
     const digest = Buffer.from(sha256Hex(token), "hex");

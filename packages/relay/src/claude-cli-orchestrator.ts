@@ -213,9 +213,35 @@ export class ClaudeCliOrchestrator implements Orchestrator {
       child.once("close", (code) => resolve({ code }));
     });
 
+    // stdout is consumed with bounds: a process (or a grandchild) that keeps the pipe open after it
+    // was killed or exited must not hang the request, and output past the cap is not buffered.
+    let cutoff: NodeJS.Timeout | undefined;
+    const closeOutput = () => {
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+    };
+    const scheduleCutoff = (ms: number) => {
+      if (cutoff) return;
+      cutoff = setTimeout(closeOutput, ms);
+      cutoff.unref?.();
+    };
+    child.once("exit", () => scheduleCutoff(EXIT_DRAIN_MS));
+    let outBytes = 0;
+    let overflow = false;
+    child.stdout?.on("data", (d: Buffer) => {
+      outBytes += d.length;
+      if (outBytes > MAX_STDOUT_BYTES && !overflow) {
+        overflow = true;
+        kill();
+        closeOutput();
+      }
+    });
+
     let escalate: NodeJS.Timeout | undefined;
     const kill = () => {
       ac.abort();
+      // Whatever happens to the process, stop reading its output after the grace periods.
+      scheduleCutoff(KILL_GRACE_MS * 2);
       if (child.exitCode !== null || escalate) return;
       child.kill("SIGTERM");
       // Escalate if the CLI ignores SIGTERM.
@@ -240,6 +266,10 @@ export class ClaudeCliOrchestrator implements Orchestrator {
           return API_KEY_SOURCES.has(src) ? `refused: the local Claude CLI reported credential source "${src}"; this adapter uses only the CLI's own login` : null;
         },
       });
+      if (overflow) {
+        kill();
+        return { ...result, ok: false, error: `Claude CLI output exceeded ${MAX_STDOUT_BYTES} bytes; the run was stopped` };
+      }
       if (!result.ok) {
         kill();
         // Bounded wait: never hang on a process that refuses to exit.
@@ -256,6 +286,7 @@ export class ClaudeCliOrchestrator implements Orchestrator {
       return result;
     } finally {
       clearTimeout(timer);
+      clearTimeout(cutoff);
       req.signal.removeEventListener("abort", kill);
     }
   }
@@ -276,12 +307,18 @@ function subagents(defs: Record<string, SubagentDefinition> | undefined, allowed
   return out;
 }
 
+/** After the CLI exits, how long a grandchild may keep stdout open before it is closed. */
+const EXIT_DRAIN_MS = 2_000;
+const MAX_STDOUT_BYTES = 32 * 1024 * 1024;
+
 const redact = (s: string) => s.replace(/sk-ant-[A-Za-z0-9_-]{8,}/g, "[redacted]");
 
 /** Parses the CLI's stream-json stdout. Non-JSON lines are ignored. */
 async function* jsonLines(child: ChildProcess): AsyncGenerator<SDKMessage> {
   if (!child.stdout) return;
   const rl = createInterface({ input: child.stdout, crlfDelay: Infinity });
+  // A destroyed stream emits "close" but not "end"; end the line iterator then too.
+  child.stdout.once("close", () => rl.close());
   try {
     for await (const line of rl) {
       const t = line.trim();

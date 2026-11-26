@@ -150,6 +150,50 @@ describe("ClaudeCliOrchestrator", () => {
     }
   });
 
+  it("does not hang when stdout stays open after SIGKILL (a grandchild holds the pipe, issue 8)", async () => {
+    const signals: string[] = [];
+    const spawnFn: SpawnFn = () => {
+      const child = new EventEmitter() as ChildProcess & EventEmitter;
+      const stdout = new PassThrough();
+      Object.assign(child, { stdout, stderr: new PassThrough(), stdin: new PassThrough(), exitCode: null, killed: false });
+      setImmediate(() => stdout.write(`${JSON.stringify(init())}\n`));
+      // The process "dies" on SIGKILL, but stdout is never ended by anyone.
+      child.kill = ((sig?: NodeJS.Signals) => {
+        signals.push(String(sig));
+        if (sig === "SIGKILL") {
+          (child as { exitCode: number | null }).exitCode = 137;
+          child.emit("exit", null, "SIGKILL");
+        }
+        return true;
+      }) as typeof child.kill;
+      return child;
+    };
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      let done = false;
+      const p = new ClaudeCliOrchestrator({ workdir: dir, env: {}, timeoutMs: 1000 }, spawnFn).run({ prompt: "x", signal: sig() }).finally(() => (done = true));
+      await vi.advanceTimersByTimeAsync(1000);
+      await vi.advanceTimersByTimeAsync(5000);
+      await vi.advanceTimersByTimeAsync(10_000);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(done).toBe(true);
+      const r = await p;
+      expect(r).toMatchObject({ ok: false, error: "timed out" });
+      expect(signals).toEqual(["SIGTERM", "SIGKILL"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stops a run whose output exceeds the cap", async () => {
+    const big = "x".repeat(1024 * 1024);
+    const f = fakeSpawn([init(), ...Array.from({ length: 33 }, () => big)], { hang: true });
+    const r = await new ClaudeCliOrchestrator({ workdir: dir, env: {} }, f.spawnFn).run({ prompt: "x", signal: sig() });
+    expect(r.ok).toBe(false);
+    expect(r.error).toMatch(/exceeded/);
+    expect(f.wasKilled()).toBe(true);
+  });
+
   it("does not start the CLI for an already-cancelled request", async () => {
     const f = fakeSpawn([init(), result("should not run")]);
     const ac = new AbortController();

@@ -15,6 +15,7 @@ import type { ServerConfig } from "./config";
 import { ChangeBus, ProjectFeed } from "./events/feed";
 import { HttpError, toApiError } from "./http/errors";
 import { registerAgents } from "./agents/routes";
+import { SecurityLog, WritePause } from "./ops/security";
 import { registerApiRoutes } from "./routes";
 import { ApprovalService } from "./approvals/service";
 import { registerApprovalRoutes } from "./approvals/routes";
@@ -73,6 +74,15 @@ export interface AppContext {
   mcpServers: McpServersService;
   /** The GitHub client: env configuration first, else the active GitHub account. null = not connected. */
   githubClient(): Promise<GitHubClient | null>;
+  /** Platform security log (sign-ins, controls, backups, endpoint changes). */
+  security: SecurityLog;
+  /** Emergency stop for AI write actions. In-process writers must check `writePause.paused` too. */
+  writePause: WritePause;
+  /** Service principals, for the Security page (never their digests). */
+  principals: ServicePrincipals;
+  /** Last authenticated request per actor (kind:id), in this process. */
+  lastSeen: Map<string, string>;
+  now: () => number;
   requireScope(req: FastifyRequest, scope: Scope): Principal;
   /** Resolves the signed-in owner from a raw Cookie header without extending the session (for mounted sub-apps). */
   ownerFromCookieHeader(header: string | undefined): { id: string; displayName?: string } | null;
@@ -123,6 +133,12 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
     }
   });
   await app.register(cookie);
+
+  const security = new SecurityLog(store, now);
+  const writePause = await WritePause.load(store);
+  const lastSeen = new Map<string, string>();
+  const audit = (e: Parameters<SecurityLog["record"]>[0]) =>
+    security.record(e).catch((err: unknown) => app.log.error({ err }, "security log write failed"));
 
   app.decorateRequest("principal", null);
   app.decorateRequest("loginToken", null);
@@ -176,6 +192,14 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
       const p = m ? principals.authenticate(m[1]!) : null;
       if (!p) throw new HttpError(401, "unauthorized", "invalid bearer token");
       req.principal = p;
+      lastSeen.set(`${p.actor.kind}:${p.actor.id}`, nowTimestamp(new Date(now())));
+      // Emergency pause: every token-authenticated write stops; reads continue.
+      if (writePause.paused && req.method !== "GET" && req.method !== "HEAD") {
+        await security
+          .recordThrottled(`refused:${p.actor.id}`, 60_000, { type: "control.write_refused", outcome: "refused", actor: p.actor, ip: req.ip, detail: `${req.method} ${req.routeOptions.url ?? "?"}` })
+          .catch((err: unknown) => req.log.error({ err }, "security log write failed"));
+        throw new HttpError(423, "unavailable", "AI write actions are paused by the owner", true);
+      }
       return;
     }
     const token = req.cookies[cookieName];
@@ -183,6 +207,7 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
     if (!s || !token) throw new HttpError(401, "unauthorized", "sign in required");
     req.principal = ownerPrincipal(s.actor);
     req.loginToken = token;
+    lastSeen.set(`${s.actor.kind}:${s.actor.id}`, nowTimestamp(new Date(now())));
     if (req.method !== "GET" && req.method !== "HEAD") {
       checkOrigin(req);
       const sent = req.headers["x-csrf-token"];
@@ -207,6 +232,9 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
     const body = LoginRequest.parse(req.body);
     if (loginsInFlight >= MAX_LOGINS_IN_FLIGHT) throw new HttpError(429, "unavailable", "sign-in busy, retry shortly", true, { "retry-after": "1" });
     const wait = limiter.reserve(key);
+    if (wait > 0) {
+      await security.recordThrottled(`limited:${key}`, 60_000, { type: "auth.rate_limited", outcome: "refused", ip: key }).catch((err: unknown) => req.log.error({ err }, "security log write failed"));
+    }
     if (wait > 0) throw new HttpError(429, "unavailable", "too many failed sign-in attempts", true, { "retry-after": String(wait) });
     loginsInFlight++;
     let passwordOk: boolean;
@@ -219,6 +247,7 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
     const userOk = safeEqual(body.username, config.owner.username);
     if (!passwordOk || !userOk) {
       req.log.warn({ ip: key }, "sign-in failed");
+      await audit({ type: "auth.sign_in_failed", outcome: "failed", ip: key });
       throw new HttpError(401, "unauthorized", "invalid username or password");
     }
     limiter.succeed(key);
@@ -231,6 +260,7 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
       maxAge: Math.floor(config.sessionAbsoluteMs / 1000),
     });
     req.log.info("owner signed in");
+    await audit({ type: "auth.sign_in", outcome: "succeeded", actor: ownerActor, ip: key });
     return reply.status(204).send();
   });
 
@@ -238,6 +268,7 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
 
   app.post("/api/auth/logout", async (req, reply) => {
     if (req.loginToken) sessions.destroy(req.loginToken);
+    if (req.principal) await audit({ type: "auth.sign_out", outcome: "succeeded", actor: req.principal.actor, ip: req.ip });
     void reply.clearCookie(cookieName, { path: "/", secure: config.secureCookies, httpOnly: true, sameSite: "strict" });
     return reply.status(204).send();
   });
@@ -304,6 +335,11 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
       }
       return accountGitHub.client;
     },
+    security,
+    writePause,
+    principals,
+    lastSeen,
+    now,
     requireScope,
     ownerFromCookieHeader: (header) => {
       if (!header) return null;
