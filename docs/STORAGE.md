@@ -39,6 +39,7 @@ Status: implemented and tested locally. Not yet wired to an HTTP/SSE server.
 1. **fsync and atomic replacement.** `scripts/verify-fsync.sh` straces one append and one document write. Output: [evidence/fsync-trace.txt](evidence/fsync-trace.txt). Order observed: append `pwrite64` → `fdatasync` → (projection) temp `openat O_EXCL` → `pwrite64` → `fsync` → `rename` → `fsync(dir)` → acknowledged.
 2. **Stale-lock recovery, no concurrent writers.**
    - **Generations:** the lock is a sequence of generation files, created with `O_EXCL` as top+1 only when the top generation is released or provably stale. Lock files are never deleted or renamed, so a generation can never be created twice. A contender that paused with an old view of the top gets `EEXIST` and starts over.
+   - **Atomic publication:** each generation's full metadata is written and fsynced to a private `.pending.*` file, then `link()`ed to the generation name. `link` is exclusive (EEXIST) and the file is never visible empty. An empty or unreadable generation is treated as damage (`unknown`) and never auto-broken. The operator recovers by creating `writer.<gen>.released` after confirming the holder is gone.
    - **Fencing:** before every mutation a writer checks that its file is intact, that it has not been released, and that no generation+1 exists.
    - **Automatic takeover only when the holder is provably gone:** same hostname, and either a different kernel boot, or the same pid namespace with the pid dead or reused (its start time differs). Another host, another pid namespace (for example another container), or missing identity fields count as `unknown`. Those are never broken without the operator's `breakLockToken`.
    - **Tests:**
@@ -107,7 +108,7 @@ Actor, message and delivery kinds stay as proposed: provisional, versioned via `
 
 ## Tests
 
-`npm install && npm run check` (typecheck + 78 tests). Crash and race tests spawn real separate Node processes.
+`npm install && npm run check` (typecheck + 80 tests). Crash and race tests spawn real separate Node processes.
 
 - `contracts.test.ts`: ids, strict objects, timestamps, limits, event discrimination, `Observed`, write policy matrix.
 - `store.test.ts`: functional behaviour, isolation, limits, symlinks, permissions, tmpfs refusal, projection rebuild.

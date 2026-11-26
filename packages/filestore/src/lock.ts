@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { readFileSync, readlinkSync } from "node:fs";
-import { open, readdir, readFile, rename, stat } from "node:fs/promises";
+import { link, open, readdir, readFile, rename, stat, unlink } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { CrashHook } from "./crash";
@@ -26,8 +26,6 @@ const lockName = (gen: number) => `writer.${String(gen).padStart(12, "0")}.lock`
 const releasedName = (gen: number) => `writer.${String(gen).padStart(12, "0")}.released`;
 /** File used by the first lock version (main @ 0baea57). Its presence blocks startup until migrated offline. */
 export const LEGACY_LOCK = "writer.lock";
-/** A lock file still empty this long after creation belongs to a writer that died while creating it (fencing covers a paused one). */
-const EMPTY_LOCK_GRACE_MS = 10_000;
 
 function readProc(p: string): string | null {
   if (process.platform !== "linux") return null;
@@ -71,7 +69,7 @@ function pidAlive(pid: number): boolean {
   }
 }
 
-type HolderState = "live" | "stale" | "released" | "foreign" | "unknown" | "creating";
+type HolderState = "live" | "stale" | "released" | "foreign" | "unknown";
 
 /**
  * Decide whether a lock holder is provably gone. Automatic takeover only
@@ -180,26 +178,36 @@ export class WriterLock {
         const info = parseInfo(f.raw);
         let state: HolderState;
         if (info && opts.breakLockToken !== undefined && info.token === opts.breakLockToken) state = "stale";
-        else if (!info) state = Date.now() - f.mtimeMs > EMPTY_LOCK_GRACE_MS ? "stale" : "creating";
+        else if (!info) state = "unknown"; // generations are published complete, so this is damage: never auto-break
         else state = holderState(info, me);
         if (state !== "stale") throw locked(lockName(top), state, info);
       }
       const generation = top + 1;
       const info: LockInfo = { pid: process.pid, hostname: os.hostname(), token: randomBytes(16).toString("hex"), startedAt: new Date().toISOString(), generation, ...me };
-      let fh;
-      try {
-        fh = await open(path.join(dir, lockName(generation)), "wx", 0o600);
-      } catch (e) {
-        if ((e as NodeJS.ErrnoException).code === "EEXIST") continue; // someone else won this generation
-        throw e;
-      }
+      // Publish complete metadata atomically: write + fsync a private file,
+      // then link() it to the generation name. link fails with EEXIST if the
+      // generation exists, so creation stays exclusive, and the generation
+      // file is never visible empty or half-written.
+      const pending = path.join(dir, `.pending.${lockName(generation)}.${info.token}`);
       let ino: number;
+      const fh = await open(pending, "wx", 0o600);
       try {
         await fh.writeFile(JSON.stringify(info));
         await fh.sync();
         ino = (await fh.stat()).ino;
       } finally {
         await fh.close();
+      }
+      try {
+        await link(pending, path.join(dir, lockName(generation)));
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code === "EEXIST") {
+          await unlink(pending).catch(() => {});
+          continue; // someone else won this generation
+        }
+        throw e;
+      } finally {
+        await unlink(pending).catch(() => {}); // the generation name keeps the inode
       }
       await fsyncDir(dir);
       opts.crash?.("lock:after-create");
