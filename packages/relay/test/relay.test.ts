@@ -1,0 +1,185 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { type ActorRef, newId, type ProjectId, type SessionId } from "@aicommander/contracts";
+import { CommanderStore } from "@aicommander/filestore";
+import { ACTORS, type AdapterStatus, type Advisor, type AdvisorRequest, type Orchestrator, type OrchestratorRequest, type OrchestratorResult, Relay, RelayBusyError } from "../src/index";
+
+const owner: ActorRef = { kind: "owner", id: "owner-1", displayName: "Owner" };
+const caps = { sendMessage: "supported", streamEvents: "supported", resume: "supported", cancel: "supported" } as const;
+const ready = (runtime: string): AdapterStatus => ({ runtime, state: "ready", model: "m", capabilities: caps });
+const missing = (runtime: string): AdapterStatus => ({ runtime, state: "not_configured", reason: "missing KEY", capabilities: caps });
+
+/** Advisor that asks the orchestrator each scripted question, then answers with what it heard. */
+class ScriptedAdvisor implements Advisor {
+  requests: AdvisorRequest[] = [];
+  constructor(
+    private readonly questions: string[],
+    private readonly st: AdapterStatus = ready("openai"),
+  ) {}
+  status() {
+    return this.st;
+  }
+  async respond(req: AdvisorRequest) {
+    this.requests.push(req);
+    const heard: string[] = [];
+    for (const q of this.questions) heard.push(await req.askOrchestrator(q));
+    return { ok: true, text: `Advisor summary: ${heard.join(" | ") || "no consultation"}`, orchestratorCalls: this.questions.length };
+  }
+}
+
+class FakeOrchestrator implements Orchestrator {
+  runs: OrchestratorRequest[] = [];
+  constructor(
+    private readonly reply: (n: number) => Partial<OrchestratorResult> = () => ({}),
+    private readonly st: AdapterStatus = ready("claude-code"),
+  ) {}
+  status() {
+    return this.st;
+  }
+  async run(req: OrchestratorRequest): Promise<OrchestratorResult> {
+    this.runs.push(req);
+    return { ok: true, text: `claude answer ${this.runs.length}`, nativeSessionId: "native-A", toolUses: ["Read"], numTurns: 1, ...this.reply(this.runs.length) };
+  }
+}
+
+let root: string;
+let store: CommanderStore;
+let projectId: ProjectId;
+let sessionId: SessionId;
+
+const open = () => CommanderStore.open(root, { filesystemPolicy: "allow-untrusted-for-tests" });
+
+beforeEach(async () => {
+  root = await mkdtemp(path.join(os.tmpdir(), "aic-relay-store-"));
+  store = await open();
+  projectId = (await store.createProject({ name: "Relay test", slug: "relay-test" }, owner)).id;
+  sessionId = (await store.openSession(projectId, { title: "Advisor chat", participants: [owner, ACTORS.advisor, ACTORS.orchestrator] }, owner)).id;
+});
+afterEach(async () => {
+  await store.close();
+  await rm(root, { recursive: true, force: true });
+});
+
+const summary = async () =>
+  (await store.listMessages(projectId, sessionId)).map((m) => ({ from: m.sender.id, kind: m.kind, state: m.deliveryState, text: m.content.type === "text" ? m.content.text : "", cor: m.correlationId }));
+
+describe("Relay", () => {
+  it("records owner -> advisor -> Claude -> advisor -> owner under one correlation id, durably", async () => {
+    const advisor = new ScriptedAdvisor(["what packages exist?"]);
+    const orch = new FakeOrchestrator();
+    const relay = new Relay(store, advisor, orch);
+
+    const out = await relay.submit(projectId, sessionId, owner, "Ask Claude what is in the repo.");
+    expect(out.status).toBe("answered");
+
+    const msgs = await summary();
+    expect(msgs.map(({ from, kind, state }) => [from, kind, state])).toEqual([
+      ["owner-1", "chat", "delivered"],
+      ["openai:advisor", "instruction", "delivered"],
+      ["claude-code:orchestrator", "chat", "persisted"],
+      ["openai:advisor", "chat", "persisted"],
+    ]);
+    expect(new Set(msgs.map((m) => m.cor)).size).toBe(1);
+    expect(msgs[3]!.text).toBe("Advisor summary: claude answer 1");
+    expect(advisor.requests[0]!.history).toEqual([{ role: "user", text: "Ask Claude what is in the repo." }]);
+
+    // Native Claude session bound to the platform session, then resumed on the next request.
+    expect((await store.getSession(projectId, sessionId))!.runtimeBindings).toMatchObject([{ runtime: "claude-code", nativeSessionId: "native-A", state: "active" }]);
+    await relay.submit(projectId, sessionId, owner, "Follow up.");
+    expect(orch.runs.map((r) => r.resumeNativeSessionId)).toEqual([undefined, "native-A"]);
+    expect(advisor.requests[1]!.history.map((t) => t.role)).toEqual(["user", "assistant", "user"]);
+
+    // History survives a full restart of the store (browser close / server restart).
+    const before = await summary();
+    await store.close();
+    store = await open();
+    expect(await summary()).toEqual(before);
+  });
+
+  it("blocks with a visible notice when the advisor is not configured, and contacts no one", async () => {
+    const orch = new FakeOrchestrator();
+    const out = await new Relay(store, new ScriptedAdvisor(["q"], missing("openai")), orch).submit(projectId, sessionId, owner, "hello");
+    expect(out.status).toBe("blocked");
+    expect(orch.runs).toHaveLength(0);
+    expect((await summary()).map(({ from, kind, state }) => [from, kind, state])).toEqual([
+      ["owner-1", "chat", "failed"],
+      ["service:relay", "system", "persisted"],
+    ]);
+    expect((await summary())[1]!.text).toMatch(/OpenAI advisor is not connected \(missing KEY\)/);
+  });
+
+  it("tells the advisor when Claude is not configured instead of pretending", async () => {
+    const orch = new FakeOrchestrator(undefined, missing("claude-code"));
+    const out = await new Relay(store, new ScriptedAdvisor(["q"]), orch).submit(projectId, sessionId, owner, "hello");
+    expect(out.status).toBe("answered");
+    expect(orch.runs).toHaveLength(0);
+    const msgs = await summary();
+    expect(msgs[1]).toMatchObject({ kind: "instruction", state: "failed" });
+    expect(msgs.at(-1)!.text).toMatch(/Claude orchestrator is not connected/);
+  });
+
+  it("records orchestrator failures and passes them to the advisor", async () => {
+    const orch = new FakeOrchestrator(() => ({ ok: false, text: "", error: "Claude run failed: 529 overloaded" }));
+    await new Relay(store, new ScriptedAdvisor(["q"]), orch).submit(projectId, sessionId, owner, "hello");
+    const msgs = await summary();
+    expect(msgs[1]).toMatchObject({ kind: "instruction", state: "failed" });
+    expect(msgs.at(-1)!.text).toMatch(/failed: Claude run failed: 529 overloaded/);
+  });
+
+  it("keeps messages but dispatches nothing while the project is paused", async () => {
+    await store.updateProject(projectId, { status: "paused" }, owner);
+    const orch = new FakeOrchestrator();
+    const advisor = new ScriptedAdvisor(["q"]);
+    const out = await new Relay(store, advisor, orch).submit(projectId, sessionId, owner, "hello");
+    expect(out.status).toBe("blocked");
+    expect(advisor.requests).toHaveLength(0);
+    expect((await summary())[0]).toMatchObject({ from: "owner-1", state: "failed" });
+  });
+
+  it("rejects a second request while one is running in the same session", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const slow: Advisor = { status: () => ready("openai"), respond: async () => (await gate, { ok: true, text: "done", orchestratorCalls: 0 }) };
+    const relay = new Relay(store, slow, new FakeOrchestrator());
+    const first = relay.submit(projectId, sessionId, owner, "one");
+    await expect(relay.submit(projectId, sessionId, owner, "two")).rejects.toBeInstanceOf(RelayBusyError);
+    release();
+    expect((await first).status).toBe("answered");
+  });
+
+  it("does not run a retried message twice", async () => {
+    const orch = new FakeOrchestrator();
+    const relay = new Relay(store, new ScriptedAdvisor(["q"]), orch);
+    const id = newId("message");
+    expect((await relay.submit(projectId, sessionId, owner, "same", id)).status).toBe("answered");
+    expect((await relay.submit(projectId, sessionId, owner, "same", id)).status).toBe("blocked");
+    expect(orch.runs).toHaveLength(1);
+  });
+
+  it("marks hops interrupted by a crash as unknown and never re-sends them", async () => {
+    const cor = newId("correlation");
+    const notSent = await store.appendMessage(projectId, sessionId, { sender: owner, recipients: [ACTORS.advisor], kind: "chat", content: { type: "text", text: "lost before dispatch" }, correlationId: cor });
+    const inFlight = await store.appendMessage(projectId, sessionId, { sender: ACTORS.advisor, recipients: [ACTORS.orchestrator], kind: "instruction", content: { type: "text", text: "was running" }, correlationId: cor });
+    await store.setDeliveryState(projectId, sessionId, inFlight.message.id, "dispatched", ACTORS.relay);
+
+    const orch = new FakeOrchestrator();
+    const advisor = new ScriptedAdvisor(["q"]);
+    const changed = await new Relay(store, advisor, orch).reconcile(projectId, sessionId);
+    expect(changed.map((m) => [m.id, m.deliveryState])).toEqual([
+      [notSent.message.id, "unknown"],
+      [inFlight.message.id, "unknown"],
+    ]);
+    expect(orch.runs).toHaveLength(0);
+    expect(advisor.requests).toHaveLength(0);
+    const events = await store.readStream(projectId, sessionId, "messages");
+    const details = events.flatMap((e) => (e.type === "message.delivery_changed" && e.payload.to === "unknown" ? [e.payload.detail] : []));
+    expect(details).toEqual(["interrupted before dispatch; not sent; resend if still needed", "interrupted after dispatch; outcome unknown; not re-sent automatically"]);
+  });
+
+  it("refuses writes to a closed session", async () => {
+    await store.closeSession(projectId, sessionId, owner);
+    await expect(new Relay(store, new ScriptedAdvisor([]), new FakeOrchestrator()).submit(projectId, sessionId, owner, "hello")).rejects.toMatchObject({ code: "CONFLICT" });
+  });
+});

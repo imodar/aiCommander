@@ -2,7 +2,10 @@
 
 Self-hosted multi-project control center. See the planning docs (ARCHITECTURE, SECURITY, DELIVERY) for scope.
 
-This repository currently holds workstream B: shared data contracts and the durable file store. Details in [docs/STORAGE.md](docs/STORAGE.md).
+Packages so far:
+
+- `contracts`, `filestore`: shared data contracts and the durable file store ([docs/STORAGE.md](docs/STORAGE.md)).
+- `relay`: owner → OpenAI advisor → Claude orchestrator → owner, with every hop persisted ([docs/RELAY.md](docs/RELAY.md)).
 
 ```sh
 npm install

@@ -1,0 +1,81 @@
+/**
+ * Runtime adapter contracts for the advisor/orchestrator relay.
+ *
+ * ARCHITECTURE.md "Runtime integration contract": a capability the runtime
+ * cannot provide reports `unsupported`/`not_configured`, never success.
+ * Adapters hold no platform state; the relay persists every hop through the
+ * store.
+ */
+
+export type AdapterState = "ready" | "not_configured";
+
+export interface AdapterStatus {
+  runtime: string;
+  state: AdapterState;
+  /** Human-readable reason for any state other than `ready`. Never contains secrets. */
+  reason?: string;
+  /** Model the adapter will call when ready. */
+  model?: string;
+  capabilities: {
+    sendMessage: "supported" | "unsupported";
+    streamEvents: "supported" | "unsupported";
+    resume: "supported" | "unsupported";
+    cancel: "supported" | "unsupported";
+  };
+}
+
+/** One turn of the conversation the advisor sees. Built from persisted messages only. */
+export interface ConversationTurn {
+  role: "user" | "assistant";
+  text: string;
+}
+
+export interface OrchestratorRequest {
+  prompt: string;
+  /** Native runtime session to continue, from a persisted runtime binding. */
+  resumeNativeSessionId?: string | undefined;
+  signal: AbortSignal;
+}
+
+export type OrchestratorEvent =
+  | { type: "session"; nativeSessionId: string }
+  | { type: "tool_use"; tool: string }
+  | { type: "text"; text: string };
+
+export interface OrchestratorResult {
+  ok: boolean;
+  text: string;
+  nativeSessionId: string | null;
+  error?: string;
+  numTurns?: number;
+  costUsd?: number;
+  toolUses: string[];
+}
+
+export interface Orchestrator {
+  status(): AdapterStatus;
+  run(req: OrchestratorRequest, onEvent?: (e: OrchestratorEvent) => void): Promise<OrchestratorResult>;
+}
+
+export interface AdvisorRequest {
+  history: ConversationTurn[];
+  signal: AbortSignal;
+  /**
+   * Called when the advisor decides to consult the orchestrator. The relay
+   * persists and dispatches the request and resolves with the text the
+   * advisor should see (including failure notices).
+   */
+  askOrchestrator: (question: string) => Promise<string>;
+}
+
+export interface AdvisorResult {
+  ok: boolean;
+  text: string;
+  error?: string;
+  orchestratorCalls: number;
+}
+
+export interface Advisor {
+  status(): AdapterStatus;
+  respond(req: AdvisorRequest): Promise<AdvisorResult>;
+}

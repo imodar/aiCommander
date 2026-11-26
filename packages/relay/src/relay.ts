@@ -1,0 +1,258 @@
+import { type ActorRef, type CorrelationId, type Message, MAX_INLINE_TEXT_BYTES, newId, type ProjectId, type SessionId } from "@aicommander/contracts";
+import type { CommanderStore } from "@aicommander/filestore";
+import type { Advisor, ConversationTurn, Orchestrator } from "./adapters";
+
+/**
+ * Owner -> OpenAI advisor -> Claude orchestrator -> advisor -> owner.
+ *
+ * Every hop is a persisted message in the platform session, linked by one
+ * correlation id per owner request:
+ *
+ *   owner    chat         owner -> advisor          persisted -> dispatched -> delivered|failed
+ *   advisor  instruction  advisor -> orchestrator   persisted -> dispatched -> delivered|failed
+ *   claude   chat         orchestrator -> advisor   (reply, persisted)
+ *   advisor  chat         advisor -> owner          (final answer, persisted)
+ *   service  system       -> owner                  (blocked / failed / not configured notices)
+ *
+ * Side-effect rule: a message is marked `dispatched` (durably) *before* the
+ * external call. After a crash, anything still `persisted` was never sent and
+ * anything `dispatched` has an unknown effect; `reconcile()` marks both
+ * `unknown` and never re-sends automatically.
+ */
+
+export const ACTORS = {
+  advisor: { kind: "agent", id: "openai:advisor", displayName: "OpenAI advisor" },
+  orchestrator: { kind: "agent", id: "claude-code:orchestrator", displayName: "Claude orchestrator" },
+  relay: { kind: "service", id: "service:relay", displayName: "Commander relay" },
+} as const satisfies Record<string, ActorRef>;
+
+export interface RelayOptions {
+  /** Most recent conversation turns given to the advisor. */
+  historyTurns?: number;
+  /** Wall-clock limit for one owner request, all hops included. */
+  requestTimeoutMs?: number;
+}
+
+export type RelayOutcome =
+  | { status: "answered"; correlationId: CorrelationId; ownerMessage: Message; answer: Message; orchestratorCalls: number }
+  | { status: "blocked" | "failed"; correlationId: CorrelationId; ownerMessage: Message; notice: Message; reason: string };
+
+export class RelayBusyError extends Error {
+  constructor() {
+    super("a request is already running in this session");
+    this.name = "RelayBusyError";
+  }
+}
+
+const textBytes = (s: string) => new TextEncoder().encode(s).byteLength;
+
+/** Fit text into one inline message, marking any cut. */
+export function fitInline(text: string, limit = MAX_INLINE_TEXT_BYTES - 64): string {
+  if (textBytes(text) <= limit) return text;
+  let lo = 0;
+  let hi = text.length;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (textBytes(text.slice(0, mid)) <= limit - 40) lo = mid;
+    else hi = mid - 1;
+  }
+  return `${text.slice(0, lo)}\n[truncated by Commander]`;
+}
+
+export class Relay {
+  private readonly running = new Map<SessionId, AbortController>();
+  private readonly historyTurns: number;
+  private readonly requestTimeoutMs: number;
+
+  constructor(
+    private readonly store: CommanderStore,
+    private readonly advisor: Advisor,
+    private readonly orchestrator: Orchestrator,
+    opts: RelayOptions = {},
+  ) {
+    this.historyTurns = opts.historyTurns ?? 40;
+    this.requestTimeoutMs = opts.requestTimeoutMs ?? 20 * 60_000;
+  }
+
+  status() {
+    return { advisor: this.advisor.status(), orchestrator: this.orchestrator.status() };
+  }
+
+  isRunning(sessionId: SessionId): boolean {
+    return this.running.has(sessionId);
+  }
+
+  /** Stop the in-flight request for a session. Recorded outcomes stay as they are. */
+  cancel(sessionId: SessionId): boolean {
+    const ac = this.running.get(sessionId);
+    ac?.abort();
+    return !!ac;
+  }
+
+  /**
+   * Persist the owner's message, then run the relay. Resolves when the whole
+   * exchange has been recorded. The owner message is acknowledged (durable)
+   * before any provider is contacted.
+   */
+  async submit(projectId: ProjectId, sessionId: SessionId, owner: ActorRef, text: string, clientMessageId?: Message["id"]): Promise<RelayOutcome> {
+    if (this.running.has(sessionId)) throw new RelayBusyError();
+    const ac = new AbortController();
+    this.running.set(sessionId, ac);
+    const timer = setTimeout(() => ac.abort(), this.requestTimeoutMs);
+    try {
+      // A retry with the client's id must hash identically, so reuse the stored correlation id.
+      const prior = clientMessageId ? (await this.store.listMessages(projectId, sessionId)).find((m) => m.id === clientMessageId) : undefined;
+      const correlationId = prior?.correlationId ?? newId("correlation");
+      const { message: ownerMessage, duplicate } = await this.store.appendMessage(projectId, sessionId, {
+        ...(clientMessageId ? { id: clientMessageId } : {}),
+        sender: owner,
+        recipients: [ACTORS.advisor],
+        kind: "chat",
+        content: { type: "text", text },
+        correlationId,
+      });
+      if (duplicate) {
+        // Retry of an already-accepted message: never run it twice.
+        return this.blocked(projectId, sessionId, ownerMessage, ownerMessage.correlationId ?? correlationId, "This message was already received; it was not sent again.", false);
+      }
+      return await this.run(projectId, sessionId, ownerMessage, correlationId, ac.signal);
+    } finally {
+      clearTimeout(timer);
+      this.running.delete(sessionId);
+    }
+  }
+
+  private async run(projectId: ProjectId, sessionId: SessionId, ownerMessage: Message, correlationId: CorrelationId, signal: AbortSignal): Promise<RelayOutcome> {
+    const project = await this.store.getProject(projectId);
+    if (project?.status !== "active") {
+      return this.blocked(projectId, sessionId, ownerMessage, correlationId, `Project is ${project?.status ?? "missing"}: messages are kept, but nothing is dispatched until it is resumed.`);
+    }
+    const advisorStatus = this.advisor.status();
+    if (advisorStatus.state !== "ready") {
+      return this.blocked(projectId, sessionId, ownerMessage, correlationId, `OpenAI advisor is not connected (${advisorStatus.reason ?? advisorStatus.state}). Nothing was sent.`);
+    }
+
+    const history = await this.history(projectId, sessionId);
+    await this.store.setDeliveryState(projectId, sessionId, ownerMessage.id, "dispatched", ACTORS.relay);
+
+    const result = await this.advisor.respond({
+      history,
+      signal,
+      askOrchestrator: (question) => this.askOrchestrator(projectId, sessionId, correlationId, question, signal),
+    });
+
+    if (!result.ok) {
+      await this.store.setDeliveryState(projectId, sessionId, ownerMessage.id, "failed", ACTORS.relay, result.error?.slice(0, 900));
+      const notice = await this.notice(projectId, sessionId, correlationId, `The advisor did not answer: ${result.error ?? "unknown error"}`);
+      return { status: "failed", correlationId, ownerMessage, notice, reason: result.error ?? "unknown error" };
+    }
+
+    const { message: answer } = await this.store.appendMessage(projectId, sessionId, {
+      sender: ACTORS.advisor,
+      recipients: [ownerMessage.sender],
+      kind: "chat",
+      content: { type: "text", text: fitInline(result.text) },
+      correlationId,
+    });
+    await this.store.setDeliveryState(projectId, sessionId, ownerMessage.id, "delivered", ACTORS.relay);
+    return { status: "answered", correlationId, ownerMessage, answer, orchestratorCalls: result.orchestratorCalls };
+  }
+
+  /** Executes one `ask_orchestrator` call; always resolves with text for the advisor. */
+  private async askOrchestrator(projectId: ProjectId, sessionId: SessionId, correlationId: CorrelationId, question: string, signal: AbortSignal): Promise<string> {
+    const { message: instruction } = await this.store.appendMessage(projectId, sessionId, {
+      sender: ACTORS.advisor,
+      recipients: [ACTORS.orchestrator],
+      kind: "instruction",
+      content: { type: "text", text: fitInline(question) },
+      correlationId,
+    });
+
+    const orchStatus = this.orchestrator.status();
+    if (orchStatus.state !== "ready") {
+      const why = `Claude orchestrator is not connected (${orchStatus.reason ?? orchStatus.state}); the request was not sent.`;
+      await this.store.setDeliveryState(projectId, sessionId, instruction.id, "failed", ACTORS.relay, why);
+      return why;
+    }
+
+    const session = await this.store.getSession(projectId, sessionId);
+    const binding = session?.runtimeBindings.filter((b) => b.runtime === "claude-code" && b.state === "active").at(-1);
+
+    // Durable intent before the side effect.
+    await this.store.setDeliveryState(projectId, sessionId, instruction.id, "dispatched", ACTORS.relay);
+    const res = await this.orchestrator.run({ prompt: question, resumeNativeSessionId: binding?.nativeSessionId, signal });
+
+    if (res.nativeSessionId && res.nativeSessionId !== binding?.nativeSessionId) {
+      await this.store.bindRuntime(projectId, sessionId, { runtime: "claude-code", nativeSessionId: res.nativeSessionId, boundAt: new Date().toISOString(), state: "active" }, ACTORS.relay);
+    }
+
+    if (!res.ok) {
+      const why = res.error ?? "unknown error";
+      await this.store.setDeliveryState(projectId, sessionId, instruction.id, "failed", ACTORS.orchestrator, why.slice(0, 900));
+      if (res.text) await this.reply(projectId, sessionId, correlationId, res.text);
+      return `The orchestrator request failed: ${why}${res.text ? `\nPartial output:\n${res.text}` : ""}`;
+    }
+    await this.reply(projectId, sessionId, correlationId, res.text || "(no text)");
+    await this.store.setDeliveryState(projectId, sessionId, instruction.id, "delivered", ACTORS.orchestrator, `turns=${res.numTurns ?? "?"} tools=${res.toolUses.length}`);
+    return res.text || "(the orchestrator returned no text)";
+  }
+
+  private reply(projectId: ProjectId, sessionId: SessionId, correlationId: CorrelationId, text: string) {
+    return this.store.appendMessage(projectId, sessionId, {
+      sender: ACTORS.orchestrator,
+      recipients: [ACTORS.advisor],
+      kind: "chat",
+      content: { type: "text", text: fitInline(text) },
+      correlationId,
+    });
+  }
+
+  private async notice(projectId: ProjectId, sessionId: SessionId, correlationId: CorrelationId, text: string): Promise<Message> {
+    const { message } = await this.store.appendMessage(projectId, sessionId, {
+      sender: ACTORS.relay,
+      recipients: [],
+      kind: "system",
+      content: { type: "text", text: fitInline(text) },
+      correlationId,
+    });
+    return message;
+  }
+
+  private async blocked(projectId: ProjectId, sessionId: SessionId, ownerMessage: Message, correlationId: CorrelationId, reason: string, markFailed = true): Promise<RelayOutcome> {
+    if (markFailed) await this.store.setDeliveryState(projectId, sessionId, ownerMessage.id, "failed", ACTORS.relay, reason.slice(0, 900));
+    const notice = await this.notice(projectId, sessionId, correlationId, reason);
+    return { status: "blocked", correlationId, ownerMessage, notice, reason };
+  }
+
+  /** Advisor context: owner <-> advisor chat only, newest last, from the durable log. */
+  private async history(projectId: ProjectId, sessionId: SessionId): Promise<ConversationTurn[]> {
+    const msgs = await this.store.listMessages(projectId, sessionId);
+    const turns: ConversationTurn[] = [];
+    for (const m of msgs) {
+      if (m.kind !== "chat" || m.content.type !== "text") continue;
+      if (m.sender.kind === "owner") turns.push({ role: "user", text: m.content.text });
+      else if (m.sender.id === ACTORS.advisor.id) turns.push({ role: "assistant", text: m.content.text });
+    }
+    return turns.slice(-this.historyTurns);
+  }
+
+  /**
+   * Call on startup, before accepting requests. Any relay hop left
+   * `persisted` or `dispatched` by a previous process is marked `unknown`
+   * with the reason, and is never re-sent automatically.
+   */
+  async reconcile(projectId: ProjectId, sessionId: SessionId): Promise<Message[]> {
+    if (this.running.has(sessionId)) return [];
+    const changed: Message[] = [];
+    for (const m of await this.store.listMessages(projectId, sessionId)) {
+      const relayHop = (m.sender.kind === "owner" && m.recipients.some((r) => r.id === ACTORS.advisor.id)) || (m.sender.id === ACTORS.advisor.id && m.kind === "instruction");
+      if (!relayHop) continue;
+      if (m.deliveryState === "persisted") {
+        changed.push(await this.store.setDeliveryState(projectId, sessionId, m.id, "unknown", ACTORS.relay, "interrupted before dispatch; not sent; resend if still needed"));
+      } else if (m.deliveryState === "dispatched") {
+        changed.push(await this.store.setDeliveryState(projectId, sessionId, m.id, "unknown", ACTORS.relay, "interrupted after dispatch; outcome unknown; not re-sent automatically"));
+      }
+    }
+    return changed;
+  }
+}
