@@ -1,0 +1,239 @@
+import type { Project } from "@aicommander/contracts";
+import { useEffect, type ReactNode } from "react";
+import { NavLink, Outlet, useNavigate, useParams } from "react-router-dom";
+import { api } from "../api/endpoints";
+import type { StreamStatus } from "../api/events";
+import type { IconName } from "../icons";
+import { useAuth } from "../auth/AuthContext";
+import { useObserved, useProjectEvents, usePersistentState } from "../lib/hooks";
+import { Dot, Icon, type Tone } from "./ui";
+
+interface NavItem {
+  to: string;
+  icon: IconName;
+  label: string;
+  short: string;
+  needsProject?: boolean;
+}
+
+function navItems(pid: string | undefined): { group: string; items: NavItem[] }[] {
+  const p = pid ? `/p/${encodeURIComponent(pid)}` : "";
+  return [
+    {
+      group: "Workspace",
+      items: [
+        { to: "/", icon: "folder_managed", label: "Projects", short: "Projects" },
+        { to: `${p}/chat`, icon: "forum", label: "Command Room", short: "Chat", needsProject: true },
+        { to: `${p}/ops`, icon: "monitoring", label: "Live Operations", short: "Live Ops", needsProject: true },
+      ],
+    },
+    {
+      group: "Intelligence",
+      items: [{ to: `${p}/brain`, icon: "menu_book", label: "Project Brain", short: "Brain", needsProject: true }],
+    },
+    {
+      group: "Infrastructure",
+      items: [{ to: "/infra", icon: "dns", label: "Servers & Docker", short: "Infra" }],
+    },
+  ];
+}
+
+export const streamTone: Record<StreamStatus, Tone> = { live: "success", connecting: "neutral", reconnecting: "warning", offline: "error" };
+export const streamLabel: Record<StreamStatus, string> = {
+  live: "Live events connected",
+  connecting: "Connecting to live events",
+  reconnecting: "Reconnecting to live events",
+  offline: "Live events disconnected",
+};
+
+function ThemeDirToggles() {
+  const [theme, setTheme] = usePersistentState<"light" | "dark">(
+    "ac.theme",
+    document.documentElement.classList.contains("dark") ? "dark" : "light",
+  );
+  const [dir, setDir] = usePersistentState<"ltr" | "rtl">("ac.dir", document.documentElement.dir === "rtl" ? "rtl" : "ltr");
+  useEffect(() => {
+    document.documentElement.classList.toggle("dark", theme === "dark");
+  }, [theme]);
+  useEffect(() => {
+    document.documentElement.dir = dir;
+  }, [dir]);
+  const cls = "w-8 h-8 rounded flex items-center justify-center text-on-surface-variant hover:bg-surface-container";
+  return (
+    <>
+      <button type="button" className={cls} aria-label={`Switch to ${theme === "dark" ? "light" : "dark"} theme`} onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>
+        <Icon name={theme === "dark" ? "light_mode" : "dark_mode"} />
+      </button>
+      <button type="button" className={cls} aria-label={`Switch to ${dir === "rtl" ? "left-to-right" : "right-to-left"} layout`} onClick={() => setDir(dir === "rtl" ? "ltr" : "rtl")}>
+        <Icon name="format_textdirection_r_to_l" />
+      </button>
+    </>
+  );
+}
+
+function ProjectPicker({ current }: { current: Project | null }) {
+  const nav = useNavigate();
+  const [projects] = useObserved((s) => api.projects(s), []);
+  const list = projects.state === "ready" ? (projects.data ?? []) : [];
+  return (
+    <label className="flex flex-col gap-gutter-xs">
+      <span className="font-label text-label-sm text-on-surface-variant px-gutter-xs">Active project</span>
+      <select
+        className="w-full px-gutter-sm py-gutter-xs rounded bg-surface-container-lowest border border-outline-variant font-title text-title-sm"
+        value={current?.id ?? ""}
+        onChange={(e) => e.target.value && nav(`/p/${encodeURIComponent(e.target.value)}/chat`)}
+      >
+        <option value="">{list.length ? "Choose a project" : "No projects"}</option>
+        {list.map((p) => (
+          <option key={p.id} value={p.id}>
+            {p.name}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
+
+export function Shell() {
+  const { projectId } = useParams();
+  const { auth, logout } = useAuth();
+  const [collapsed, setCollapsed] = usePersistentState<"0" | "1">("ac.sidebar", "0");
+  const [project] = useObserved(projectId ? (s) => api.project(projectId, s) : null, [projectId]);
+  const current = project.state === "ready" ? project.data : null;
+  const stream = useProjectEvents(projectId, {});
+  const groups = navItems(projectId);
+  const mini = collapsed === "1";
+
+  const linkCls = ({ isActive }: { isActive: boolean }) =>
+    `flex items-center gap-gutter-sm px-gutter-sm py-1.5 rounded font-label text-label-md transition-colors duration-100 ${
+      isActive ? "bg-primary text-on-primary" : "text-on-surface-variant hover:bg-surface-container"
+    } ${mini ? "justify-center" : ""}`;
+
+  return (
+    <div className="min-h-screen flex bg-surface">
+      <aside
+        className={`hidden lg:flex ${mini ? "w-16" : "w-56"} shrink-0 h-screen sticky top-0 bg-surface-container-low border-e border-outline-variant flex-col justify-between transition-[width] duration-200 ease-surface-enter`}
+      >
+        <div className="flex flex-col gap-gutter-md p-gutter-md overflow-y-auto">
+          <div className={`flex items-center ${mini ? "justify-center" : "justify-between"} gap-gutter-sm pb-gutter-sm border-b border-outline-variant`}>
+            {!mini && (
+              <div className="flex items-center gap-gutter-sm min-w-0">
+                <div className="w-7 h-7 rounded bg-primary text-on-primary flex items-center justify-center shrink-0">
+                  <Icon name="terminal" size={16} />
+                </div>
+                <div className="flex flex-col min-w-0">
+                  <span className="font-headline text-headline-sm">AI Command</span>
+                  <span className="font-label text-label-sm text-on-surface-variant">Self-Hosted Ops</span>
+                </div>
+              </div>
+            )}
+            <button
+              type="button"
+              aria-label={mini ? "Expand sidebar" : "Collapse sidebar"}
+              aria-expanded={!mini}
+              onClick={() => setCollapsed(mini ? "0" : "1")}
+              className="w-8 h-8 rounded flex items-center justify-center text-on-surface-variant hover:bg-surface-container"
+            >
+              <Icon name="dock_to_left" className="flip-rtl" />
+            </button>
+          </div>
+          {!mini && <ProjectPicker current={current} />}
+          <nav aria-label="Primary navigation" className="flex flex-col gap-gutter-md">
+            {groups.map((g) => (
+              <div key={g.group} className="flex flex-col gap-0.5">
+                {!mini && <span className="font-label text-label-sm text-on-surface-variant px-gutter-sm pb-1">{g.group}</span>}
+                {g.items.map((it) =>
+                  it.needsProject && !projectId ? null : (
+                    <NavLink key={it.label} to={it.to} end={it.to === "/"} className={linkCls} title={mini ? it.label : undefined}>
+                      <Icon name={it.icon} />
+                      {!mini && <span>{it.label}</span>}
+                    </NavLink>
+                  ),
+                )}
+              </div>
+            ))}
+          </nav>
+        </div>
+        <div className="p-gutter-md border-t border-outline-variant flex flex-col gap-gutter-xs">
+          {!mini && auth.status === "signed-in" && (
+            <span className="font-label text-label-sm text-on-surface-variant truncate">Signed in as {auth.actor.displayName ?? auth.actor.id}</span>
+          )}
+          <button type="button" onClick={() => void logout()} className={linkCls({ isActive: false })}>
+            <Icon name="logout" className="flip-rtl" />
+            {!mini && <span>Sign out</span>}
+          </button>
+        </div>
+      </aside>
+
+      <div className="flex-1 min-w-0 flex flex-col">
+        <header className="sticky top-0 z-20 h-12 bg-surface-container-lowest border-b border-outline-variant px-gutter-md flex items-center justify-between gap-gutter-sm">
+          <div className="flex items-center gap-gutter-sm min-w-0">
+            <div className="lg:hidden w-7 h-7 rounded bg-primary text-on-primary flex items-center justify-center shrink-0">
+              <Icon name="terminal" size={16} />
+            </div>
+            <span className="font-title text-title-sm truncate">{current?.name ?? (projectId ? "…" : "All projects")}</span>
+            {projectId && <Dot tone={streamTone[stream]} label={streamLabel[stream]} />}
+            {projectId && stream !== "live" && (
+              <span className="font-label text-label-sm text-on-surface-variant hidden sm:inline">{streamLabel[stream]}</span>
+            )}
+          </div>
+          <div className="flex items-center gap-gutter-xs shrink-0">
+            <ThemeDirToggles />
+            <button
+              type="button"
+              className="lg:hidden w-8 h-8 rounded flex items-center justify-center text-on-surface-variant hover:bg-surface-container"
+              aria-label="Sign out"
+              onClick={() => void logout()}
+            >
+              <Icon name="logout" className="flip-rtl" />
+            </button>
+          </div>
+        </header>
+        <main className="flex-1 min-w-0 p-page-margin lg:p-gutter-xl pb-24 lg:pb-gutter-xl">
+          <Outlet />
+        </main>
+      </div>
+
+      <MobileNav items={groups.flatMap((g) => g.items).filter((i) => !i.needsProject || projectId)} />
+    </div>
+  );
+}
+
+function MobileNav({ items }: { items: NavItem[] }) {
+  return (
+    <nav
+      aria-label="Mobile navigation"
+      className="lg:hidden fixed bottom-0 inset-x-0 z-20 h-16 box-content bg-surface-container-lowest border-t border-outline-variant px-gutter-sm grid items-center"
+      style={{ gridTemplateColumns: `repeat(${items.length}, minmax(0, 1fr))`, paddingBottom: "env(safe-area-inset-bottom)" }}
+    >
+      {items.map((it) => (
+        <NavLink
+          key={it.label}
+          to={it.to}
+          end={it.to === "/"}
+          className={({ isActive }) => `flex flex-col items-center justify-center gap-0.5 py-1 ${isActive ? "text-primary" : "text-on-surface-variant"}`}
+        >
+          {({ isActive }) => (
+            <>
+              <Icon name={it.icon} size={20} filled={isActive} />
+              <span className="font-label text-label-sm">{it.short}</span>
+            </>
+          )}
+        </NavLink>
+      ))}
+    </nav>
+  );
+}
+
+export function Section({ title, children, aside }: { title: string; children: ReactNode; aside?: ReactNode }) {
+  return (
+    <section className="flex flex-col gap-gutter-sm">
+      <div className="flex items-center justify-between gap-gutter-sm">
+        <h2 className="font-title text-title-md">{title}</h2>
+        {aside}
+      </div>
+      {children}
+    </section>
+  );
+}
+

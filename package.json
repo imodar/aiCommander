@@ -10,9 +10,11 @@
     "node": ">=22.12"
   },
   "scripts": {
-    "typecheck": "tsc --noEmit -p .",
-    "test": "vitest run",
+    "typecheck": "tsc --noEmit -p . && npm run typecheck -w @aicommander/web",
+    "test": "vitest run && npm test -w @aicommander/web",
     "check": "npm run typecheck && npm test",
+    "dev:web": "npm run dev -w @aicommander/web",
+    "build:web": "npm run build -w @aicommander/web",
     "start": "npm --workspace @aicommander/server start"
   },
   "devDependencies": {

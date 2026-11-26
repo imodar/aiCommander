@@ -1,0 +1,37 @@
+{
+  "name": "@aicommander/web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "AI Command Center web frontend (React + TypeScript), visual source: Stitch export.",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit -p . && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit -p .",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@aicommander/contracts": "0.1.0",
+    "@fontsource/commissioner": "5.3.0",
+    "@fontsource/red-hat-display": "5.3.0",
+    "@fontsource/source-code-pro": "5.3.1",
+    "dompurify": "3.5.0",
+    "marked": "18.3.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "react-router-dom": "7.18.7"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "4.3.5",
+    "@testing-library/react": "16.3.3",
+    "@testing-library/user-event": "14.6.13",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.0",
+    "jsdom": "31.0.1",
+    "material-symbols": "0.49.0",
+    "tailwindcss": "4.3.5",
+    "vite": "8.3.8"
+  }
+}

@@ -1,0 +1,57 @@
+@import "./tokens.css";
+
+@layer base {
+  html, body, #root { min-height: 100%; }
+  body { background: var(--ac-surface); color: var(--ac-on-surface); }
+  :focus-visible { outline: 2px solid var(--ac-primary); outline-offset: 2px; }
+}
+
+/* Subset of Material Symbols Outlined (Apache-2.0); see scripts/subset-icons.py. */
+@font-face {
+  font-family: "Material Symbols Outlined";
+  font-style: normal;
+  font-weight: 100 700;
+  font-display: block;
+  src: url("./assets/material-symbols-subset.woff2") format("woff2");
+}
+.material-symbols-outlined {
+  font-family: "Material Symbols Outlined";
+  font-weight: normal;
+  font-style: normal;
+  letter-spacing: normal;
+  text-transform: none;
+  display: inline-block;
+  white-space: nowrap;
+  word-wrap: normal;
+  direction: ltr;
+  -webkit-font-feature-settings: "liga";
+  font-feature-settings: "liga";
+  -webkit-font-smoothing: antialiased;
+  font-size: 18px;
+  line-height: 1;
+  font-variation-settings: "FILL" 0, "wght" 400, "GRAD" 0, "opsz" 20;
+  user-select: none;
+}
+.material-symbols-outlined.filled { font-variation-settings: "FILL" 1, "wght" 400, "GRAD" 0, "opsz" 20; }
+[dir="rtl"] .flip-rtl { transform: scaleX(-1); }
+
+/* Rendered (sanitized) Markdown */
+.prose-ac { font: var(--text-body-md) / var(--text-body-md--line-height) var(--font-body); overflow-wrap: anywhere; }
+.prose-ac :where(h1, h2, h3, h4) { font-family: var(--font-headline); font-weight: 600; margin: 1.2em 0 0.4em; }
+.prose-ac h1 { font-size: 24px; line-height: 30px; }
+.prose-ac h2 { font-size: 18px; line-height: 24px; }
+.prose-ac h3 { font-size: 15px; }
+.prose-ac :where(p, ul, ol, pre, blockquote, table) { margin: 0.6em 0; }
+.prose-ac :where(ul) { list-style: disc; padding-inline-start: 1.4em; }
+.prose-ac :where(ol) { list-style: decimal; padding-inline-start: 1.4em; }
+.prose-ac a { color: var(--ac-primary); text-decoration: underline; }
+.prose-ac code { font-family: var(--font-mono); font-size: 13px; background: var(--ac-surface-container); padding: 0 3px; border-radius: 4px; }
+.prose-ac pre { background: var(--ac-surface-container); padding: 12px; border-radius: 6px; overflow-x: auto; }
+.prose-ac pre code { background: none; padding: 0; }
+.prose-ac blockquote { border-inline-start: 3px solid var(--ac-outline-variant); padding-inline-start: 12px; color: var(--ac-on-surface-variant); }
+.prose-ac table { border-collapse: collapse; display: block; overflow-x: auto; }
+.prose-ac :where(th, td) { border: 1px solid var(--ac-outline-variant); padding: 4px 8px; }
+
+/* Command Room fills the viewport between the top bar (3rem) and, below lg, the bottom nav. */
+.room-h { height: calc(100dvh - 3rem - 64px - env(safe-area-inset-bottom)); }
+@media (min-width: 1024px) { .room-h { height: calc(100dvh - 3rem); } }
