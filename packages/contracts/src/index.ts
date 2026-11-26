@@ -8,3 +8,4 @@ export * from "./event";
 export * from "./observed";
 export * from "./api";
 export * from "./policy";
+export * from "./infrastructure";
