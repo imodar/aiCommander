@@ -15,7 +15,9 @@ import { Link, useNavigate, useParams } from "react-router-dom";
 import { ApiRequestError } from "../api/client";
 import { api } from "../api/endpoints";
 import { useActor } from "../auth/AuthContext";
-import { Badge, Button, Card, ErrorState, Icon, Loading, ObservedMeta, StateBox, type Tone } from "../components/ui";
+import { Kpi, KpiStrip } from "../components/Kpi";
+import { streamLabel, streamTone } from "../components/Shell";
+import { Badge, Button, Card, Dot, ErrorState, Icon, Loading, ObservedMeta, StateBox, type Tone } from "../components/ui";
 import { chatReducer, deliveryLabel, initialChat, type ChatItem } from "../lib/chat";
 import { bytes, clockTime, relativeTime } from "../lib/format";
 import { useObserved, useProjectEvents } from "../lib/hooks";
@@ -38,7 +40,7 @@ export function CommandRoom() {
   // Message counts and ordering in the list come from the server; coalesce bursts into one refetch.
   const pending = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => () => { if (pending.current) clearTimeout(pending.current); }, []);
-  useProjectEvents(projectId, {
+  const stream = useProjectEvents(projectId, {
     onItem: (i) => {
       if (i.kind !== "platform") return;
       const t = i.event.type;
@@ -59,8 +61,15 @@ export function CommandRoom() {
   ];
 
   return (
-    <div className="-m-page-margin lg:-m-gutter-xl room-h flex flex-col">
-      <div role="tablist" aria-label="Command Room views" className="lg:hidden grid grid-cols-3 gap-gutter-xs p-gutter-sm border-b border-outline-variant bg-surface-container-lowest">
+    <div className="-m-page-margin lg:m-0 room-h flex flex-col lg:gap-gutter-lg">
+      <div className="hidden lg:block">
+        <KpiStrip>
+          <Kpi label="Open sessions" icon="forum" value={sessions.state === "ready" ? list.filter((s) => s.status === "open").length : null} hint={sessions.state === "ready" ? `${list.length} in this project` : "loading"} />
+          <Kpi label="Messages in this session" icon="chat" value={active ? active.messageCount : null} hint={active ? active.title : "no session selected"} />
+          <Kpi label="Live events" icon="sensors" text={<span className="flex items-center gap-gutter-xs"><Dot tone={streamTone[stream]} label={streamLabel[stream]} />{stream}</span>} hint={streamLabel[stream]} />
+        </KpiStrip>
+      </div>
+      <div role="tablist" aria-label="Command Room views" className="lg:hidden grid grid-cols-3 gap-1 m-gutter-sm p-1 rounded-full bg-surface-container-lowest">
         {tabs.map((t) => (
           <button
             key={t.id}
@@ -68,14 +77,14 @@ export function CommandRoom() {
             type="button"
             aria-selected={tab === t.id}
             onClick={() => setTab(t.id)}
-            className={`py-1.5 rounded font-label text-label-sm ${tab === t.id ? "bg-primary text-on-primary" : "bg-surface-container text-on-surface-variant"}`}
+            className={`py-1.5 rounded-full font-label text-label-md ${tab === t.id ? "bg-primary text-on-primary" : "text-on-surface-variant"}`}
           >
             {t.label}
           </button>
         ))}
       </div>
-      <div className="flex-1 min-h-0 flex">
-        <aside className={`${tab === "sessions" ? "flex" : "hidden"} lg:flex w-full lg:w-72 shrink-0 flex-col border-e border-outline-variant bg-surface-container-low min-h-0`}>
+      <div className="flex-1 min-h-0 flex lg:gap-gutter-lg">
+        <aside className={`${tab === "sessions" ? "flex" : "hidden"} lg:flex w-full lg:w-72 shrink-0 flex-col lg:rounded-md bg-surface-container-lowest min-h-0 overflow-hidden`}>
           <SessionList
             projectId={projectId}
             load={sessions}
@@ -85,7 +94,7 @@ export function CommandRoom() {
             onPick={() => setTab("chat")}
           />
         </aside>
-        <section className={`${tab === "chat" ? "flex" : "hidden"} lg:flex flex-1 min-w-0 flex-col min-h-0`} aria-label="Conversation">
+        <section className={`${tab === "chat" ? "flex" : "hidden"} lg:flex flex-1 min-w-0 flex-col min-h-0 lg:rounded-md bg-surface-container-lowest overflow-hidden`} aria-label="Conversation">
           {sessions.state === "loading" && <Loading />}
           {sessions.state === "error" && <ErrorState error={sessions.error} onRetry={reloadSessions} what="sessions" />}
           {sessions.state === "ready" && !active && !list.length && (
@@ -98,7 +107,7 @@ export function CommandRoom() {
           )}
           {active && <Conversation key={active.id} projectId={projectId as ProjectId} session={active} />}
         </section>
-        <aside className={`${tab === "context" ? "flex" : "hidden"} xl:flex w-full xl:w-80 shrink-0 flex-col border-s border-outline-variant bg-surface-container-low overflow-y-auto`} aria-label="Session context">
+        <aside className={`${tab === "context" ? "flex" : "hidden"} xl:flex w-full xl:w-80 shrink-0 flex-col xl:rounded-md bg-surface-container-lowest overflow-y-auto`} aria-label="Session context">
           {active ? <SessionContext session={active} /> : <StateBox icon="info" title="No session selected" />}
         </aside>
       </div>
@@ -326,7 +335,7 @@ function Conversation({ projectId, session }: { projectId: ProjectId; session: S
 function MessageCard({ item, mine, onRetry }: { item: ChatItem; mine: boolean; onRetry: () => void }) {
   const m = item.message;
   return (
-    <Card as="article" className={`p-gutter-md flex flex-col gap-gutter-xs ${mine ? "lg:ms-16" : "lg:me-16"} ${item.local && item.status === "failed" ? "border-error" : ""}`}>
+    <article className={`rounded bg-surface-container-low p-gutter-lg flex flex-col gap-gutter-xs ${mine ? "lg:ms-16" : "lg:me-16"} ${item.local && item.status === "failed" ? "ring-2 ring-error" : ""}`}>
       <header className="flex flex-wrap items-center justify-between gap-gutter-xs">
         <div className="flex items-center gap-gutter-xs min-w-0">
           <span className="font-title text-title-sm truncate">{actorName(m.sender)}</span>
@@ -361,7 +370,7 @@ function MessageCard({ item, mine, onRetry }: { item: ChatItem; mine: boolean; o
           <Badge tone={deliveryTone[m.deliveryState]} dot>{deliveryLabel[m.deliveryState]}</Badge>
         )}
       </footer>
-    </Card>
+    </article>
   );
 }
 
@@ -384,11 +393,11 @@ function Composer({ participants, onSend }: { participants: ActorRef[]; onSend: 
   }
 
   return (
-    <form onSubmit={submit} className="border-t border-outline-variant bg-surface-container-lowest p-gutter-md flex flex-col gap-gutter-sm" aria-label="Send message">
+    <form onSubmit={submit} className="p-gutter-md flex flex-col gap-gutter-sm" aria-label="Send message">
       <div className="flex flex-wrap items-center gap-gutter-sm">
         <label className="flex items-center gap-gutter-xs font-label text-label-sm text-primary">
           To
-          <select value={to} onChange={(e) => setTo(e.target.value)} className="px-gutter-xs py-0.5 rounded bg-surface border border-outline-variant font-label text-label-sm text-on-surface">
+          <select value={to} onChange={(e) => setTo(e.target.value)} className="px-gutter-sm py-1 rounded-full bg-surface-container-low border border-outline-variant font-label text-label-sm text-on-surface">
             <option value="">Session (no specific recipient)</option>
             {participants.map((p) => (
               <option key={`${p.kind}:${p.id}`} value={`${p.kind}:${p.id}`}>{actorName(p)}</option>
@@ -397,7 +406,7 @@ function Composer({ participants, onSend }: { participants: ActorRef[]; onSend: 
         </label>
         <label className="flex items-center gap-gutter-xs font-label text-label-sm text-on-surface-variant">
           Kind
-          <select value={kind} onChange={(e) => setKind(e.target.value as MessageKind)} className="px-gutter-xs py-0.5 rounded bg-surface border border-outline-variant font-label text-label-sm text-on-surface">
+          <select value={kind} onChange={(e) => setKind(e.target.value as MessageKind)} className="px-gutter-sm py-1 rounded-full bg-surface-container-low border border-outline-variant font-label text-label-sm text-on-surface">
             <option value="chat">Chat</option>
             <option value="instruction">Instruction</option>
           </select>
@@ -413,9 +422,9 @@ function Composer({ participants, onSend }: { participants: ActorRef[]; onSend: 
           onKeyDown={onKey}
           placeholder="Send instruction…"
           title="Ctrl+Enter sends"
-          className="flex-1 min-w-0 resize-y max-h-60 px-gutter-sm py-2 rounded bg-surface border border-outline-variant font-body text-body-md placeholder:text-on-surface-variant focus:outline-none focus:border-primary"
+          className="flex-1 min-w-0 resize-y max-h-60 px-gutter-lg py-2.5 rounded-[24px] bg-surface-container-low border border-outline-variant font-body text-body-md placeholder:text-on-surface-variant focus:outline-none focus:border-primary"
         />
-        <button type="submit" aria-label="Send" disabled={!text.trim() || bytesLeft < 0} className="w-10 h-10 rounded bg-primary text-on-primary flex items-center justify-center shrink-0 disabled:opacity-50">
+        <button type="submit" aria-label="Send" disabled={!text.trim() || bytesLeft < 0} className="w-11 h-11 rounded-full bg-primary text-on-primary flex items-center justify-center shrink-0 disabled:opacity-50">
           <Icon name="send" className="flip-rtl" />
         </button>
       </div>
@@ -458,7 +467,7 @@ function SessionContext({ session }: { session: Session }) {
         ) : (
           <ul className="flex flex-col gap-gutter-sm">
             {session.runtimeBindings.map((b) => (
-              <li key={`${b.runtime}:${b.nativeSessionId}`} className="rounded bg-surface-container-lowest border border-outline-variant p-gutter-sm">
+              <li key={`${b.runtime}:${b.nativeSessionId}`} className="rounded bg-surface-container-low p-gutter-sm">
                 <div className="flex items-center justify-between gap-gutter-xs">
                   <span className="font-title text-title-sm">{b.runtime}</span>
                   <Badge tone={b.state === "active" ? "success" : b.state === "detached" ? "neutral" : "warning"} dot>{b.state}</Badge>

@@ -82,7 +82,7 @@ export function Infra() {
             <>
               <div role="tablist" aria-label="Servers" className="flex flex-wrap gap-gutter-xs">
                 {list.map((s) => (
-                  <button key={s.id} role="tab" type="button" aria-selected={s.id === serverId} onClick={() => setPicked(s.id)} className={`flex items-center gap-gutter-xs px-gutter-md py-1.5 rounded border font-label text-label-md ${s.id === serverId ? "border-primary bg-surface-container-lowest" : "border-outline-variant hover:bg-surface-container"}`}>
+                  <button key={s.id} role="tab" type="button" aria-selected={s.id === serverId} onClick={() => setPicked(s.id)} className={`flex items-center gap-gutter-xs px-gutter-md py-1.5 rounded-full border font-label text-label-md ${s.id === serverId ? "border-primary bg-surface-container-lowest" : "border-outline-variant hover:bg-surface-container"}`}>
                     {s.displayName}
                     <Badge tone={s.reachable ? "success" : "error"} dot>{s.reachable ? "reachable" : "unreachable"}</Badge>
                   </button>
@@ -210,7 +210,7 @@ function ServerPanel({ server }: { server: ServerSummary }) {
             ) : (
               <ul className="mt-gutter-sm grid gap-gutter-sm sm:grid-cols-2 lg:grid-cols-3">
                 {stacks.data.map((s) => (
-                  <li key={s.name} className="rounded border border-outline-variant p-gutter-sm flex flex-col gap-gutter-xs">
+                  <li key={s.name} className="rounded bg-surface-container-low p-gutter-md flex flex-col gap-gutter-xs">
                     <div className="flex items-center justify-between gap-gutter-xs">
                       <span className="font-mono text-mono-md truncate">{s.name}</span>
                       <Badge tone={stateTone(s.health)} dot>{s.health}</Badge>

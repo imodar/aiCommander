@@ -3,6 +3,7 @@ import { useState, type ReactNode } from "react";
 import { useParams } from "react-router-dom";
 import type { StreamItem } from "../api/events";
 import type { IconName } from "../icons";
+import { Kpi, KpiStrip, MiniBars } from "../components/Kpi";
 import { streamLabel, streamTone } from "../components/Shell";
 import { Badge, Card, Dot, Icon, NotConnected, PageHeader, StateBox, type Tone } from "../components/ui";
 import { clockTime, duration } from "../lib/format";
@@ -102,16 +103,27 @@ export function LiveOps() {
   const opList = [...ops.values()].sort((a, b) => b.startedAt.localeCompare(a.startedAt));
   const running = opList.filter((o) => o.outcome === "running").length;
   const lastAt = items[0]?.receivedAt;
+  // Real per-minute counts of received events (oldest first); only what this page has seen.
+  const perMinute = Array.from({ length: 8 }, (_, i) => {
+    const end = now - (7 - i) * 60_000;
+    return items.filter((x) => x.receivedAt <= end && x.receivedAt > end - 60_000).length;
+  });
 
   return (
     <div className="max-w-6xl mx-auto flex flex-col gap-gutter-lg">
       <PageHeader title="Live Operations" subtitle="Events from this project's live stream, as they arrive." />
-      <div className="grid gap-gutter-md grid-cols-2 lg:grid-cols-4">
-        <Stat label="Stream" value={<span className="flex items-center gap-gutter-xs"><Dot tone={streamTone[status]} label={streamLabel[status]} />{status}</span>} />
-        <Stat label="Last event" value={lastAt ? `${duration(now - lastAt)} ago` : "none yet"} />
-        <Stat label="Operations running" value={String(running)} />
-        <Stat label="Reconnects" value={String(resyncs)} hint={`watching for ${duration(now - openedAt)}`} />
-      </div>
+      <KpiStrip cols={4}>
+        <Kpi label="Stream" icon="sensors" text={<span className="flex items-center gap-gutter-xs"><Dot tone={streamTone[status]} label={streamLabel[status]} />{status}</span>} />
+        <Kpi
+          label="Events, last 8 minutes"
+          icon="monitoring"
+          value={perMinute.reduce((a, b) => a + b, 0)}
+          hint={lastAt ? `last ${duration(now - lastAt)} ago` : "none yet"}
+          aside={<MiniBars values={perMinute} label="Events received per minute, last 8 minutes" />}
+        />
+        <Kpi label="Operations running" icon="pending_actions" value={running} />
+        <Kpi label="Reconnects" icon="sync" value={resyncs} hint={`watching for ${duration(now - openedAt)}`} />
+      </KpiStrip>
 
       <div className="grid gap-gutter-lg lg:grid-cols-5">
         <Card className="lg:col-span-3">
@@ -151,7 +163,7 @@ export function LiveOps() {
             ) : (
               <ul className="p-gutter-lg flex flex-col gap-gutter-sm">
                 {opList.map((o) => (
-                  <li key={o.id} className="rounded border border-outline-variant p-gutter-sm">
+                  <li key={o.id} className="rounded bg-surface-container-low p-gutter-md">
                     <div className="flex items-center justify-between gap-gutter-xs">
                       <span className="font-mono text-mono-md truncate">{o.action}</span>
                       <Badge tone={outcomeTone[o.outcome]} dot>{o.outcome}</Badge>
@@ -176,12 +188,3 @@ export function LiveOps() {
   );
 }
 
-function Stat({ label, value, hint }: { label: string; value: ReactNode; hint?: string }) {
-  return (
-    <Card className="p-gutter-md">
-      <p className="font-label text-label-sm text-on-surface-variant">{label}</p>
-      <div className="font-headline text-headline-md tabular-nums mt-gutter-xs">{value}</div>
-      {hint && <p className="font-label text-label-sm text-on-surface-variant">{hint}</p>}
-    </Card>
-  );
-}

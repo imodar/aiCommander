@@ -6,6 +6,7 @@
   "description": "AI Command Center web frontend (React + TypeScript), visual source: Stitch export.",
   "scripts": {
     "dev": "vite",
+    "tokens": "node scripts/gen-tokens.mjs",
     "build": "tsc --noEmit -p . && vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit -p .",
@@ -13,9 +14,8 @@
   },
   "dependencies": {
     "@aicommander/contracts": "0.1.0",
-    "@fontsource/commissioner": "5.3.0",
-    "@fontsource/red-hat-display": "5.3.0",
-    "@fontsource/source-code-pro": "5.3.1",
+    "@fontsource/jetbrains-mono": "5.3.0",
+    "@fontsource/plus-jakarta-sans": "5.3.0",
     "dompurify": "3.5.0",
     "marked": "18.3.0",
     "react": "19.3.1",

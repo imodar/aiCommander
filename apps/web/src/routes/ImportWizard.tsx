@@ -236,7 +236,7 @@ function Review({ project, brain, onNext }: { project: Project; brain: BrainSumm
         </details>
       )}
       <div className="flex justify-end gap-gutter-sm">
-        <Link to={`/p/${encodeURIComponent(project.id)}/brain`} className="px-gutter-md py-2 rounded font-label text-label-md hover:bg-surface-container">Open Project Brain</Link>
+        <Link to={`/p/${encodeURIComponent(project.id)}/brain`} className="px-gutter-lg py-2 rounded-full font-label text-label-md hover:bg-surface-container">Open Project Brain</Link>
         <Button variant="primary" onClick={onNext}>Continue <Icon name="arrow_forward" className="flip-rtl" /></Button>
       </div>
     </Card>
@@ -251,8 +251,8 @@ function Done({ project }: { project: Project }) {
         <strong>{project.name}</strong> is ready. Agent assignment and environment setup are not connected yet.
       </p>
       <div className="flex flex-wrap justify-end gap-gutter-sm">
-        <Link to={`${p}/instructions`} className="px-gutter-md py-2 rounded font-label text-label-md hover:bg-surface-container">Effective instructions</Link>
-        <Link to={`${p}/chat`} className="px-gutter-md py-2 rounded font-label text-label-md bg-primary text-on-primary">Open Command Room</Link>
+        <Link to={`${p}/instructions`} className="px-gutter-lg py-2 rounded-full font-label text-label-md hover:bg-surface-container">Effective instructions</Link>
+        <Link to={`${p}/chat`} className="px-gutter-lg py-2 rounded-full font-label text-label-md bg-primary text-on-primary">Open Command Room</Link>
       </div>
     </Card>
   );

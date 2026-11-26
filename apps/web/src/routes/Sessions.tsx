@@ -96,12 +96,12 @@ export function Sessions() {
       <div className="flex flex-wrap items-center justify-between gap-gutter-sm">
         <div role="tablist" aria-label="Filter by status" className="flex flex-wrap gap-gutter-xs">
           {FILTERS.map((f) => (
-            <button key={f} role="tab" type="button" aria-selected={filter === f} onClick={() => setFilter(f)} className={`px-gutter-sm py-1 rounded font-label text-label-md ${filter === f ? "bg-primary text-on-primary" : "bg-surface-container text-on-surface-variant"}`}>
+            <button key={f} role="tab" type="button" aria-selected={filter === f} onClick={() => setFilter(f)} className={`px-gutter-md py-1 rounded-full font-label text-label-md ${filter === f ? "bg-primary text-on-primary" : "bg-surface-container text-on-surface-variant"}`}>
               {f} <span className="tabular-nums">({counts[f] ?? 0})</span>
             </button>
           ))}
         </div>
-        <input type="search" aria-label="Search sessions" placeholder="Search titles" value={q} onChange={(e) => setQ(e.target.value)} className="px-gutter-sm py-1.5 rounded bg-surface-container-lowest border border-outline-variant font-body text-body-sm" />
+        <input type="search" aria-label="Search sessions" placeholder="Search titles" value={q} onChange={(e) => setQ(e.target.value)} className="px-gutter-md py-1.5 rounded-full bg-surface-container-lowest border border-outline-variant font-body text-body-sm" />
       </div>
       {error && <p role="alert" className="font-body text-body-sm text-error">{error}</p>}
 

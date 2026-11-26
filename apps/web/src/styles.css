@@ -2,7 +2,8 @@
 
 @layer base {
   html, body, #root { min-height: 100%; }
-  body { background: var(--ac-surface); color: var(--ac-on-surface); }
+  body { background: var(--ac-surface); color: var(--ac-on-surface); font-family: var(--font-body); }
+  .font-mono, time { font-variant-numeric: tabular-nums; }
   :focus-visible { outline: 2px solid var(--ac-primary); outline-offset: 2px; }
 }
 
@@ -53,8 +54,8 @@
 .prose-ac :where(th, td) { border: 1px solid var(--ac-outline-variant); padding: 4px 8px; }
 
 /* Command Room fills the viewport between the top bar (3rem) and, below lg, the bottom nav. */
-.room-h { height: calc(100dvh - 3rem - 64px - env(safe-area-inset-bottom)); }
-@media (min-width: 1024px) { .room-h { height: calc(100dvh - 3rem); } }
+.room-h { height: calc(100dvh - 3.5rem - 64px - env(safe-area-inset-bottom)); }
+@media (min-width: 1024px) { .room-h { height: calc(100dvh - 3.5rem - 48px); } }
 
 /*
  * The UI copy is English for now. In RTL layout, let each text block take its

@@ -5,6 +5,7 @@ import { ApiRequestError } from "../api/client";
 import { api } from "../api/endpoints";
 import { Badge, Button, Card, ErrorState, Icon, Loading, ObservedMeta, PageHeader, StateBox, type Tone } from "../components/ui";
 import { relativeTime } from "../lib/format";
+import { Kpi, KpiStrip } from "../components/Kpi";
 import { useObserved } from "../lib/hooks";
 
 interface ServerSummary {
@@ -58,16 +59,22 @@ export function Home() {
           </>
         }
       />
-      <div className="grid gap-gutter-md grid-cols-2 lg:grid-cols-4">
-        <Tile label="Projects" value={list ? String(list.length) : "…"} hint={list ? `${list.filter((p) => p.status === "active").length} active` : undefined} />
-        <Tile label="Open sessions" value={sessionsKnown ? String(all.filter((s) => s.status === "open").length) : "…"} hint={sessionsKnown ? `${all.filter((s) => s.status === "paused").length} paused` : undefined} />
-        <Tile
-          label="Servers reachable"
-          value={servers.state === "ready" && servers.data ? `${servers.data.filter((s) => s.reachable).length} / ${servers.data.length}` : servers.state === "error" ? "Unknown" : "…"}
-          hint={servers.state === "error" ? "monitoring not connected" : undefined}
-        />
-        <Tile label="Pending approvals" value="Unknown" hint="approvals not connected" />
-      </div>
+      <KpiStrip cols={4}>
+        {list ? <Kpi label="Projects" icon="folder_managed" value={list.length} hint={`${list.filter((p) => p.status === "active").length} active`} /> : <Kpi label="Projects" icon="folder_managed" text="…" />}
+        {sessionsKnown ? (
+          <Kpi label="Open sessions" icon="forum" value={all.filter((s) => s.status === "open").length} hint={`${all.filter((s) => s.status === "paused").length} paused`} />
+        ) : (
+          <Kpi label="Open sessions" icon="forum" text="…" />
+        )}
+        {servers.state === "ready" && servers.data ? (
+          <Kpi label="Servers reachable" icon="dns" value={servers.data.filter((s) => s.reachable).length} suffix={`/ ${servers.data.length}`} />
+        ) : servers.state === "error" ? (
+          <Kpi label="Servers reachable" icon="dns" value={null} hint="monitoring not connected" />
+        ) : (
+          <Kpi label="Servers reachable" icon="dns" text="…" />
+        )}
+        <Kpi label="Pending approvals" icon="verified_user" value={null} hint="approvals not connected" />
+      </KpiStrip>
 
       {projects.state === "loading" && <Loading />}
       {projects.state === "error" && <ErrorState error={projects.error} onRetry={reload} what="projects" />}
@@ -123,15 +130,5 @@ export function Home() {
         </>
       )}
     </div>
-  );
-}
-
-function Tile({ label, value, hint }: { label: string; value: string; hint?: string | undefined }) {
-  return (
-    <Card className="p-gutter-md">
-      <p className="font-label text-label-sm text-on-surface-variant">{label}</p>
-      <p className={`font-headline text-headline-md tabular-nums mt-gutter-xs ${value === "Unknown" ? "text-on-surface-variant" : ""}`}>{value}</p>
-      {hint && <p className="font-label text-label-sm text-on-surface-variant">{hint}</p>}
-    </Card>
   );
 }
