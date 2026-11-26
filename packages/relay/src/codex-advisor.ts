@@ -211,6 +211,8 @@ export class CodexAdvisor implements Advisor {
       if (turn > 0 && req.mayContinue) {
         const stop = await req.mayContinue();
         if (stop) return done({ ok: false, text: "", error: stop });
+        // A cancel can arrive while the gate is being checked, before this turn's abort listener exists.
+        if (req.signal.aborted) return done({ ok: false, text: "", error: "cancelled" });
       }
       const ac = new AbortController();
       const onAbort = () => ac.abort();

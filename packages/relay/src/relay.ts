@@ -1,7 +1,17 @@
 import { type ActorRef, type CorrelationId, type EventOf, type Message, MAX_INLINE_TEXT_BYTES, newId, type ProjectId, type SessionId } from "@aicommander/contracts";
 import { createHash } from "node:crypto";
 import { type CommanderStore, isStoreError } from "@aicommander/filestore";
-import type { Advisor, ConversationTurn, Orchestrator } from "./adapters";
+import type { Advisor, ConversationTurn, Orchestrator, OrchestratorResult } from "./adapters";
+
+/** What one orchestrator hop has started, so a failure can finalize it. */
+interface Hop {
+  instructionId?: Message["id"];
+  operationId?: OperationId;
+  completed?: boolean;
+  finalized?: boolean;
+}
+
+const redactError = (m: string) => m.replace(/sk-[A-Za-z0-9_-]{8,}/g, "[redacted]").slice(0, 300);
 
 /**
  * Owner -> OpenAI advisor -> Claude orchestrator -> advisor -> owner.
@@ -187,15 +197,21 @@ export class Relay {
 
   /** Executes one `ask_orchestrator` call; never throws, always resolves with text for the advisor. */
   private async askOrchestrator(projectId: ProjectId, sessionId: SessionId, correlationId: CorrelationId, rawQuestion: string, signal: AbortSignal): Promise<string> {
+    const hop: Hop = {};
     try {
-      return await this.askOrchestratorUnsafe(projectId, sessionId, correlationId, rawQuestion, signal);
+      return await this.askOrchestratorUnsafe(projectId, sessionId, correlationId, rawQuestion, signal, hop);
     } catch (e) {
-      if (isStoreError(e) && e.code === "CONFLICT") return `The orchestrator request was not sent: ${e.message}.`;
-      return `The orchestrator request failed: ${e instanceof Error ? e.message.slice(0, 300) : "unknown error"}`;
+      const why = isStoreError(e) && e.code === "CONFLICT" ? `not sent: ${e.message}` : `failed: ${e instanceof Error ? redactError(e.message) : "unknown error"}`;
+      // Never leave the instruction "dispatched" or its operation pending: finalize whatever was started.
+      if (hop.operationId && !hop.completed) await this.complete(projectId, hop.operationId, "failed", why).catch(() => undefined);
+      if (hop.instructionId && !hop.finalized) {
+        await this.store.setDeliveryState(projectId, sessionId, hop.instructionId, "failed", ACTORS.relay, why.slice(0, 900)).catch(() => undefined);
+      }
+      return `The orchestrator request ${why}.`;
     }
   }
 
-  private async askOrchestratorUnsafe(projectId: ProjectId, sessionId: SessionId, correlationId: CorrelationId, rawQuestion: string, signal: AbortSignal): Promise<string> {
+  private async askOrchestratorUnsafe(projectId: ProjectId, sessionId: SessionId, correlationId: CorrelationId, rawQuestion: string, signal: AbortSignal, hop: Hop): Promise<string> {
     // Exactly what is stored is what is dispatched.
     const question = fitInline(rawQuestion);
     const { message: instruction } = await this.store.appendMessage(projectId, sessionId, {
@@ -205,6 +221,7 @@ export class Relay {
       content: { type: "text", text: question },
       correlationId,
     });
+    hop.instructionId = instruction.id;
 
     const orchStatus = this.orchestrator.status();
     if (orchStatus.state !== "ready") {
@@ -233,9 +250,17 @@ export class Relay {
       await this.store.setDeliveryState(projectId, sessionId, instruction.id, "failed", ACTORS.relay, op.refused.slice(0, 900));
       return `${op.refused} The orchestrator request was not sent.`;
     }
+    hop.operationId = op.operationId;
     await this.store.setDeliveryState(projectId, sessionId, instruction.id, "dispatched", ACTORS.relay);
-    const res = await this.orchestrator.run({ prompt: question, resumeNativeSessionId: binding?.nativeSessionId, signal });
+    let res: OrchestratorResult;
+    try {
+      res = await this.orchestrator.run({ prompt: question, resumeNativeSessionId: binding?.nativeSessionId, signal });
+    } catch (e) {
+      // An adapter that throws (for example while preparing its config dir) is a failed run, not a stuck one.
+      res = { ok: false, text: "", nativeSessionId: null, error: `orchestrator failed: ${e instanceof Error ? redactError(e.message) : "unknown error"}`, toolUses: [] };
+    }
     await this.complete(projectId, op.operationId, res.ok ? "succeeded" : "failed", res.error);
+    hop.completed = true;
 
     if (res.nativeSessionId && res.nativeSessionId !== binding?.nativeSessionId) {
       await this.bind(projectId, sessionId, this.orchestrator.runtime, res.nativeSessionId);
@@ -244,6 +269,7 @@ export class Relay {
     if (!res.ok) {
       const why = res.error ?? "unknown error";
       await this.store.setDeliveryState(projectId, sessionId, instruction.id, "failed", ACTORS.orchestrator, why.slice(0, 900));
+      hop.finalized = true;
       if (res.text) await this.reply(projectId, sessionId, correlationId, res.text);
       return `The orchestrator request failed: ${why}${res.text ? `\nPartial output:\n${res.text}` : ""}`;
     }

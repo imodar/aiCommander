@@ -115,6 +115,19 @@ describe("CodexAdvisor", () => {
     expect(log.inputs).toHaveLength(1);
   });
 
+  it("does not run another turn when a cancel arrives while the gate is checked", async () => {
+    const { codex, log } = fakeCodex([j("ask_orchestrator", "a"), j("answer", "should not be reached")]);
+    const ac = new AbortController();
+    const r = await new CodexAdvisor({ workdir: dir }, codex).respond({
+      history: [{ role: "user", text: "x" }],
+      signal: ac.signal,
+      mayContinue: async () => (ac.abort(), null),
+      askOrchestrator: async () => "r",
+    });
+    expect(r).toMatchObject({ ok: false, error: "cancelled" });
+    expect(log.inputs).toHaveLength(1);
+  });
+
   it("does not start Codex for an already-cancelled request", async () => {
     const { codex, log } = fakeCodex([j("answer", "should not run")]);
     const ac = new AbortController();

@@ -130,6 +130,18 @@ describe("Relay", () => {
     expect(msgs.at(-1)!.text).toMatch(/failed: Claude run failed: 529 overloaded/);
   });
 
+  it("an orchestrator adapter that throws fails the hop and its operation, never leaving them pending", async () => {
+    const orch = new FakeOrchestrator(() => {
+      throw new Error("could not create config dir");
+    });
+    const out = await new Relay(store, new ScriptedAdvisor(["q"]), orch).submit(projectId, sessionId, owner, "hello");
+    expect(out.status).toBe("answered");
+    const msgs = await summary();
+    expect(msgs[1]).toMatchObject({ kind: "instruction", state: "failed" });
+    expect(msgs.at(-1)!.text).toMatch(/orchestrator failed: could not create config dir/);
+    expect(await store.unresolvedOperations(projectId)).toEqual([]);
+  });
+
   it("keeps messages but dispatches nothing while the project is paused", async () => {
     await store.updateProject(projectId, { status: "paused" }, owner);
     const orch = new FakeOrchestrator();

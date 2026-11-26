@@ -107,6 +107,7 @@ export class OpenAIAdvisor implements Advisor {
       if (round > 0 && req.mayContinue) {
         const stop = await req.mayContinue();
         if (stop) return { ok: false, text: "", error: stop, orchestratorCalls: calls };
+        if (req.signal.aborted) return { ok: false, text: "", error: "cancelled", orchestratorCalls: calls };
       }
       let res: Response;
       try {
