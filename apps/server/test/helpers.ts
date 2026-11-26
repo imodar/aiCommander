@@ -1,3 +1,4 @@
+import type { RuntimesFile } from "../src/runtimes/registry";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -28,6 +29,8 @@ export async function startServer(opts: {
   config?: Partial<ServerConfig>;
   principals?: (tokens: Record<string, string>) => unknown[];
   sseHeartbeatMs?: number;
+  runtimesFile?: RuntimesFile;
+  fetch?: typeof fetch;
   /** Registers extra routes/mounts before the app boots. */
   setup?: (t: { app: FastifyInstance; ctx: AppContext; store: CommanderStore }) => Promise<void> | void;
 } = {}): Promise<TestServer> {
@@ -50,13 +53,15 @@ export async function startServer(opts: {
     webDist: null,
     infraConfigFile: null,
     mcp: null,
+    github: null,
+    runtimesFile: null,
     allowUntrustedFilesystem: true,
     ...opts.config,
   };
   const tokens: Record<string, string> = {};
   const principals = opts.principals ? ServicePrincipals.fromJson(opts.principals(tokens)) : ServicePrincipals.empty();
   const clock = { t: Date.now() };
-  const { app, ctx } = await buildApp({ config, store, principals, now: () => clock.t, sseHeartbeatMs: opts.sseHeartbeatMs ?? 15_000 });
+  const { app, ctx } = await buildApp({ config, store, principals, now: () => clock.t, sseHeartbeatMs: opts.sseHeartbeatMs ?? 15_000, ...(opts.runtimesFile ? { runtimesFile: opts.runtimesFile } : {}), ...(opts.fetch ? { fetch: opts.fetch } : {}) });
   await opts.setup?.({ app, ctx, store });
   await app.ready();
   return {

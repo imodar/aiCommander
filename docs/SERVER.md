@@ -33,6 +33,10 @@ Local http development: add `AICOMMANDER_INSECURE_DEV_COOKIES=1` and use `http:/
 | `AICOMMANDER_WEB_DIST` | none | Built frontend (`apps/web/dist`) to serve at `/` |
 | `AICOMMANDER_INFRA_CONFIG` | none | Monitoring bridge config (docs/MONITORING.md); without it `/api/infra/*` report `capability: "disabled"` |
 | `AICOMMANDER_MCP_SIGNING_KEY_FILE` + `AICOMMANDER_PUBLIC_BASE_URL` | none | Both set = MCP endpoint for external ChatGPT mounted (read-only tools). Key file: ≥32 random bytes, chmod 600, owned by the server user |
+| `AICOMMANDER_GITHUB_TOKEN_FILE` | none | GitHub read access with a token (fine-grained, read-only repo scopes recommended). 0600 file owned by the server user |
+| `AICOMMANDER_GITHUB_APP_ID` + `_APP_KEY_FILE` + `_APP_INSTALLATION_ID` | none | GitHub App instead of a token (all three or none; not together with the token). Key file: the App's PEM, 0600 |
+| `AICOMMANDER_GITHUB_API_URL` | `https://api.github.com` | GitHub Enterprise API base |
+| `AICOMMANDER_RUNTIMES_FILE` | none | JSON runtime overrides (below); not group/world writable |
 | `AICOMMANDER_ALLOW_NON_LOOPBACK_BIND` | `0` | Commander is localhost-only for now; `1` only inside a container whose port is published on 127.0.0.1 |
 
 ## Authentication
@@ -71,6 +75,37 @@ All bodies are JSON. Errors are `{ "error": ApiError }` (`packages/contracts/src
 | `GET /api/projects/:pid/brain` | read | → `Observed<BrainIndex>`; `data: null` with `capability: "disabled"` or `freshness: "unknown"` when nothing was imported |
 | `POST /api/projects/:pid/brain/import` | admin | `ImportBrainRequest {sourceIndex?}` → 201 `BrainIndex` |
 | `GET /api/projects/:pid/brain/:docId` | read | → `Observed<BrainDocument>` (raw untrusted Markdown) |
+
+Approvals, GitHub and runtimes:
+
+| Method and path | Scope | Body → response |
+|---|---|---|
+| `GET /api/events` | admin | SSE: `ready` on connect, then `approvals.changed`, `runtimes.changed`, `github.changed` (no history; re-fetch on `ready`) |
+| `GET /api/approvals/summary` | read | → `ApprovalSummary {pending, byProject}` (accessible projects only) |
+| `GET /api/projects/:pid/approvals[/:aid]` | read | → `Observed<Approval[]>` / `Observed<Approval>` |
+| `POST /api/projects/:pid/approvals` | write | `CreateApprovalRequest` → 201 `Approval` (archived project 409, args over 16 KiB 413) |
+| `POST /api/projects/:pid/approvals/:aid/decision` | admin | `DecideApprovalRequest {decision, argsHash, note?}` → `Approval`; the hash must be the one shown |
+| `POST /api/projects/:pid/approvals/:aid/consume` | write | `ConsumeApprovalRequest` → `{approval, operationId}`; once only, requester or owner, same action/target/hash; a changed `revision` invalidates (409) |
+| `POST /api/projects/:pid/approvals/:aid/result` | write | `{outcome, detail?}` (outcome succeeded, failed or unknown) → completes the operation intent |
+| `GET /api/github/status` / `repos` / `repos/:o/:r/pulls` / `repos/:o/:r/commits/:sha/checks` | admin | → `Observed<…>`; `capability: "disabled"` when GitHub is not configured |
+| `GET /api/projects/:pid/github` | read | → `Observed<ProjectGitHub>` for the project's github.com git source; `unsupported` when it has none |
+| `GET /api/runtimes` | admin | → `RuntimeRegistry {providers, assignments}` (keys are never returned) |
+| `POST /api/runtimes/:providerId/test` | admin | runs the health check (CLI `--version`, or GET the API's models list) → `RuntimeProvider` |
+| `PUT /api/runtimes/assignments/:role` / `DELETE` | admin | `SetAssignmentRequest {providerId, model}` → `RuntimeAssignment` / 204 |
+
+Approvals follow SECURITY.md: a record binds requester, action, target, a SHA-256 of the canonical (sorted-key) arguments, the revision and an expiry. Only the owner decides. Consumption records an operation intent with idempotency key `approval:<id>`, so a side effect is tracked and never replayed; a Commander approval never replaces GitHub's own reviews or rules. The GitHub client is GET-only (no write route exists), refuses redirects, caches 30 s and never returns the credential.
+
+Runtimes file (`AICOMMANDER_RUNTIMES_FILE`), every field optional:
+
+```json
+{ "providers": {
+  "codex":         { "command": "/usr/local/bin/codex" },
+  "glm":           { "keyFile": "/home/modar/aic-secrets/zai_key" },
+  "anthropic-api": { "keyFile": "/home/modar/aic-secrets/anthropic_key", "models": ["claude-sonnet-5-5"] },
+  "openai-api":    { "disabled": true } } }
+```
+
+CLI runtimes use the owner's own logins (nothing is extracted); API keys are read only from 0600 files at check time. Role assignments are stored in the data root (`settings/runtimes.json`).
 
 A message is acknowledged (201) only after its event is fsynced; `deliveryState: "persisted"` means exactly that, nothing about delivery to a runtime.
 
@@ -124,5 +159,6 @@ What one process serves:
 ## Not built yet
 
 - Docker image and Compose service for the server.
+- GitHub writes (merge, comment) through consumed Approvals: the approval flow exists, no GitHub write executor is wired yet.
 - Audit stream for sign-ins and imports (currently structured log lines only).
 - Cleanup of superseded brain snapshots (old content-addressed files are kept).

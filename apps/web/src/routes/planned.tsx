@@ -7,29 +7,6 @@ import { PlannedWorkspace, type PlannedSection } from "../components/Planned";
  * nobody mistakes an empty panel for "nothing happening".
  */
 
-const approvals: PlannedSection[] = [
-  {
-    title: "Pending approvals",
-    icon: "verified_user",
-    shows: ["Exact operation scope and target", "Requester, reason, risk and expected effect", "Evidence, revision and expiry"],
-    needs: "an approval store and API (create, list, decide) with replay and staleness checks; none is built yet.",
-    actions: ["Approve", "Reject", "Ask for clarification"],
-    wide: true,
-  },
-  {
-    title: "Recent decisions",
-    icon: "history",
-    shows: ["Who decided what, when, and the exact approved scope", "Links to the audited operation result"],
-    needs: "the same approval store plus the audit stream.",
-  },
-  {
-    title: "Repository rules",
-    icon: "rule",
-    shows: ["Existing GitHub approval rules, which stay authoritative", "Which operations are owner-reserved"],
-    needs: "a read-only GitHub adapter for branch protection and review rules.",
-  },
-];
-
 const agents: PlannedSection[] = [
   {
     title: "Agent roles",
@@ -78,30 +55,6 @@ const agentDetail: PlannedSection[] = [
     icon: "terminal",
     shows: ["Observable output only, sanitized at the source", "Never private chain-of-thought"],
     needs: "a sanitized output stream from the runtime adapter.",
-  },
-];
-
-const providers: PlannedSection[] = [
-  {
-    title: "Accounts and models",
-    icon: "key",
-    shows: ["Authorized account and model profiles per provider", "Masked secret references only, never raw secrets", "Quota and availability where the provider reports it"],
-    needs: "a provider registry with secret references; subscriptions do not imply API entitlement, so each account must be verified.",
-    actions: ["Add account", "Test connection", "Disable"],
-    wide: true,
-  },
-  {
-    title: "Runtime profiles",
-    icon: "swap_horiz",
-    shows: ["Runtime capabilities (discover, status, send, receive, pause, checkpoint, usage)", "Primary and standby", "Switch requests with checkpoint and reconciliation"],
-    needs: "the runtime adapter registry and the switching protocol.",
-    actions: ["Request runtime switch"],
-  },
-  {
-    title: "Health",
-    icon: "monitoring",
-    shows: ["Provider outages and quota exhaustion", "Last successful call per account"],
-    needs: "provider health reporting.",
   },
 ];
 
@@ -190,9 +143,6 @@ const endpoints: PlannedSection[] = [
   },
 ];
 
-export const Approvals = () => (
-  <PlannedWorkspace title="Approval Center" subtitle="Privileged operations wait here for an explicit owner decision." sections={approvals} scope="Project" />
-);
 export function AgentStudio() {
   const { projectId = "" } = useParams();
   return (
@@ -207,9 +157,6 @@ export function AgentStudio() {
 }
 export const AgentDetail = () => (
   <PlannedWorkspace title="Agent and task detail" subtitle="Live identity, task and output for one agent or worker." sections={agentDetail} scope="Project" />
-);
-export const Providers = () => (
-  <PlannedWorkspace title="Providers, Accounts & Runtimes" subtitle="Which accounts and runtimes the platform may use, and how to switch safely." sections={providers} />
 );
 export const Security = () => (
   <PlannedWorkspace title="Security & Audit" subtitle="Who did what, with which authority." sections={security} />

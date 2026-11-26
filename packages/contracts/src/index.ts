@@ -9,3 +9,6 @@ export * from "./observed";
 export * from "./infrastructure";
 export * from "./api";
 export * from "./policy";
+export * from "./approvals";
+export * from "./runtimes";
+export * from "./github";

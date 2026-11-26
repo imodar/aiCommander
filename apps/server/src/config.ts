@@ -1,5 +1,6 @@
 import { isAbsolute } from "node:path";
 import { z } from "zod";
+import type { GitHubConfig } from "./github/client";
 
 /**
  * Server configuration, from environment variables only. Secrets are never
@@ -28,6 +29,10 @@ export interface ServerConfig {
   infraConfigFile: string | null;
   /** MCP endpoint for external ChatGPT: enabled only when both are set. */
   mcp: { signingKeyFile: string; publicBaseUrl: URL } | null;
+  /** Read-only GitHub adapter: a token file or a GitHub App. null = GitHub views report "disabled". */
+  github: GitHubConfig | null;
+  /** Optional JSON file naming runtime commands and API key files (never keys themselves). */
+  runtimesFile: string | null;
   /** Test-only: allow a data root on tmpfs/overlay. */
   allowUntrustedFilesystem: boolean;
 }
@@ -52,6 +57,12 @@ const Env = z.object({
   AICOMMANDER_PUBLIC_BASE_URL: z.url().optional(),
   // Owner decision (2026-11-26): localhost only for now. Binding elsewhere needs this explicit flag,
   // meant for a container whose port is published on 127.0.0.1 only.
+  AICOMMANDER_GITHUB_TOKEN_FILE: z.string().refine(isAbsolute, "must be an absolute path").optional(),
+  AICOMMANDER_GITHUB_APP_ID: z.string().regex(/^[0-9]{1,12}$/).optional(),
+  AICOMMANDER_GITHUB_APP_KEY_FILE: z.string().refine(isAbsolute, "must be an absolute path").optional(),
+  AICOMMANDER_GITHUB_APP_INSTALLATION_ID: z.coerce.number().int().positive().optional(),
+  AICOMMANDER_GITHUB_API_URL: z.url().default("https://api.github.com"),
+  AICOMMANDER_RUNTIMES_FILE: z.string().refine(isAbsolute, "must be an absolute path").optional(),
   AICOMMANDER_ALLOW_NON_LOOPBACK_BIND: z.enum(["0", "1"]).default("0"),
 });
 
@@ -84,6 +95,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   if (Boolean(e.AICOMMANDER_MCP_SIGNING_KEY_FILE) !== Boolean(e.AICOMMANDER_PUBLIC_BASE_URL)) {
     throw new Error("set both AICOMMANDER_MCP_SIGNING_KEY_FILE and AICOMMANDER_PUBLIC_BASE_URL to enable MCP, or neither");
   }
+  const appVars = [e.AICOMMANDER_GITHUB_APP_ID, e.AICOMMANDER_GITHUB_APP_KEY_FILE, e.AICOMMANDER_GITHUB_APP_INSTALLATION_ID].filter((v) => v !== undefined).length;
+  if (appVars !== 0 && appVars !== 3) throw new Error("set all of AICOMMANDER_GITHUB_APP_ID, _APP_KEY_FILE and _APP_INSTALLATION_ID, or none");
+  if (appVars === 3 && e.AICOMMANDER_GITHUB_TOKEN_FILE) throw new Error("configure GitHub with a token file or a GitHub App, not both");
+  const github: GitHubConfig | null = e.AICOMMANDER_GITHUB_TOKEN_FILE
+    ? { mode: "token", tokenFile: e.AICOMMANDER_GITHUB_TOKEN_FILE, apiUrl: e.AICOMMANDER_GITHUB_API_URL }
+    : appVars === 3
+      ? { mode: "app", appId: e.AICOMMANDER_GITHUB_APP_ID!, privateKeyFile: e.AICOMMANDER_GITHUB_APP_KEY_FILE!, installationId: e.AICOMMANDER_GITHUB_APP_INSTALLATION_ID!, apiUrl: e.AICOMMANDER_GITHUB_API_URL }
+      : null;
   const secureCookies = e.AICOMMANDER_INSECURE_DEV_COOKIES !== "1";
   const allowedOrigins = e.AICOMMANDER_ALLOWED_ORIGINS.split(",").map((s) => parseOrigin(s.trim()));
   if (!secureCookies && !loopbackHost && e.AICOMMANDER_ALLOW_NON_LOOPBACK_BIND !== "1") {
@@ -111,6 +130,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     webDist: e.AICOMMANDER_WEB_DIST ?? null,
     infraConfigFile: e.AICOMMANDER_INFRA_CONFIG ?? null,
     mcp: e.AICOMMANDER_MCP_SIGNING_KEY_FILE && e.AICOMMANDER_PUBLIC_BASE_URL ? { signingKeyFile: e.AICOMMANDER_MCP_SIGNING_KEY_FILE, publicBaseUrl: new URL(e.AICOMMANDER_PUBLIC_BASE_URL) } : null,
+    github,
+    runtimesFile: e.AICOMMANDER_RUNTIMES_FILE ?? null,
     allowUntrustedFilesystem: false,
   };
 }

@@ -1,3 +1,4 @@
+import { ProjectRepoPanel } from "../components/GitHub";
 import type { EventEnvelope } from "@aicommander/contracts";
 import { useState, type ReactNode } from "react";
 import { useParams } from "react-router-dom";
@@ -106,6 +107,7 @@ export function LiveOps() {
   return (
     <div className="max-w-6xl mx-auto flex flex-col gap-gutter-lg">
       <PageHeader title="Live Operations" subtitle="Events from this project's live stream, as they arrive." />
+      <ProjectRepoPanel projectId={projectId} />
       <div className="grid gap-gutter-md grid-cols-2 lg:grid-cols-4">
         <Stat label="Stream" value={<span className="flex items-center gap-gutter-xs"><Dot tone={streamTone[status]} label={streamLabel[status]} />{status}</span>} />
         <Stat label="Last event" value={lastAt ? `${duration(now - lastAt)} ago` : "none yet"} />

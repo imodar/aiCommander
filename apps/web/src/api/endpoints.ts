@@ -1,5 +1,20 @@
-import type { CreateProjectInput, Message, OpenSessionInput, Project, Session } from "@aicommander/contracts";
-import { get, getObserved, post, seg } from "./client";
+import type {
+  Approval,
+  ApprovalSummary,
+  CreateProjectInput,
+  GitHubPull,
+  GitHubRepo,
+  GitHubStatus,
+  Message,
+  OpenSessionInput,
+  Project,
+  ProjectGitHub,
+  RuntimeAssignment,
+  RuntimeHealth,
+  RuntimeRegistry,
+  Session,
+} from "@aicommander/contracts";
+import { del, get, getObserved, post, put, seg } from "./client";
 import type { AppendMessageRequest, LoginRequest, MeResponse } from "./types";
 
 export const api = {
@@ -35,4 +50,24 @@ export const api = {
   importBrain: (pid: string, sourceIndex = 0) => post<unknown>(`/api/projects/${seg(pid)}/brain/import`, { sourceIndex }).then((r) => r.data),
 
   infra: <T>(path: string, signal?: AbortSignal) => getObserved<T>(`/api/infra/${path}`, signal),
+
+  approvalSummary: (signal?: AbortSignal) => getObserved<ApprovalSummary>("/api/approvals/summary", signal),
+  approvals: (pid: string, signal?: AbortSignal) => getObserved<Approval[]>(`/api/projects/${seg(pid)}/approvals`, signal),
+  /** Owner only. argsHash must be the hash shown to the owner; a changed request is refused. */
+  decideApproval: (pid: string, aid: string, decision: "approve" | "reject", argsHash: string, note?: string) =>
+    post<Approval>(`/api/projects/${seg(pid)}/approvals/${seg(aid)}/decision`, { decision, argsHash, ...(note ? { note } : {}) }).then((r) => r.data),
+
+  githubStatus: (signal?: AbortSignal) => getObserved<GitHubStatus>("/api/github/status", signal),
+  githubRepos: (signal?: AbortSignal) => getObserved<GitHubRepo[]>("/api/github/repos", signal),
+  githubPulls: (fullName: string, signal?: AbortSignal) => {
+    const [owner = "", repo = ""] = fullName.split("/");
+    return getObserved<GitHubPull[]>(`/api/github/repos/${seg(owner)}/${seg(repo)}/pulls`, signal);
+  },
+  projectGitHub: (pid: string, signal?: AbortSignal) => getObserved<ProjectGitHub>(`/api/projects/${seg(pid)}/github`, signal),
+
+  runtimes: (signal?: AbortSignal) => getObserved<RuntimeRegistry>("/api/runtimes", signal),
+  testRuntime: (providerId: string) => post<RuntimeHealth>(`/api/runtimes/${seg(providerId)}/test`).then((r) => r.data),
+  assignRuntime: (role: string, providerId: string, model: string | null) =>
+    put<RuntimeAssignment>(`/api/runtimes/assignments/${seg(role)}`, { providerId, model }).then((r) => r.data),
+  unassignRuntime: (role: string) => del<void>(`/api/runtimes/assignments/${seg(role)}`),
 };

@@ -39,6 +39,7 @@ function useSessionsByProject(projects: Project[] | null) {
 export function Home() {
   const [projects, reload] = useObserved((s) => api.projects(s), []);
   const [servers] = useObserved((s) => api.infra<ServerSummary[]>("servers", s), []);
+  const [approvals] = useObserved((sig) => api.approvalSummary(sig), []);
   const list = projects.state === "ready" ? (projects.data ?? []) : null;
   const sessions = useSessionsByProject(list);
 
@@ -66,7 +67,11 @@ export function Home() {
           value={servers.state === "ready" && servers.data ? `${servers.data.filter((s) => s.reachable).length} / ${servers.data.length}` : servers.state === "error" ? "Unknown" : "…"}
           hint={servers.state === "error" ? "monitoring not connected" : undefined}
         />
-        <Tile label="Pending approvals" value="Unknown" hint="approvals not connected" />
+        <Tile
+          label="Pending approvals"
+          value={approvals.state === "ready" && approvals.data ? String(approvals.data.pending) : approvals.state === "error" ? "Unknown" : "…"}
+          hint={approvals.state === "error" ? "approvals not reachable" : undefined}
+        />
       </div>
 
       {projects.state === "loading" && <Loading />}

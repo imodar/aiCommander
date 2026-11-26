@@ -1,6 +1,7 @@
 import { CommanderStore, isStoreError } from "@aicommander/filestore";
 import { InfraMonitor, loadInfraConfig } from "@aicommander/monitoring";
 import { buildApp } from "./app";
+import { loadRuntimesFile } from "./runtimes/registry";
 import { registerStatic } from "./http/static";
 import { registerInfra } from "./integrations/infra";
 import { mountMcp, readSigningKey } from "./integrations/mcp";
@@ -13,7 +14,8 @@ async function main(): Promise<void> {
   const store = await CommanderStore.open(config.dataRoot);
   const r = store.report;
   const principals = config.servicePrincipalsFile ? await ServicePrincipals.load(config.servicePrincipalsFile) : ServicePrincipals.empty();
-  const { app, ctx } = await buildApp({ config, store, principals });
+  const runtimesFile = config.runtimesFile ? await loadRuntimesFile(config.runtimesFile) : undefined;
+  const { app, ctx } = await buildApp({ config, store, principals, ...(runtimesFile ? { runtimesFile } : {}) });
 
   const monitor = config.infraConfigFile ? new InfraMonitor({ servers: await loadInfraConfig(config.infraConfigFile) }) : null;
   registerInfra(app, ctx, monitor);
