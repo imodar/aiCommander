@@ -70,6 +70,13 @@ export interface AdvisorRequest {
   resumeNativeSessionId?: string | undefined;
   signal: AbortSignal;
   /**
+   * Called before every advisor turn after the first. Resolves with a reason
+   * when nothing may be dispatched any more (project or session paused,
+   * archived or closed meanwhile); the advisor must then stop without another
+   * provider call. Optional so simple advisors and tests can omit it.
+   */
+  mayContinue?: (() => Promise<string | null>) | undefined;
+  /**
    * Called when the advisor decides to consult the orchestrator. The relay
    * persists and dispatches the request and resolves with the text the
    * advisor should see (including failure notices).

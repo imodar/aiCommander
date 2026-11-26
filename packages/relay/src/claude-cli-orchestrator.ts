@@ -162,12 +162,20 @@ export class ClaudeCliOrchestrator implements Orchestrator {
       child.once("close", (code) => resolve({ code }));
     });
 
+    let escalate: NodeJS.Timeout | undefined;
     const kill = () => {
       ac.abort();
-      if (child.exitCode === null && !child.killed) child.kill("SIGTERM");
+      if (child.exitCode !== null || escalate) return;
+      child.kill("SIGTERM");
+      // Escalate if the CLI ignores SIGTERM.
+      escalate = setTimeout(() => {
+        if (child.exitCode === null) child.kill("SIGKILL");
+      }, KILL_GRACE_MS);
+      escalate.unref?.();
     };
+    let timedOut = false;
     req.signal.addEventListener("abort", kill, { once: true });
-    const timer = setTimeout(kill, this.cfg.timeoutMs);
+    const timer = setTimeout(() => ((timedOut = true), kill()), this.cfg.timeoutMs);
     child.stdin?.on("error", () => undefined);
     child.stdin?.end(req.prompt);
 
@@ -183,15 +191,17 @@ export class ClaudeCliOrchestrator implements Orchestrator {
       });
       if (!result.ok) {
         kill();
-        const { code, error } = await exited;
+        // Bounded wait: never hang on a process that refuses to exit.
+        const { code, error } = await Promise.race([exited, new Promise<{ code: number | null; error?: Error }>((r) => setTimeout(() => r({ code: null }), KILL_GRACE_MS * 2).unref?.())]);
         if (error) return { ...result, error: `could not start claude: ${error.message}` };
         const tail = redact(stderr.trim().split(/\r?\n/).at(-1) ?? "").slice(0, 300);
         if (result.error === "Claude run ended without a result" && (code !== 0 || tail)) {
           return { ...result, error: `Claude CLI exited (${code ?? "signal"})${tail ? `: ${tail}` : ""}` };
         }
       }
-      // A run that finished while the request was being cancelled still counts as cancelled.
+      // A run that finished while the request was being cancelled, or after the time limit, does not count.
       if (req.signal.aborted) return { ...result, ok: false, error: "cancelled" };
+      if (timedOut) return { ...result, ok: false, error: "timed out" };
       return result;
     } finally {
       clearTimeout(timer);
@@ -199,6 +209,8 @@ export class ClaudeCliOrchestrator implements Orchestrator {
     }
   }
 }
+
+const KILL_GRACE_MS = 5_000;
 
 const redact = (s: string) => s.replace(/sk-ant-[A-Za-z0-9_-]{8,}/g, "[redacted]");
 

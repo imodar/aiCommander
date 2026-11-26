@@ -149,12 +149,19 @@ export class Relay {
     if ("refused" in advisorOp) return this.blocked(projectId, sessionId, ownerMessage, correlationId, advisorOp.refused);
     await this.store.setDeliveryState(projectId, sessionId, ownerMessage.id, "dispatched", ACTORS.relay);
 
-    const result = await this.advisor.respond({
-      history,
-      resumeNativeSessionId: advisorBinding?.nativeSessionId,
-      signal,
-      askOrchestrator: (question) => this.askOrchestrator(projectId, sessionId, correlationId, question, signal),
-    });
+    let result: Awaited<ReturnType<Advisor["respond"]>>;
+    try {
+      result = await this.advisor.respond({
+        history,
+        resumeNativeSessionId: advisorBinding?.nativeSessionId,
+        signal,
+        mayContinue: () => this.dispatchGate(projectId, sessionId),
+        askOrchestrator: (question) => this.askOrchestrator(projectId, sessionId, correlationId, question, signal),
+      });
+    } catch (e) {
+      // An advisor must never leave the owner's message stuck in "dispatched".
+      result = { ok: false, text: "", error: `advisor failed: ${e instanceof Error ? e.message.slice(0, 300) : "unknown error"}`, orchestratorCalls: 0 };
+    }
 
     await this.complete(projectId, advisorOp.operationId, result.ok ? "succeeded" : "failed", result.error);
     if (result.nativeSessionId && result.nativeSessionId !== advisorBinding?.nativeSessionId) {
@@ -178,8 +185,17 @@ export class Relay {
     return { status: "answered", correlationId, ownerMessage, answer, orchestratorCalls: result.orchestratorCalls };
   }
 
-  /** Executes one `ask_orchestrator` call; always resolves with text for the advisor. */
+  /** Executes one `ask_orchestrator` call; never throws, always resolves with text for the advisor. */
   private async askOrchestrator(projectId: ProjectId, sessionId: SessionId, correlationId: CorrelationId, rawQuestion: string, signal: AbortSignal): Promise<string> {
+    try {
+      return await this.askOrchestratorUnsafe(projectId, sessionId, correlationId, rawQuestion, signal);
+    } catch (e) {
+      if (isStoreError(e) && e.code === "CONFLICT") return `The orchestrator request was not sent: ${e.message}.`;
+      return `The orchestrator request failed: ${e instanceof Error ? e.message.slice(0, 300) : "unknown error"}`;
+    }
+  }
+
+  private async askOrchestratorUnsafe(projectId: ProjectId, sessionId: SessionId, correlationId: CorrelationId, rawQuestion: string, signal: AbortSignal): Promise<string> {
     // Exactly what is stored is what is dispatched.
     const question = fitInline(rawQuestion);
     const { message: instruction } = await this.store.appendMessage(projectId, sessionId, {

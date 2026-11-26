@@ -208,6 +208,10 @@ export class CodexAdvisor implements Advisor {
 
     for (let turn = 0; turn < this.cfg.maxTurns; turn++) {
       if (req.signal.aborted) return done({ ok: false, text: "", error: "cancelled" });
+      if (turn > 0 && req.mayContinue) {
+        const stop = await req.mayContinue();
+        if (stop) return done({ ok: false, text: "", error: stop });
+      }
       const ac = new AbortController();
       const onAbort = () => ac.abort();
       req.signal.addEventListener("abort", onAbort, { once: true });

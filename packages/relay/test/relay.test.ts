@@ -204,6 +204,35 @@ describe("Relay", () => {
     expect(orch.runs[0]!.prompt).toBe(stored);
   });
 
+  it("archiving mid-think: the next consultation is refused, the advisor stops, and the owner gets a notice", async () => {
+    const orch = new FakeOrchestrator();
+    let gateSeen: string | null = "unset";
+    const thinking: Advisor = {
+      runtime: "openai",
+      status: () => ready("openai"),
+      respond: async (req) => {
+        await store.setSessionStatus(projectId, sessionId, "archived", owner);
+        const heard = await req.askOrchestrator("q"); // must not throw
+        gateSeen = (await req.mayContinue?.()) ?? null;
+        return gateSeen ? { ok: false, text: "", error: gateSeen, orchestratorCalls: 0 } : { ok: true, text: heard, orchestratorCalls: 1 };
+      },
+    };
+    const out = await new Relay(store, thinking, orch).submit(projectId, sessionId, owner, "hello");
+    expect(out.status).toBe("failed");
+    expect(gateSeen).toMatch(/Session is archived/);
+    expect(orch.runs).toHaveLength(0);
+    const msgs = await summary();
+    expect(msgs[0]).toMatchObject({ kind: "chat", state: "failed" });
+    expect(msgs.at(-1)).toMatchObject({ from: "service:relay", kind: "system" });
+  });
+
+  it("an advisor that throws never leaves the owner's message dispatched", async () => {
+    const boom: Advisor = { runtime: "openai", status: () => ready("openai"), respond: async () => { throw new Error("kaboom"); } };
+    const out = await new Relay(store, boom, new FakeOrchestrator()).submit(projectId, sessionId, owner, "hello");
+    expect(out.status).toBe("failed");
+    expect((await summary())[0]).toMatchObject({ state: "failed" });
+  });
+
   it("rejects a second request while one is running in the same session", async () => {
     let release!: () => void;
     const gate = new Promise<void>((r) => (release = r));

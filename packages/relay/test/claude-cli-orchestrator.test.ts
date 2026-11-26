@@ -4,7 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ClaudeCliOrchestrator, claudeCliEnv, type SpawnFn } from "../src/index";
 
 let dir: string;
@@ -124,6 +124,30 @@ describe("ClaudeCliOrchestrator", () => {
     const r = await p;
     expect(r).toMatchObject({ ok: false, error: "cancelled", nativeSessionId: "cli-sess-1" });
     expect(f.wasKilled()).toBe(true);
+  });
+
+  it("treats a result after the time limit as a failure and escalates to SIGKILL", async () => {
+    const signals: string[] = [];
+    const f = fakeSpawn([init()], { hang: true });
+    const spawnFn: SpawnFn = (c, a, o) => {
+      const child = f.spawnFn(c, a, o);
+      const orig = child.kill.bind(child);
+      // Ignore SIGTERM like a stuck CLI; only SIGKILL ends it.
+      child.kill = ((sig?: NodeJS.Signals) => (signals.push(String(sig)), sig === "SIGKILL" ? orig() : true)) as typeof child.kill;
+      return child;
+    };
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const p = new ClaudeCliOrchestrator({ workdir: dir, env: {}, timeoutMs: 1000 }, spawnFn).run({ prompt: "x", signal: sig() });
+      await vi.advanceTimersByTimeAsync(1000);
+      await vi.advanceTimersByTimeAsync(5000);
+      await vi.advanceTimersByTimeAsync(10_000);
+      const r = await p;
+      expect(r.ok).toBe(false);
+      expect(signals).toEqual(["SIGTERM", "SIGKILL"]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("does not start the CLI for an already-cancelled request", async () => {

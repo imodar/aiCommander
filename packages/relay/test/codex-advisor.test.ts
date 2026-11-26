@@ -103,6 +103,18 @@ describe("CodexAdvisor", () => {
     expect(r.error).toBe("Codex turn failed: 401 for key [redacted]");
   });
 
+  it("checks the project and session before every later turn", async () => {
+    const { codex, log } = fakeCodex([j("ask_orchestrator", "a"), j("answer", "should not be reached")]);
+    const r = await new CodexAdvisor({ workdir: dir }, codex).respond({
+      history: [{ role: "user", text: "x" }],
+      signal: sig(),
+      mayContinue: async () => "Session is paused",
+      askOrchestrator: async () => "r",
+    });
+    expect(r).toMatchObject({ ok: false, error: "Session is paused", orchestratorCalls: 1 });
+    expect(log.inputs).toHaveLength(1);
+  });
+
   it("does not start Codex for an already-cancelled request", async () => {
     const { codex, log } = fakeCodex([j("answer", "should not run")]);
     const ac = new AbortController();
