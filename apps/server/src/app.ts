@@ -37,6 +37,9 @@ import { registerSteering } from "./steering/routes";
 import { SteeringService } from "./steering/service";
 import { registerWorkspace } from "./workspace/routes";
 import { type Exec, WorkspaceService } from "./workspace/service";
+import { CentralAgents } from "./team/central-agents";
+import { registerTeam } from "./team/routes";
+import { type MemberRunner, TaskService, TeamService } from "./team/service";
 
 declare module "fastify" {
   interface FastifyRequest {
@@ -67,6 +70,8 @@ export interface AppDeps {
   orchestratorDefaults?: { workdir?: string | undefined; claudePath?: string | undefined } | undefined;
   /** Overridable for tests: how the work location test runs `claude --version` and `ssh`. */
   workspaceExec?: Exec;
+  /** Overrides how a member account's task is run (tests). */
+  memberRunner?: MemberRunner;
 }
 
 export interface AppContext {
@@ -302,7 +307,8 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
 
   const bus = new ChangeBus();
   // The orchestrator may delegate to the project's own agents (read from its last import), each on its chosen model.
-  const late: { brain?: BrainService } = {};
+  const late: { brain?: BrainService; team?: TeamService; tasks?: TaskService } = {};
+  const central = new CentralAgents(store);
   const agentRegistry = AgentRegistry.forDataRoot(config.dataRoot);
   const steering = new SteeringService(store, (pid) => bus.notify(pid));
   const workspace = new WorkspaceService(store, {
@@ -319,10 +325,20 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
     ? new Relay(notifyingStore(store, bus), deps.advisorRuntimes.advisor, deps.advisorRuntimes.orchestrator, {
         // Whom the orchestrator may delegate to: the owner's own team members, then the project's agents
         // (a project agent wins a name clash: it belongs to the project being worked on).
-        projectAgents: async (pid) => ({
-          ...(await workerSubagents(agentRegistry, deps.runtimeLookup).catch(() => ({}))),
-          ...(late.brain ? await projectSubagents(late.brain, deps.runtimeLookup, pid) : {}),
-        }),
+        // Exactly the place the owner chose for this project: none, the central library (with the team
+        // members), or the project's own files. Before a choice: team members, then the project's agents.
+        projectAgents: async (pid) =>
+          late.team
+            ? late.team.subagentsFor(pid)
+            : {
+                ...(await workerSubagents(agentRegistry, deps.runtimeLookup).catch(() => ({}))),
+                ...(late.brain ? await projectSubagents(late.brain, deps.runtimeLookup, pid) : {}),
+              },
+        // Member accounts: the orchestrator assigns tasks by name, Commander runs them on those accounts.
+        tasks: {
+          briefFor: async (pid) => (late.tasks ? late.tasks.briefFor(pid) : ""),
+          fromOrchestrator: async (pid, sid, corr, text) => (late.tasks ? late.tasks.fromOrchestrator(pid, sid, corr, text) : { text }),
+        },
         // The project's own work location; a broken one fails the request instead of falling back.
         workspaceFor: (pid) => workspace.resolve(pid),
         steering: {
@@ -407,7 +423,22 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
     },
     mountRaw: (match, handler) => void rawMounts.push({ match, handler }),
   };
+  late.team = new TeamService({ store, central, brain: () => late.brain, registry: agentRegistry, lookup: deps.runtimeLookup, accounts, onChange: (pid) => bus.notify(pid) });
+  late.tasks = new TaskService({
+    store,
+    team: late.team,
+    accounts,
+    workspace,
+    steering: async (pid) => (await steering.agentContext(pid)).text,
+    claudePath: deps.orchestratorDefaults?.claudePath,
+    defaultWorkdir: deps.orchestratorDefaults?.workdir ?? null,
+    onChange: (pid) => bus.notify(pid),
+    audit: async (e) => void (await audit({ ...e, actor: { kind: "service", id: "service:tasks", displayName: "Commander tasks" } })),
+    ...(deps.memberRunner ? { runner: deps.memberRunner } : {}),
+  });
+  await late.tasks.recover();
   registerApiRoutes(app, ctx);
+  registerTeam(app, ctx, { central, team: late.team, tasks: late.tasks });
   registerAgents(app, ctx, { runtimes: deps.advisorRuntimes, lookup: deps.runtimeLookup, registry: agentRegistry });
   registerApprovalRoutes(app, ctx);
   registerGitHubRoutes(app, ctx);

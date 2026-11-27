@@ -106,6 +106,11 @@ export class WorkspaceService {
     return this.opts.writesEnabled;
   }
 
+  /** A default folder (CLAUDE_ORCHESTRATOR_WORKDIR) is used for projects without a location of their own. */
+  get hasDefault(): boolean {
+    return !!this.opts.defaultWorkdir;
+  }
+
   async get(projectId: ProjectId): Promise<ProjectWorkspace | null> {
     return this.store.files.readJson(FILE(projectId), ProjectWorkspace);
   }

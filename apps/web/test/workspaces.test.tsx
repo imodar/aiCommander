@@ -116,6 +116,7 @@ describe("Import wizard", () => {
     let imported = false;
     handler = (c) => {
       if (c.path === "/api/projects" && c.method === "POST") return json(201, project);
+      if (c.path === `/api/projects/${projectId}/team/agents` && c.method === "PUT") return json(200, {});
       if (c.path === `/api/projects/${projectId}/brain/import`) {
         imported = true;
         return json(201, {});
@@ -129,14 +130,18 @@ describe("Import wizard", () => {
     await user.type(await screen.findByLabelText("Name"), "Alpha");
     await user.type(screen.getByLabelText(/Workspace source on the server/), "/srv/alpha");
     await user.click(screen.getByRole("button", { name: /Create project/ }));
+    await user.click(await screen.findByRole("button", { name: /With the central agents/ }));
     await user.click(await screen.findByRole("button", { name: "Import instructions" }));
     expect(await screen.findByText(/Imported 1 document, skipped 1, 2 secret values redacted/)).toBeTruthy();
     expect(calls.find((c) => c.path === "/api/projects" && c.method === "POST")?.body).toMatchObject({ slug: "alpha", sourceRefs: [{ kind: "workspace", uri: "/srv/alpha", readOnly: true }] });
+    // The wizard asked "with or without agents" and attached the central ones.
+    expect(calls.find((c) => c.path === `/api/projects/${projectId}/team/agents`)?.body).toEqual({ mode: "central" });
   });
 
   it("stays on the import step with the error when import fails", async () => {
     handler = (c) => {
       if (c.path === "/api/projects" && c.method === "POST") return json(201, project);
+      if (c.path.endsWith("/team/agents")) return json(200, {});
       if (c.path.endsWith("/brain/import")) return json(403, { error: { code: "forbidden", message: "Source is outside the import roots.", retryable: false } });
       return undefined;
     };
@@ -145,6 +150,7 @@ describe("Import wizard", () => {
     await user.type(await screen.findByLabelText("Name"), "Alpha");
     await user.type(screen.getByLabelText(/Workspace source on the server/), "/srv/alpha");
     await user.click(screen.getByRole("button", { name: /Create project/ }));
+    await user.click(await screen.findByRole("button", { name: /With the central agents/ }));
     await user.click(await screen.findByRole("button", { name: "Import instructions" }));
     expect(await screen.findByText(/Import failed: Source is outside the import roots/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Retry import" })).toBeTruthy();

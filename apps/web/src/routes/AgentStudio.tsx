@@ -5,6 +5,7 @@ import { ApiRequestError } from "../api/client";
 import { api } from "../api/endpoints";
 import type { RuntimeProviderView, RuntimeRegistryView } from "../api/types";
 import { Kpi, KpiStrip } from "../components/Kpi";
+import { AgentsChoice, buildTree, CentralLibrary, duplicateNames, FolderTree } from "../components/Team";
 import { Badge, Button, Card, ErrorState, Icon, Loading, ObservedMeta, PageHeader, StateBox, type Tone } from "../components/ui";
 import { relativeTime } from "../lib/format";
 import { useObserved } from "../lib/hooks";
@@ -282,6 +283,52 @@ function ProjectAgentCard({ agent, reg, regError, onChanged }: { agent: ProjectA
   );
 }
 
+/** Folders of an agent file inside the repo: the ones before `.claude`, then the ones under `agents/`. */
+export function agentFolder(p: string): string[] {
+  const parts = p.split("/").filter(Boolean);
+  const ci = parts.indexOf(".claude");
+  if (ci < 0) return parts.slice(0, -1);
+  return [...parts.slice(0, ci), ...parts.slice(ci + 2, -1)];
+}
+
+/** Repeated names (only the first is delegated to) and copying the tree into the central library. */
+function ProjectAgentTools({ projectId, agents }: { projectId: string; agents: ProjectAgent[] }) {
+  const [folder, setFolder] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+  const dups = duplicateNames(agents, (a) => a.subagent);
+  async function copy() {
+    setBusy(true);
+    setNote(null);
+    try {
+      const r = await api.copyAgentsToCentral(projectId, { folder: folder.trim() });
+      setNote(`Copied ${r.copied}, replaced ${r.replaced}${r.skipped.length ? `, skipped ${r.skipped.length}` : ""}.`);
+    } catch (e) {
+      setNote(errText(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <div className="flex flex-col gap-gutter-xs">
+      <p className="font-body text-body-sm text-on-surface-variant">{agents.length} agent{agents.length === 1 ? "" : "s"}, arranged by folder as in the repository.</p>
+      {dups.size > 0 && (
+        <p role="status" className="font-body text-body-sm text-on-surface-variant flex items-center gap-gutter-xs">
+          <Icon name="warning" size={16} /> These names appear more than once: {[...dups].join(", ")}. The orchestrator can use only the first file of each name.
+        </p>
+      )}
+      <div className="flex flex-wrap items-end gap-gutter-sm">
+        <label className="flex flex-col gap-gutter-xs">
+          <span className="font-label text-label-sm text-on-surface-variant">Copy into the central library, under folder</span>
+          <input value={folder} onChange={(e) => setFolder(e.target.value)} maxLength={120} placeholder="e.g. plusintranet" className="px-gutter-md py-1.5 rounded-full bg-surface border border-outline-variant font-mono text-mono-sm focus-visible:ring-2 focus-visible:ring-primary" />
+        </label>
+        <Button className="py-1" disabled={busy} onClick={() => void copy()}><Icon name="upload_file" /> {busy ? "Copying…" : "Copy to central"}</Button>
+        {note && <span role="status" className="font-body text-body-sm">{note}</span>}
+      </div>
+    </div>
+  );
+}
+
 /** The agents this project defines in its own files, from the last import. */
 function ProjectAgentMap({ projectId, reg, regError }: { projectId: string; reg: RuntimeRegistryView | null; regError: string | null }) {
   const [load, reload] = useObserved((s) => api.projectAgents(projectId, s), [projectId]);
@@ -302,9 +349,11 @@ function ProjectAgentMap({ projectId, reg, regError }: { projectId: string; reg:
       {view?.importedAt && view.agents.length === 0 && <StateBox icon="smart_toy" title="No agents defined">The import found no .claude/agents files in this project.</StateBox>}
       {view && view.agents.length > 0 && (
         <>
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-gutter-md">
-            {view.agents.map((a) => <ProjectAgentCard key={a.roleKey} agent={a} reg={reg} regError={regError} onChanged={reload} />)}
-          </div>
+          <ProjectAgentTools projectId={projectId} agents={view.agents} />
+          <FolderTree
+            node={buildTree(view.agents, (a) => agentFolder(a.path))}
+            render={(a) => <ProjectAgentCard key={a.roleKey} agent={a} reg={reg} regError={regError} onChanged={reload} />}
+          />
           <p className="font-body text-body-sm text-on-surface-variant">
             Read-only: Commander never edits these files. The orchestrator (Claude Code) can hand work to these agents, each on the model shown, with read-only tools. A new choice applies from the next request.
           </p>
@@ -390,7 +439,9 @@ export function AgentStudio() {
               {team.map((v) => <AgentCard key={v.agent.id} view={v} reg={reg} regError={regError} onChanged={refresh} />)}
             </div>
           )}
+          {projectId && <AgentsChoice projectId={projectId} />}
           {projectId && <ProjectAgentMap projectId={projectId} reg={reg} regError={regError} />}
+          <CentralLibrary />
           <AddWorker onAdded={reload} />
         </>
       )}

@@ -31,6 +31,14 @@ import type {
   SteeringView,
   WorkspaceTestResult,
   WorkspaceView,
+  AgentsMode,
+  CentralAgentDoc,
+  CentralAgentMeta,
+  CopyToCentralResult,
+  ProjectTeamView,
+  Task,
+  TasksView,
+  TeamMember,
 } from "@aicommander/contracts";
 import { del, get, getObserved, post, put, request, seg } from "./client";
 import type { AppendMessageRequest, LoginRequest, MeResponse } from "./types";
@@ -90,6 +98,22 @@ export const api = {
   createAgent: (body: { id: string; name: string; description?: string; instructions?: string }) => post<AgentDefinition>("/api/agents", body).then((r) => r.data),
   updateAgent: (id: string, body: { name?: string; description?: string; instructions?: string }) => request<AgentDefinition>(`/api/agents/${seg(id)}`, { method: "PATCH", body }).then((r) => r.data),
   deleteAgent: (id: string) => request<void>(`/api/agents/${seg(id)}`, { method: "DELETE" }).then(() => undefined),
+
+  /** Central agents library, kept in Commander (owner only). */
+  centralAgents: (signal?: AbortSignal) => getObserved<CentralAgentMeta[]>("/api/central-agents", signal),
+  centralAgent: (id: string, signal?: AbortSignal) => getObserved<CentralAgentDoc>(`/api/central-agents/${seg(id)}`, signal),
+  createCentralAgent: (body: { path: string; markdown: string }) => post<CentralAgentDoc>("/api/central-agents", body).then((r) => r.data),
+  updateCentralAgent: (id: string, body: { path: string; markdown: string }) => put<CentralAgentDoc>(`/api/central-agents/${seg(id)}`, body).then((r) => r.data),
+  deleteCentralAgent: (id: string) => del<void>(`/api/central-agents/${seg(id)}`).then(() => undefined),
+  copyAgentsToCentral: (pid: string, body: { folder?: string; docIds?: string[] }) => post<CopyToCentralResult>(`/api/projects/${seg(pid)}/agents/copy-to-central`, body).then((r) => r.data),
+
+  /** A project's team: which agents run, and its member accounts. */
+  team: (pid: string, signal?: AbortSignal) => getObserved<ProjectTeamView>(`/api/projects/${seg(pid)}/team`, signal),
+  setAgentsMode: (pid: string, mode: AgentsMode) => put<ProjectTeamView>(`/api/projects/${seg(pid)}/team/agents`, { mode }).then((r) => r.data),
+  setMembers: (pid: string, members: TeamMember[]) => put<ProjectTeamView>(`/api/projects/${seg(pid)}/team/members`, { members }).then((r) => r.data),
+  tasks: (pid: string, signal?: AbortSignal) => getObserved<TasksView>(`/api/projects/${seg(pid)}/tasks`, signal),
+  createTask: (pid: string, body: { title: string; brief: string; assignee: string }) => post<Task>(`/api/projects/${seg(pid)}/tasks`, body).then((r) => r.data),
+  cancelTask: (pid: string, taskId: string) => post<Task>(`/api/projects/${seg(pid)}/tasks/${seg(taskId)}/cancel`).then((r) => r.data),
 
   setAssignment: (role: string, body: { providerId: string; model: string | null }) =>
     request<unknown>(`/api/runtimes/assignments/${seg(role)}`, { method: "PUT", body }).then((r) => r.data),
