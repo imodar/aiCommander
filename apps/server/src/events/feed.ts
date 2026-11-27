@@ -96,29 +96,62 @@ export class CursorSnapshots {
     }
   }
 
-  /** One encoder per stream connection, so each keeps its own base and deltas stay small. */
-  encoder(projectId: string): (c: Cursor) => string {
+  /**
+   * One encoder per stream connection, so each keeps its own base and deltas stay small.
+   *
+   * `changed` names the one session whose seq moved since the previous call
+   * (or "p" for the project stream). With it the encoder updates its delta in
+   * O(1) instead of rescanning every session, so a replay over many sessions
+   * stays linear (follow-up 2). Without it (first item of a batch, or any
+   * caller that does not know) it rescans and resynchronises.
+   */
+  encoder(projectId: string): CursorEncoder {
     let base: { id: string; s: Record<string, [number, number]> } | null = null;
-    return (c) => {
-      const full = encodeCursor(c);
-      if (full.length <= INLINE_CURSOR_CHARS) return full;
-      const delta = (): Record<string, [number, number]> => {
-        const d: Record<string, [number, number]> = {};
-        for (const [k, v] of Object.entries(c.s)) {
-          const b = base!.s[k];
-          if (!b || b[0] !== v[0] || b[1] !== v[1]) d[k] = v;
-        }
-        return d;
-      };
-      if (base && this.bases.has(base.id)) {
-        const out = b64json("c2.", { b: base.id, p: c.p, s: delta() });
-        if (out.length <= MAX_DELTA_CHARS + 64) return out;
-      }
+    let delta = new Map<string, [number, number]>();
+    let small = true; // whether the full cursor may still fit inline
+    const rebase = (c: Cursor) => {
       base = { id: this.save(projectId, c.s), s: { ...c.s } };
+      delta = new Map();
       return b64json("c2.", { b: base.id, p: c.p, s: {} });
+    };
+    const ref = (c: Cursor) => b64json("c2.", { b: base!.id, p: c.p, s: Object.fromEntries(delta) });
+    return (c, changed) => {
+      if (changed === undefined || small) {
+        const wasSmall = small;
+        const full = encodeCursor(c);
+        if (full.length <= INLINE_CURSOR_CHARS) {
+          small = true;
+          return full;
+        }
+        small = false;
+        // No hint, or the delta was not tracked while the cursor was inline: rescan once.
+        if (changed === undefined || wasSmall || !base || !this.bases.has(base.id)) {
+          if (!base || !this.bases.has(base.id)) return rebase(c);
+          // Resynchronise the delta with a full scan.
+          delta = new Map();
+          for (const [k, v] of Object.entries(c.s)) {
+            const b = base.s[k];
+            if (!b || b[0] !== v[0] || b[1] !== v[1]) delta.set(k, v);
+          }
+          const out = ref(c);
+          return out.length <= MAX_DELTA_CHARS + 64 ? out : rebase(c);
+        }
+      }
+      if (!base || !this.bases.has(base.id)) return rebase(c);
+      if (changed !== "p") {
+        const v = c.s[changed];
+        const b = base.s[changed];
+        if (v && (!b || b[0] !== v[0] || b[1] !== v[1])) delta.set(changed, v);
+        else delta.delete(changed);
+      }
+      // Each entry is about 60 characters once encoded; rebase before the delta outgrows its budget.
+      if (delta.size * 64 > MAX_DELTA_CHARS) return rebase(c);
+      return ref(c);
     };
   }
 }
+
+export type CursorEncoder = (c: Cursor, changed?: string) => string;
 
 /** In-process change notification. Every write path calls notify(projectId) after its commit. */
 export class ChangeBus {
@@ -161,7 +194,60 @@ export interface FeedItem {
 interface Head {
   events: EventEnvelope[];
   i: number;
+  /** The cursor key this stream moves: "p" or its session id. */
+  key: string;
   apply: (c: Cursor, e: EventEnvelope) => void;
+}
+
+/** Min-heap of stream heads by (recordedAt of the next event, stream order): ties keep the old first-stream-wins order. */
+class HeadHeap {
+  private readonly a: Array<{ h: Head; order: number }> = [];
+  get size(): number {
+    return this.a.length;
+  }
+  private less(x: { h: Head; order: number }, y: { h: Head; order: number }): boolean {
+    const ex = x.h.events[x.h.i]!.recordedAt;
+    const ey = y.h.events[y.h.i]!.recordedAt;
+    return ex < ey || (ex === ey && x.order < y.order);
+  }
+  peek() {
+    return this.a[0];
+  }
+  push(v: { h: Head; order: number }): void {
+    this.a.push(v);
+    let i = this.a.length - 1;
+    while (i > 0) {
+      const p = (i - 1) >> 1;
+      if (!this.less(this.a[i]!, this.a[p]!)) break;
+      [this.a[i], this.a[p]] = [this.a[p]!, this.a[i]!];
+      i = p;
+    }
+  }
+  pop(): void {
+    const last = this.a.pop()!;
+    if (this.a.length > 0) {
+      this.a[0] = last;
+      this.down(0);
+    }
+  }
+  /** The top's head advanced: restore heap order. */
+  replaceTop(v: { h: Head; order: number }): void {
+    this.a[0] = v;
+    this.down(0);
+  }
+  private down(i: number): void {
+    const n = this.a.length;
+    for (;;) {
+      const l = 2 * i + 1;
+      const r = l + 1;
+      let m = i;
+      if (l < n && this.less(this.a[l]!, this.a[m]!)) m = l;
+      if (r < n && this.less(this.a[r]!, this.a[m]!)) m = r;
+      if (m === i) return;
+      [this.a[i], this.a[m]] = [this.a[m]!, this.a[i]!];
+      i = m;
+    }
+  }
 }
 
 export class ProjectFeed {
@@ -180,14 +266,15 @@ export class ProjectFeed {
   async collect(
     projectId: ProjectIdT,
     cursor: Cursor,
-    encode: (c: Cursor) => string = encodeCursor,
+    encode: CursorEncoder = encodeCursor,
     perStream = 200,
+    maxItems = 2000,
   ): Promise<{ items: FeedItem[]; more: boolean; cursor: Cursor }> {
     const heads: Head[] = [];
     let more = false;
     const proj = await this.readProject(projectId, cursor.p, perStream);
     if (proj.length === perStream) more = true;
-    heads.push({ events: proj, i: 0, apply: (c, e) => void (c.p = e.seq) });
+    heads.push({ events: proj, i: 0, key: "p", apply: (c, e) => void (c.p = e.seq) });
 
     for (const dir of await this.store.files.listDir(["projects", projectId, "sessions"])) {
       const sid = SessionId.safeParse(dir);
@@ -204,23 +291,29 @@ export class ProjectFeed {
         throw e;
       }
       if (ev.length === perStream || msgs.length === perStream) more = true;
-      heads.push({ events: ev, i: 0, apply: (c, e) => void (c.s[s] = [e.seq, c.s[s]?.[1] ?? 0]) });
-      heads.push({ events: msgs, i: 0, apply: (c, e) => void (c.s[s] = [c.s[s]?.[0] ?? 0, e.seq]) });
+      heads.push({ events: ev, i: 0, key: s, apply: (c, e) => void (c.s[s] = [e.seq, c.s[s]?.[1] ?? 0]) });
+      heads.push({ events: msgs, i: 0, key: s, apply: (c, e) => void (c.s[s] = [c.s[s]?.[0] ?? 0, e.seq]) });
     }
 
+    // k-way merge with a heap: O(events log streams), not O(events x streams).
     const cur: Cursor = { p: cursor.p, s: { ...cursor.s } };
     const items: FeedItem[] = [];
-    for (;;) {
-      let best: Head | null = null;
-      for (const h of heads) {
-        const e = h.events[h.i];
-        if (e && (!best || e.recordedAt < best.events[best.i]!.recordedAt)) best = h;
+    const heap = new HeadHeap();
+    heads.forEach((h, order) => h.events.length > 0 && heap.push({ h, order }));
+    let first = true;
+    while (heap.size > 0) {
+      if (items.length >= maxItems) {
+        more = true; // capped: the caller writes these, then asks again from `cur`
+        break;
       }
-      if (!best) break;
-      const e = best.events[best.i++]!;
-      best.apply(cur, e);
+      const top = heap.peek()!;
+      const e = top.h.events[top.h.i++]!;
+      if (top.h.i < top.h.events.length) heap.replaceTop(top);
+      else heap.pop();
+      top.h.apply(cur, e);
       // Each SSE id is a self-contained resume point.
-      items.push({ event: e, cursor: encode({ p: cur.p, s: { ...cur.s } }) });
+      items.push({ event: e, cursor: first ? encode(cur) : encode(cur, top.h.key) });
+      first = false;
     }
     return { items, more, cursor: cur };
   }

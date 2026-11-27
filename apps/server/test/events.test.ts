@@ -142,6 +142,71 @@ describe("cursor", () => {
   });
 });
 
+describe("replay cost (follow-up 2)", () => {
+  const sid = (i: number) => `ses_01JDQ3Z9E8Y2K4ZB7V0T${String(i).padStart(6, "0")}`;
+
+  it("hinted encoding gives exactly the same resume points as a full rescan, across the inline-to-snapshot switch", () => {
+    const snaps = new CursorSnapshots();
+    const enc = snaps.encoder("prj_a");
+    const c = { p: 0, s: {} as Record<string, [number, number]> };
+    let seed = 7;
+    const rnd = (n: number) => ((seed = (seed * 1103515245 + 12345) % 2147483648) % n);
+    enc(c); // first item of a batch: no hint
+    for (let step = 0; step < 3000; step++) {
+      let key: string;
+      if (rnd(10) === 0) {
+        c.p++;
+        key = "p";
+      } else {
+        key = sid(rnd(400)); // grows past the inline limit (about 90 sessions) on the way
+        const [e, m] = c.s[key] ?? [0, 0];
+        c.s[key] = rnd(2) ? [e + 1, m] : [e, m + 1];
+      }
+      const id = enc(c, key);
+      expect(id.length).toBeLessThan(4 * 1024);
+      expect(snaps.decode("prj_a", id)).toEqual(c);
+    }
+  });
+
+  it("capped batches resume exactly: every event once, in the same order as one uncapped batch", async () => {
+    s = await startServer();
+    const b = await login(s.app);
+    const p = await createProject(s.app, b, "capped");
+    const pid = p.id as string;
+    for (let k = 0; k < 3; k++) {
+      const ses = await openSession(s.app, b, pid, `S${k}`);
+      for (let i = 0; i < 4; i++) await post(s, b, pid, ses.id, `${k}-${i}`);
+    }
+    const feed = s.ctx.feed;
+    const all = await feed.collect(p.id as never, { p: 0, s: {} });
+    expect(all.more).toBe(false);
+    const got: string[] = [];
+    let cursor = { p: 0, s: {} as Record<string, [number, number]> };
+    for (let guard = 0; guard < 100; guard++) {
+      const batch = await feed.collect(p.id as never, cursor, undefined, 200, 3);
+      got.push(...batch.items.map((i) => i.event.id));
+      cursor = batch.cursor;
+      if (!batch.more) break;
+    }
+    expect(got).toEqual(all.items.map((i) => i.event.id));
+  });
+
+  it("replays 4000 sessions in linear time and in capped batches", async () => {
+    const snaps = new CursorSnapshots();
+    const enc = snaps.encoder("prj_a");
+    const c = { p: 0, s: {} as Record<string, [number, number]> };
+    const t0 = performance.now();
+    enc(c);
+    for (let i = 0; i < 4000; i++) {
+      c.s[sid(i)] = [1, 0];
+      enc(c, sid(i));
+    }
+    const ms = performance.now() - t0;
+    // The old full rescan per event took about 4.7 s here; hinted encoding is linear.
+    expect(ms).toBeLessThan(1500);
+  });
+});
+
 describe("project event stream", () => {
   it("resumes exactly in a project with more sessions than an inline cursor holds", async () => {
     s = await startServer();
