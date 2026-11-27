@@ -42,6 +42,7 @@ export function navItems(pid: string | undefined): NavGroup[] {
         { to: `${p}/brain`, icon: "menu_book", label: "Project Brain", short: "Brain", needsProject: true },
         { to: `${p}/instructions`, icon: "rule", label: "Effective Instructions", short: "Instructions", needsProject: true },
         { to: `${p}/agents`, icon: "smart_toy", label: "Agent Studio", short: "Agents", needsProject: true },
+        { to: `${p}/team`, icon: "checklist", label: "Team & tasks", short: "Tasks", needsProject: true },
       ],
     },
     {

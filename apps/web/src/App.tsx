@@ -14,6 +14,7 @@ import { ImportWizard } from "./routes/ImportWizard";
 import { Instructions } from "./routes/Instructions";
 import { More } from "./routes/More";
 import { AgentDetail, AgentStudio } from "./routes/AgentStudio";
+import { TeamTasks } from "./routes/TeamTasks";
 import { Analytics } from "./routes/Analytics";
 import { Approvals } from "./routes/Approvals";
 import { Endpoints } from "./routes/Endpoints";
@@ -85,6 +86,7 @@ export function AppRoutes() {
           <Route path="brain" element={<Suspense fallback={<Loading />}><Brain /></Suspense>} />
           <Route path="brain/:docId" element={<Suspense fallback={<Loading />}><Brain /></Suspense>} />
           <Route path="setup" element={<ProjectSetup />} />
+          <Route path="team" element={<TeamTasks />} />
           <Route path="steering" element={<Suspense fallback={<Loading />}><Steering /></Suspense>} />
           <Route path="steering/:docId" element={<Suspense fallback={<Loading />}><Steering /></Suspense>} />
         </Route>

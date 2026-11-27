@@ -60,6 +60,17 @@ export interface RelayOptions {
     /** Keeps one short fact in the project memory. Resolves false when it was not stored. */
     remember(projectId: ProjectId, note: string, by: string): Promise<boolean>;
   };
+  /**
+   * The project's member accounts. `briefFor` is told to the orchestrator before its request (empty =
+   * no members); the outcomes it carries (`reportIds`) are marked heard with `markReported` only once
+   * the orchestrator really answered with it. `fromOrchestrator` takes the tasks its answer assigned
+   * and returns the answer without them.
+   */
+  tasks?: {
+    briefFor(projectId: ProjectId): Promise<{ text: string; reportIds: string[] }>;
+    markReported(projectId: ProjectId, ids: string[]): Promise<void>;
+    fromOrchestrator(projectId: ProjectId, sessionId: SessionId, correlationId: CorrelationId, text: string): Promise<{ text: string }>;
+  };
 }
 
 export type RelayOutcome =
@@ -133,6 +144,7 @@ export class Relay {
   private readonly projectAgents: RelayOptions["projectAgents"];
   private readonly workspaceFor: RelayOptions["workspaceFor"];
   private readonly steering: RelayOptions["steering"];
+  private readonly tasks: RelayOptions["tasks"];
 
   constructor(
     private readonly store: CommanderStore,
@@ -145,6 +157,7 @@ export class Relay {
     this.projectAgents = opts.projectAgents;
     this.workspaceFor = opts.workspaceFor;
     this.steering = opts.steering;
+    this.tasks = opts.tasks;
   }
 
   status() {
@@ -313,7 +326,11 @@ export class Relay {
     const ctx = await this.orchestratorContext(projectId, sessionId, orchestrator.runtime, label, place?.key ?? DEFAULT_WORKSPACE, steer, !!place?.workspace.existingSession);
     // Context never pushes the request itself out of the message.
     const limit = MAX_INLINE_TEXT_BYTES - 64;
-    const prefix = textBytes(ctx.prefix) <= limit / 2 ? ctx.prefix : "";
+    // The project's member accounts and the task outcomes the orchestrator has not heard yet.
+    const brief = (await this.tasks?.briefFor(projectId).catch(() => null)) ?? { text: "", reportIds: [] };
+    const teamText = brief.text && textBytes(brief.text) <= limit / 4 ? `${brief.text}\n\n` : "";
+    const prefix = textBytes(ctx.prefix + teamText) <= limit / 2 ? ctx.prefix + teamText : textBytes(ctx.prefix) <= limit / 2 ? ctx.prefix : "";
+    const reportedIds = teamText && prefix.endsWith(teamText) ? brief.reportIds : [];
     const question = prefix + fitInline(rawQuestion, limit - textBytes(prefix));
     const { message: instruction } = await this.store.appendMessage(projectId, sessionId, {
       sender: ACTORS.advisor,
@@ -397,9 +414,20 @@ export class Relay {
       if (res.text) await this.reply(projectId, sessionId, correlationId, res.text, delegated(res));
       return `The orchestrator request failed: ${why}${res.text ? `\nPartial output:\n${res.text}` : ""}`;
     }
-    await this.reply(projectId, sessionId, correlationId, res.text || "(no text)", delegated(res));
+    // The outcomes in its brief were heard.
+    if (reportedIds.length) await this.tasks?.markReported(projectId, reportedIds).catch(() => undefined);
+    // Tasks the orchestrator assigned to member accounts: Commander creates and runs them.
+    let text = res.text;
+    if (this.tasks && text.includes("<commander-tasks>")) {
+      try {
+        text = (await this.tasks.fromOrchestrator(projectId, sessionId, correlationId, text)).text;
+      } catch (e) {
+        text = `${text}\n\n[Commander could not take the assigned tasks: ${e instanceof Error ? redactError(e.message).slice(0, 200) : "unknown error"}]`;
+      }
+    }
+    await this.reply(projectId, sessionId, correlationId, text || "(no text)", delegated(res));
     await this.store.setDeliveryState(projectId, sessionId, instruction.id, "delivered", ACTORS.orchestrator, `turns=${res.numTurns ?? "?"} tools=${res.toolUses.length}`);
-    return res.text || "(the orchestrator returned no text)";
+    return text || "(the orchestrator returned no text)";
   }
 
   /**

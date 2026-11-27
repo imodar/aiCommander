@@ -4,6 +4,7 @@ import { Link } from "react-router-dom";
 import { ApiRequestError } from "../api/client";
 import { api } from "../api/endpoints";
 import { Badge, Button, Card, Icon, PageHeader } from "../components/ui";
+import { AgentsChoice } from "../components/Team";
 import { slugify } from "./Projects";
 
 /*
@@ -17,9 +18,10 @@ interface BrainSummary {
   skipped: { path: string; reason: string }[];
 }
 
-type Step = "details" | "import" | "review" | "done";
+type Step = "details" | "agents" | "import" | "review" | "done";
 const STEPS: { id: Step; label: string }[] = [
   { id: "details", label: "Project details" },
+  { id: "agents", label: "Agents" },
   { id: "import", label: "Import instructions" },
   { id: "review", label: "Review" },
   { id: "done", label: "Open" },
@@ -57,10 +59,11 @@ export function ImportWizard() {
         <Details
           onCreated={(p) => {
             setProject(p);
-            setStep("import");
+            setStep("agents");
           }}
         />
       )}
+      {step === "agents" && project && <AgentsStep project={project} onNext={() => setStep("import")} />}
       {step === "import" && project && (
         <ImportStep
           project={project}
@@ -74,7 +77,12 @@ export function ImportWizard() {
           onSkip={() => setStep("done")}
         />
       )}
-      {step === "review" && project && brain && <Review project={project} brain={brain} onNext={() => setStep("done")} />}
+      {step === "review" && project && brain && (
+        <div className="flex flex-col gap-gutter-md">
+          <Review project={project} brain={brain} onNext={() => setStep("done")} />
+          {brain.documents.some((d) => d.kind === "agent") && <AgentsChoice projectId={project.id} compact />}
+        </div>
+      )}
       {step === "done" && project && <Done project={project} />}
     </div>
   );
@@ -138,6 +146,41 @@ function Details({ onCreated }: { onCreated: (p: Project) => void }) {
           </Button>
         </div>
       </form>
+    </Card>
+  );
+}
+
+/** With or without agents: "with" attaches the central agents. A later import that finds the project's own asks again. */
+function AgentsStep({ project, onNext }: { project: Project; onNext: () => void }) {
+  const [busy, setBusy] = useState<"central" | "none" | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  async function pick(mode: "central" | "none") {
+    setBusy(mode);
+    setError(null);
+    try {
+      await api.setAgentsMode(project.id, mode);
+      onNext();
+    } catch (e) {
+      setError(errText(e));
+    } finally {
+      setBusy(null);
+    }
+  }
+  return (
+    <Card className="p-gutter-lg flex flex-col gap-gutter-md">
+      <p className="font-body text-body-md">Should agents work on <strong>{project.name}</strong>?</p>
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-gutter-sm">
+        <button type="button" disabled={busy !== null} onClick={() => void pick("central")} className="press text-start rounded-2xl p-gutter-md border border-primary bg-primary-container text-on-primary-container flex flex-col gap-gutter-xs disabled:opacity-60">
+          <span className="font-title text-title-sm">With the central agents</span>
+          <span className="font-body text-body-sm">The agents in Commander's central library (and your team members) work on this project. If its files bring agents of their own, you will be asked which set to use.</span>
+        </button>
+        <button type="button" disabled={busy !== null} onClick={() => void pick("none")} className="press text-start rounded-2xl p-gutter-md border border-outline-variant bg-surface hover:bg-surface-container flex flex-col gap-gutter-xs disabled:opacity-60">
+          <span className="font-title text-title-sm">Without agents</span>
+          <span className="font-body text-body-sm">The orchestrator works alone. You can change this any time on Agent Studio.</span>
+        </button>
+      </div>
+      <p className="font-body text-body-sm text-on-surface-variant">Member accounts (several sign-ins splitting the work) are set on Team & tasks after the project is created.</p>
+      {error && <p role="alert" className="font-body text-body-sm text-error">{error}</p>}
     </Card>
   );
 }
@@ -248,11 +291,12 @@ function Done({ project }: { project: Project }) {
   return (
     <Card className="p-gutter-lg flex flex-col gap-gutter-md">
       <p className="font-body text-body-md">
-        <strong>{project.name}</strong> is ready. Agent assignment and environment setup are not connected yet.
+        <strong>{project.name}</strong> is ready. Set where its code lives in Project setup, and its member accounts in Team & tasks.
       </p>
       <div className="flex flex-wrap justify-end gap-gutter-sm">
         <Link to={`${p}/instructions`} className="press px-gutter-lg py-2 rounded-full font-label text-label-md hover:bg-surface-container">Effective instructions</Link>
         <Link to={`${p}/setup`} className="press px-gutter-lg py-2 rounded-full font-label text-label-md hover:bg-surface-container">Set its work location and repository</Link>
+        <Link to={`${p}/team`} className="press px-gutter-lg py-2 rounded-full font-label text-label-md hover:bg-surface-container">Team & tasks</Link>
         <Link to={`${p}/chat`} className="press px-gutter-lg py-2 rounded-full font-label text-label-md bg-primary text-on-primary">Open Command Room</Link>
       </div>
     </Card>

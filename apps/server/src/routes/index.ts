@@ -17,7 +17,8 @@ import { canAccessProject } from "../auth/principals";
 import { MAX_CURSOR_CHARS } from "../events/feed";
 import { serveProjectEvents } from "../events/sse";
 import { fromStore, HttpError } from "../http/errors";
-import { ACTORS, RelayBusyError } from "@aicommander/relay";
+import { ACTORS, fitInline, RelayBusyError } from "@aicommander/relay";
+import { commandOf } from "../team/commands";
 import type { ActorRef, Message } from "@aicommander/contracts";
 import type { FastifyReply } from "fastify";
 
@@ -126,6 +127,20 @@ export function registerApiRoutes(app: FastifyInstance, ctx: AppContext): void {
     const body = AppendMessageRequest.parse(req.body);
     // "system" messages are platform notices; only the owner may author one over HTTP.
     if (body.kind === "system" && p.actor.kind !== "owner") throw new HttpError(403, "forbidden", "system messages are owner-only");
+    // Commander's own chat commands: answered here, from what Commander knows, with no model call.
+    const command = p.actor.kind === "owner" && body.kind === "chat" && body.content.type === "text" && ctx.commands ? commandOf(body.content.text) : null;
+    if (command && ctx.commands) {
+      const session = await store.getSession(pid, sid);
+      if (session?.status === "open") {
+        const res = await store.appendMessage(pid, sid, { ...body, sender: p.actor });
+        if (!res.duplicate) {
+          const text = await ctx.commands.run(pid, command).catch((e: unknown) => `Commander could not answer /${command}: ${e instanceof Error ? e.message.slice(0, 300) : "unknown error"}`);
+          await store.appendMessage(pid, sid, { sender: ACTORS.relay, recipients: [], kind: "system", content: { type: "text", text: fitInline(text) }, ...(res.message.correlationId ? { correlationId: res.message.correlationId } : {}) });
+          bus.notify(pid);
+        }
+        return reply.status(res.duplicate ? 200 : 201).send(res.message);
+      }
+    }
     if (ctx.relay && p.actor.kind === "owner" && body.kind === "chat" && body.content.type === "text" && addressedToAdvisor(body.recipients)) {
       // Emergency pause (Backup & Recovery): no new advisor/orchestrator runs. A run already in progress finishes and records its result.
       if (ctx.writePause.paused) {

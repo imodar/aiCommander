@@ -31,6 +31,8 @@ export const SecurityEventType = z.enum([
   "brain.imported",
   "workspace.changed",
   "steering.changed",
+  "team.changed",
+  "task.dispatched",
   "github.binding_changed",
   "monitoring.server_added",
   "monitoring.server_removed",

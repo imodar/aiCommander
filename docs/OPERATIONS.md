@@ -14,6 +14,7 @@ be observed is returned as `null` and shown as Unknown.
 | `AICOMMANDER_BACKUP_KEEP` | `14` | Newest backups kept; older ones are deleted after each new backup. |
 | `AICOMMANDER_BACKUP_INTERVAL_HOURS` | `24` | Automatic backup interval. `0` turns the schedule off. The first automatic backup runs one minute after start when none exists. |
 | `AICOMMANDER_ENDPOINT_PROBE_SECONDS` | `60` | Endpoint health poll interval. `0` probes only on demand. |
+| `AICOMMANDER_MAX_PARALLEL_TASKS` | `8` | Member task sessions running at once on this server, all projects together (1-64). Each member also has its own limit on Team & tasks. |
 
 ## Security log and audit
 
