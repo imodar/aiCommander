@@ -72,7 +72,9 @@ describe("ClaudeCliAdvisor", () => {
   it("uses its own runtime name, separate from the orchestrator's binding", () => {
     const s = new ClaudeCliAdvisor({ workdir: dir }).status();
     expect(s).toMatchObject({ runtime: "claude-advisor", state: "ready", model: "local Claude Code advisor (CLI default model)" });
-    expect(new ClaudeCliAdvisor({}).status()).toMatchObject({ state: "not_configured", reason: "missing CLAUDE_ADVISOR_WORKDIR" });
+    // It has no tools, so it needs no project folder: without one it works from an empty private folder.
+    expect(new ClaudeCliAdvisor({}).status()).toMatchObject({ state: "ready" });
+    expect(new ClaudeCliAdvisor({ workdir: "/nonexistent/aic" }).status()).toMatchObject({ state: "not_configured", reason: "missing CLAUDE_ADVISOR_WORKDIR (not a directory)" });
   });
 
   it("stops before another turn when the session is closed meanwhile, or a cancel lands during the check", async () => {

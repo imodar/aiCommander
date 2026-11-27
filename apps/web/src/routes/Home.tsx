@@ -124,6 +124,7 @@ export function Home() {
                         <Link to={`/p/${encodeURIComponent(p.id)}/sessions`}><Button className="py-1">Sessions</Button></Link>
                         <Link to={`/p/${encodeURIComponent(p.id)}/brain`}><Button className="py-1">Brain</Button></Link>
                         <Link to={`/p/${encodeURIComponent(p.id)}/ops`}><Button className="py-1">Live Ops</Button></Link>
+                        <Link to={`/p/${encodeURIComponent(p.id)}/setup`}><Button className="py-1">Setup</Button></Link>
                       </div>
                     </Card>
                   </li>

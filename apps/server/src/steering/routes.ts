@@ -5,7 +5,9 @@ import { canAccessProject } from "../auth/principals";
 import { fromStore, HttpError } from "../http/errors";
 
 /*
- * Project steering API. Reading follows project access (read scope); writing is owner only.
+ * Project steering API, owner only: these are the owner's own notes, and a document that is
+ * not shared with the agents is for the owner's eyes alone. Agents get the shared ones through
+ * the relay, never through this API.
  *
  * GET    /api/projects/:pid/steering            documents + what the agents receive
  * GET    /api/projects/:pid/steering/:docId     one document
@@ -32,12 +34,12 @@ export function registerSteering(app: FastifyInstance, ctx: AppContext): void {
   };
 
   app.get("/api/projects/:pid/steering", async (req) => {
-    ctx.requireScope(req, "read");
+    ctx.requireScope(req, "admin");
     return fromStore(await ctx.steering.view(await project(req)));
   });
 
   app.get("/api/projects/:pid/steering/:docId", async (req) => {
-    ctx.requireScope(req, "read");
+    ctx.requireScope(req, "admin");
     const doc = await ctx.steering.get(await project(req), docOf(req));
     if (!doc) throw new HttpError(404, "not_found", "steering document not found");
     return fromStore(doc);

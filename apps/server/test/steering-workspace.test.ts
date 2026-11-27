@@ -77,12 +77,15 @@ describe("project steering", () => {
     expect((await readdir(dir)).sort()).toEqual(["index.json", "memory.md", "release-plan.md"]);
     expect(await readFile(path.join(dir, "memory.md"), "utf8")).toBe("Deploys happen from the release branch.");
 
-    // Built-ins stay; other documents can be removed. Reading needs project access, writing the owner.
+    // Built-ins stay; other documents can be removed. Reading and writing are the owner's only.
     expect((await s.app.inject({ method: "DELETE", url: `${url}/memory`, headers: b.headers() })).statusCode).toBe(409);
     expect((await s.app.inject({ method: "DELETE", url: `${url}/release-plan`, headers: b.headers() })).statusCode).toBe(204);
     expect((await readdir(dir)).sort()).toEqual(["index.json", "memory.md"]);
     const bearer = { authorization: `Bearer ${s.tokens.reader}`, "content-type": "application/json" };
-    expect((await s.app.inject({ method: "GET", url, headers: bearer })).statusCode).toBe(200);
+    // The owner's notes are not readable with a service token, even one that may read the project.
+    expect((await s.app.inject({ method: "GET", url, headers: bearer })).statusCode).toBe(403);
+    expect((await s.app.inject({ method: "GET", url: `${url}/memory`, headers: bearer })).statusCode).toBe(403);
+    expect((await s.app.inject({ method: "GET", url: `/api/projects/${p.id}/workspace`, headers: bearer })).statusCode).toBe(403);
     expect((await s.app.inject({ method: "PUT", url: `${url}/memory`, headers: bearer, payload: { markdown: "x" } })).statusCode).toBe(403);
     expect((await s.app.inject({ method: "GET", url: `${url}/..%2Fsecrets`, headers: b.headers() })).statusCode).toBe(400);
 

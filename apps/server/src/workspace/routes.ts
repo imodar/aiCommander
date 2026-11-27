@@ -5,7 +5,7 @@ import { canAccessProject } from "../auth/principals";
 import { fromStore, HttpError } from "../http/errors";
 
 /*
- * Project work location API. Reading follows project access; changing and testing are owner only.
+ * Project work location API, owner only (it names folders and servers).
  *
  * GET  /api/projects/:pid/workspace        the setting and where the orchestrator runs right now
  * PUT  /api/projects/:pid/workspace        set it (location, access, allowed commands)
@@ -21,7 +21,7 @@ export function registerWorkspace(app: FastifyInstance, ctx: AppContext): void {
   };
 
   app.get("/api/projects/:pid/workspace", async (req) => {
-    ctx.requireScope(req, "read");
+    ctx.requireScope(req, "admin");
     return fromStore(await ctx.workspace.view(await project(req)));
   });
 

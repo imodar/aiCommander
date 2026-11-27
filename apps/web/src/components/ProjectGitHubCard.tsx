@@ -114,7 +114,7 @@ export function ProjectGitHubCard({ projectId }: { projectId: string }) {
 
   const eff = view?.effective ?? null;
   return (
-    <Card aria-label="GitHub repository">
+    <Card aria-label="GitHub repository" className="p-gutter-lg flex flex-col gap-gutter-sm min-w-0">
       <div className="flex items-center justify-between gap-gutter-sm flex-wrap">
         <h3 className="font-headline text-title-md flex items-center gap-gutter-xs">
           <Icon name="merge" /> GitHub repository

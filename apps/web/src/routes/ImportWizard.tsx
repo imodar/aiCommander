@@ -252,6 +252,7 @@ function Done({ project }: { project: Project }) {
       </p>
       <div className="flex flex-wrap justify-end gap-gutter-sm">
         <Link to={`${p}/instructions`} className="press px-gutter-lg py-2 rounded-full font-label text-label-md hover:bg-surface-container">Effective instructions</Link>
+        <Link to={`${p}/setup`} className="press px-gutter-lg py-2 rounded-full font-label text-label-md hover:bg-surface-container">Set its work location and repository</Link>
         <Link to={`${p}/chat`} className="press px-gutter-lg py-2 rounded-full font-label text-label-md bg-primary text-on-primary">Open Command Room</Link>
       </div>
     </Card>

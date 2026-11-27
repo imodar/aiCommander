@@ -159,7 +159,7 @@ function WorkLocation({ projectId }: { projectId: string }) {
               <span>
                 Work mode
                 <span className="block text-on-surface-variant">
-                  It may also edit files inside that folder and run only the commands you list. Anything else is denied.
+                  It may also edit files inside that folder and run only the commands you list, with the rights of the user Claude Code runs as there. Anything else is denied.
                   {!view.writesEnabled && " Switched off on this server (its operator sets AICOMMANDER_ORCHESTRATOR_WRITES=1)."}
                 </span>
               </span>

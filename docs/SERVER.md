@@ -201,12 +201,12 @@ What one process serves:
 
 | Route | Scope | What |
 |---|---|---|
-| `GET /api/projects/:pid/steering` | read | The project's steering documents and what the agents receive right now (documents, characters, fingerprint) |
-| `GET /api/projects/:pid/steering/:docId` | read | One document `{meta, markdown}` |
+| `GET /api/projects/:pid/steering` | owner | The project's steering documents and what the agents receive right now (documents, characters, fingerprint) |
+| `GET /api/projects/:pid/steering/:docId` | owner | One document `{meta, markdown}` |
 | `POST /api/projects/:pid/steering` | owner | New document `{title, kind, markdown?, shareWithAgents?}` |
 | `PUT /api/projects/:pid/steering/:docId` | owner | Edit; `ifUpdatedAt` refuses to overwrite a newer version (409) |
 | `DELETE /api/projects/:pid/steering/:docId` | owner | Remove (the two built-in documents stay) |
-| `GET /api/projects/:pid/workspace` | read | The work location setting, where the orchestrator runs right now, whether work mode is allowed on this server, and the allowed local folders |
+| `GET /api/projects/:pid/workspace` | owner | The work location setting, where the orchestrator runs right now, whether work mode is allowed on this server, and the allowed local folders |
 | `PUT /api/projects/:pid/workspace` | owner | `{location: {kind: "none"} \| {kind: "local", path} \| {kind: "ssh", destination, port?, path, claudePath?}, access: "read" \| "write", allowedCommands: []}` |
 | `POST /api/projects/:pid/workspace/test` | owner | Checks the location step by step (connection, folder, git checkout, `claude --version`). Changes nothing |
 

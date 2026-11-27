@@ -1,3 +1,6 @@
+import { mkdtempSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import type { AdapterStatus, Advisor, AdvisorRequest, AdvisorResult } from "./adapters";
 import { ClaudeCliOrchestrator, type SpawnFn } from "./claude-cli-orchestrator";
 import { ADVISOR_OUTPUT_SCHEMA, parseDecision, PROTOCOL, transcript } from "./codex-advisor";
@@ -38,6 +41,13 @@ const ADVISOR_SYSTEM = [
   "Always reply through the structured output format you are given.",
 ].join("\n");
 
+let ownFolder: string | undefined;
+/** One empty 0700 folder per process for advisors that were given none. */
+function emptyFolder(): string {
+  ownFolder ??= mkdtempSync(path.join(os.tmpdir(), "aic-advisor-"));
+  return ownFolder;
+}
+
 export class ClaudeCliAdvisor implements Advisor {
   readonly runtime = "claude-advisor";
   private readonly cli: ClaudeCliOrchestrator;
@@ -51,7 +61,8 @@ export class ClaudeCliAdvisor implements Advisor {
     this.label = config.model ?? "CLI default model";
     this.cli = new ClaudeCliOrchestrator(
       {
-        workdir: config.workdir,
+        // The advisor has no tools, so it needs no project folder: without one it gets an empty private folder.
+        workdir: config.workdir ?? emptyFolder(),
         claudePath: config.claudePath,
         model: config.model,
         // One model reply plus the StructuredOutput call, with room for one retry.

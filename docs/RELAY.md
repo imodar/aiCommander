@@ -192,6 +192,8 @@ folder (`--permission-mode acceptEdits`), and Bash only for the command prefixes
 listed (`--allowedTools "Bash(<prefix>:*)"`). Anything else needs a prompt that a headless run
 cannot answer, so it is denied (verified against the real CLI 2.1.332: an edit inside the folder
 succeeded, a write outside it was denied, a listed command ran, an unlisted one was denied).
+A listed command runs with the rights of the user Claude Code runs as in that place, so a prefix
+like `npm test` runs whatever the repository's scripts say: list only what you would run yourself.
 Work mode needs both `AICOMMANDER_ORCHESTRATOR_WRITES=1` on the server and "work mode" on the
 project. The emergency stop (Backup & Recovery) turns every project back to read-only while it is
 on. The API-key orchestrator (`anthropic-api`) is read-only and local only; it says so plainly.
