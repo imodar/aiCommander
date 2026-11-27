@@ -249,6 +249,8 @@ export interface ReadinessInputs {
   /** true = backups are on the same filesystem as the data; null = could not tell. */
   backupsOnDataDisk: boolean | null;
   backupRoot: string;
+  /** AICOMMANDER_ORCHESTRATOR_WRITES: projects in work mode may edit files and run allowed commands. */
+  orchestratorWrites?: boolean;
 }
 
 const isLoopback = (host: string) => /^(127\.\d+\.\d+\.\d+|::1|localhost)$/.test(host);
@@ -275,6 +277,9 @@ export function readinessAlerts(i: ReadinessInputs): SecurityAlert[] {
     add("backup-disk", local ? "info" : "warning", "Backups are on the same disk as the data", `Backups in ${i.backupRoot} are lost with that disk. Point AICOMMANDER_BACKUP_ROOT at another disk or copy them off the server.`);
   } else if (i.backupsOnDataDisk === null) {
     add("backup-disk", "info", "Backup disk is Unknown", `Could not tell whether ${i.backupRoot} is on the same disk as the data.`);
+  }
+  if (i.orchestratorWrites) {
+    add("orchestrator-writes", "info", "Work mode is allowed on this server", "Projects switched to work mode let the orchestrator edit files and run their allowed commands. An allowed command that runs project scripts (npm test, make, git hooks) runs whatever those scripts contain, so treat it as shell access for that folder's OS user.");
   }
   if (!local && i.trustProxy === false) {
     add("proxy", "warning", "Listening on another address without proxy settings", `Commander listens on ${i.host} and AICOMMANDER_TRUST_PROXY is off. Behind a reverse proxy, every client then shares one address for sign-in limits and audit. Set it to the proxy hop count.`);

@@ -153,6 +153,7 @@ export function registerOps(app: FastifyInstance, ctx: AppContext, deps: OpsDeps
       secretsDirConfigured: Boolean(ctx.config.secretsDir),
       backupsOnDataDisk: await sameDisk(ctx.config.dataRoot, recovery.opts.backupRoot),
       backupRoot: recovery.opts.backupRoot,
+      orchestratorWrites: ctx.config.orchestratorWrites ?? false,
     });
     return observed([...alerts, ...ready], "filestore");
   });

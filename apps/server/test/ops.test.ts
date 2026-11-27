@@ -1,6 +1,6 @@
 import http from "node:http";
 import type { AddressInfo } from "node:net";
-import { appendFile, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { CommanderStore } from "@aicommander/filestore";
 import { afterEach, describe, expect, it } from "vitest";
@@ -138,6 +138,9 @@ describe("backup, verify and restore", () => {
     const a = await createProject(t.app, b, "kept");
     const ses = await openSession(t.app, b, a.id);
     await say(t, b, a.id, ses.id, "before backup");
+    const settingsFile = path.join(t.ctx.config.dataRoot, "settings", "github-bindings.json");
+    await mkdir(path.dirname(settingsFile), { recursive: true, mode: 0o700 });
+    await writeFile(settingsFile, '{"before":true}');
 
     const v = (await t.app.inject({ method: "POST", url: "/api/recovery/verify", headers: b.headers() })).json();
     expect(v.ok).toBe(true);
@@ -153,6 +156,7 @@ describe("backup, verify and restore", () => {
 
     // Data written after the backup.
     await createProject(t.app, b, "after-backup");
+    await writeFile(settingsFile, '{"after":true}');
 
     expect((await t.app.inject({ method: "POST", url: `/api/recovery/backups/${bk.id}/restore`, headers: b.headers(), payload: { confirm: "nope" } })).statusCode).toBe(400);
     const staged = (await t.app.inject({ method: "POST", url: `/api/recovery/backups/${bk.id}/restore`, headers: b.headers(), payload: { confirm: bk.id } })).json();
@@ -179,9 +183,33 @@ describe("backup, verify and restore", () => {
       } finally {
         await reopened.close();
       }
-      // The previous data was moved aside, not deleted.
+      // The previous data was moved aside, not deleted. Owner settings come back with the backup.
       expect(await readdir(path.join(dataRoot, applied!.previousDataKeptAt, "projects"))).toHaveLength(2);
+      expect(await readFile(settingsFile, "utf8")).toBe('{"before":true}');
+      expect(await readFile(path.join(dataRoot, applied!.previousDataKeptAt, "settings", "github-bindings.json"), "utf8")).toBe('{"after":true}');
       expect(await applyPendingRestore(dataRoot, backupRoot, { allowUntrustedFilesystem: true })).toBeNull();
+    } finally {
+      await rm(t.root, { recursive: true, force: true });
+    }
+  });
+
+  it("restoring a backup without owner settings keeps the current settings", async () => {
+    const t = await start();
+    const b = await login(t.app);
+    await createProject(t.app, b, "no-settings");
+    const bk = (await t.app.inject({ method: "POST", url: "/api/recovery/backups", headers: b.headers() })).json();
+    const settingsFile = path.join(t.ctx.config.dataRoot, "settings", "accounts.json");
+    await mkdir(path.dirname(settingsFile), { recursive: true, mode: 0o700 });
+    await writeFile(settingsFile, '{"accounts":"current"}');
+    expect((await t.app.inject({ method: "POST", url: `/api/recovery/backups/${bk.id}/restore`, headers: b.headers(), payload: { confirm: bk.id } })).statusCode).toBe(200);
+    const dataRoot = t.ctx.config.dataRoot;
+    const backupRoot = recovery.opts.backupRoot;
+    await t.app.close();
+    await t.store.close();
+    s = null;
+    try {
+      expect((await applyPendingRestore(dataRoot, backupRoot, { allowUntrustedFilesystem: true }))?.backupId).toBe(bk.id);
+      expect(await readFile(settingsFile, "utf8")).toBe('{"accounts":"current"}');
     } finally {
       await rm(t.root, { recursive: true, force: true });
     }
@@ -311,5 +339,6 @@ describe("production readiness checks", () => {
     const remote = readinessAlerts({ ...base, host: "0.0.0.0", secureCookies: false, secretsDirConfigured: false, backupsOnDataDisk: true, trustProxy: false });
     expect(remote.map((a) => [a.id, a.severity])).toEqual([["ready.cookies", "critical"], ["ready.secrets", "warning"], ["ready.backup-disk", "warning"], ["ready.proxy", "warning"]]);
     expect(readinessAlerts({ ...base, backupsOnDataDisk: null })[0]).toMatchObject({ id: "ready.backup-disk", title: "Backup disk is Unknown" });
+    expect(readinessAlerts({ ...base, orchestratorWrites: true }).map((a) => a.id)).toEqual(["ready.orchestrator-writes"]);
   });
 });

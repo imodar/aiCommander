@@ -60,10 +60,15 @@ running outside Commander. In-process code that writes for an agent must check
 - **Verify** (`POST /api/recovery/verify`) re-reads every event log and the
   security log from disk and checks line format, SHA-256, sequence and schema.
   Read-only; it never repairs.
-- **Backup** (`POST /api/recovery/backups`) copies projects, the security log,
-  controls and the endpoint registry into `<backup root>/bkp-<UTC time>/`,
-  holding the store's own per-project and per-session locks while copying, and
-  writes `manifest.json` with a SHA-256 per file.
+- **Backup** (`POST /api/recovery/backups`) copies projects (with their
+  steering files and work-location settings), the security log, controls, the
+  endpoint registry and the owner's settings (`settings/`: account metadata,
+  GitHub bindings, MCP servers, monitored servers, runtime choices) into
+  `<backup root>/bkp-<UTC time>/`, holding the store's own per-project and
+  per-session locks while copying, and writes `manifest.json` with a SHA-256
+  per file. Secrets in the secret store and the MCP OAuth grants are not
+  included, so a restore never brings back a revoked grant. Restoring a backup
+  made before `settings/` was included leaves the current settings as they are.
 - **Dry-run** (`POST /api/recovery/backups/:id/dry-run`) checks every checksum,
   then copies the backup to a temporary directory and opens it as a store
   (full verification and replay) to report projects, sessions and messages.

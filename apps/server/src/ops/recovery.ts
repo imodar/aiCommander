@@ -40,7 +40,14 @@ const MANIFEST = "manifest.json";
 const PENDING = ["system", "controls", "restore-pending.json"];
 const LAST_RESTORE = ["system", "controls", "last-restore.json"];
 /** Top-level entries (relative to the data root) a backup contains. */
-const BACKED_UP = ["projects", "system/audit", "system/controls", "system/endpoints.json"];
+const BACKED_UP = ["projects", "system/audit", "system/controls", "system/endpoints.json", "settings"];
+/**
+ * Entries that older backups do not have. A restore replaces one only when the backup holds it, so
+ * restoring an older backup never empties the owner's accounts, GitHub bindings, MCP servers,
+ * monitored servers or runtime choices. (The MCP OAuth grants in system/mcp are deliberately not
+ * backed up: a restore must never bring back a grant that was revoked since.)
+ */
+const ONLY_IF_IN_BACKUP = new Set(["settings"]);
 
 type BackupBy = z.infer<typeof BackupManifest>["reason"];
 
@@ -308,6 +315,10 @@ export class RecoveryService {
       await mutex.run("security-log", () => copy(path.join("system", "audit")));
       await copy(path.join("system", "controls"));
       await mutex.run("endpoints", () => copy(path.join("system", "endpoints.json")));
+      // Owner settings (account metadata, GitHub bindings, MCP servers, monitored servers, runtime
+      // choices). Each file is replaced atomically, so a copy reads one whole version. Secrets live
+      // in the secret store outside the data root and are not part of a backup.
+      await copy("settings");
       const manifest: BackupManifest = {
         schemaVersion: 1,
         id,
@@ -522,6 +533,7 @@ export async function applyPendingRestore(dataRoot: string, backupRoot: string, 
     const aside = path.join(root, "system", "restore-previous", stamp);
     await mkdir(aside, { recursive: true, mode: 0o700 });
     for (const rel of BACKED_UP) {
+      if (ONLY_IF_IN_BACKUP.has(rel) && ![...contents.keys()].some((f) => f.startsWith(`${rel}/`))) continue;
       const from = path.join(root, rel);
       if (!(await lstat(from).catch(() => null))) continue;
       const to = path.join(aside, rel);
