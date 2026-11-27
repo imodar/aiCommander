@@ -340,6 +340,8 @@ describe("what is already in the project's folder", () => {
     const again = (await s.app.inject({ method: "GET", url: `/api/projects/${p.id}/workspace/discover`, headers: b.headers() })).json();
     expect(again.lastImport.documents).toBe(chosen.length);
     expect(again.found.find((f: { path: string }) => f.path === "CLAUDE.md").imported).toBe(true);
+    // The orchestrator is told where the project's own instructions are (Claude Code does not load them for it).
+    expect((await s.ctx.steering.agentContext(p.id as never)).text).toContain("The project's own instructions are in CLAUDE.md at the root of the work folder");
     // Nothing in the folder changed.
     expect((await git("status", "--porcelain", "--ignored")).stdout).toBe(before);
   });
