@@ -2,7 +2,7 @@ import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { parseLoginOutput } from "../src/accounts/service";
+import { loginFailureReason, parseLoginOutput } from "../src/accounts/service";
 import { SecretVault } from "../src/accounts/vault";
 import { login, servicePrincipal, startServer, type TestServer } from "./helpers";
 
@@ -238,6 +238,9 @@ esac
   it("parses only official sign-in URLs and device codes from CLI output", () => {
     expect(parseLoginOutput("\x1b[1mvisit https://chatgpt.com/auth?x=1\x1b[0m code: WXYZ-9876")).toEqual({ url: "https://chatgpt.com/auth?x=1", userCode: "WXYZ-9876", acceptsCode: false });
     expect(parseLoginOutput("https://user:pw@claude.ai/x https://claude.ai.evil.com/y")).toEqual({ acceptsCode: false });
+    expect(parseLoginOutput("Error: request failed (https://auth.openai.com/api/accounts/deviceauth/usercode)").url).toBe("https://auth.openai.com/api/accounts/deviceauth/usercode");
+    expect(loginFailureReason("visit https://claude.ai/oauth/x\nPaste code here if prompted > Couldn't log in: That code wasn't accepted. Sign in again to get a new code.\n")).toBe("That code wasn't accepted. Sign in again to get a new code.");
+    expect(loginFailureReason("Opening browser…\n")).toBeUndefined();
   });
 });
 
