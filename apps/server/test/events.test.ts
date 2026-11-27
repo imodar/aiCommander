@@ -2,6 +2,7 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 import { CursorSnapshots, decodeCursor, encodeCursor, MAX_CURSOR_CHARS } from "../src/events/feed";
+import { endForShutdown } from "../src/events/sse";
 import { type Browser, createProject, login, openSession, startServer, type TestServer } from "./helpers";
 
 let s: TestServer | null = null;
@@ -89,6 +90,26 @@ async function post(t: TestServer, b: Browser, pid: string, sid: string, text: s
   return r.json();
 }
 
+describe("endForShutdown (follow-up 3)", () => {
+  it("drops the socket after the grace period when the end never flushes", async () => {
+    let destroyed = 0;
+    const socket = { destroyed: false, destroy: () => void destroyed++ };
+    const res = { writableEnded: false, socket, end: () => {}, destroy: () => {} } as unknown as http.ServerResponse;
+    endForShutdown(res, 50);
+    expect(destroyed).toBe(0);
+    await new Promise((r) => setTimeout(r, 120));
+    expect(destroyed).toBe(1);
+  });
+
+  it("drops the socket as soon as the end is flushed", () => {
+    let destroyed = 0;
+    const socket = { destroyed: false, destroy: () => void destroyed++ };
+    const res = { writableEnded: false, socket, end: (cb: () => void) => cb(), destroy: () => {} } as unknown as http.ServerResponse;
+    endForShutdown(res, 10_000);
+    expect(destroyed).toBe(1);
+  });
+});
+
 describe("cursor", () => {
   it("round-trips and rejects garbage", () => {
     const c = { p: 3, s: { ses_01JDQ3Z9E8Y2K4ZB7V0T1N5M6Q: [2, 7] as [number, number] } };
@@ -118,6 +139,71 @@ describe("cursor", () => {
     expect(snaps.decode("prj_a", `c2.${Buffer.from('{"b":"zz","p":1,"s":{}}').toString("base64url")}`)).toEqual({ p: 0, s: {} });
     // Small projects keep the self-contained form.
     expect(enc({ p: 1, s: { [sid(1)]: [1, 1] } })).toMatch(/^c1\./);
+  });
+});
+
+describe("replay cost (follow-up 2)", () => {
+  const sid = (i: number) => `ses_01JDQ3Z9E8Y2K4ZB7V0T${String(i).padStart(6, "0")}`;
+
+  it("hinted encoding gives exactly the same resume points as a full rescan, across the inline-to-snapshot switch", () => {
+    const snaps = new CursorSnapshots();
+    const enc = snaps.encoder("prj_a");
+    const c = { p: 0, s: {} as Record<string, [number, number]> };
+    let seed = 7;
+    const rnd = (n: number) => ((seed = (seed * 1103515245 + 12345) % 2147483648) % n);
+    enc(c); // first item of a batch: no hint
+    for (let step = 0; step < 3000; step++) {
+      let key: string;
+      if (rnd(10) === 0) {
+        c.p++;
+        key = "p";
+      } else {
+        key = sid(rnd(400)); // grows past the inline limit (about 90 sessions) on the way
+        const [e, m] = c.s[key] ?? [0, 0];
+        c.s[key] = rnd(2) ? [e + 1, m] : [e, m + 1];
+      }
+      const id = enc(c, key);
+      expect(id.length).toBeLessThan(4 * 1024);
+      expect(snaps.decode("prj_a", id)).toEqual(c);
+    }
+  });
+
+  it("capped batches resume exactly: every event once, in the same order as one uncapped batch", async () => {
+    s = await startServer();
+    const b = await login(s.app);
+    const p = await createProject(s.app, b, "capped");
+    const pid = p.id as string;
+    for (let k = 0; k < 3; k++) {
+      const ses = await openSession(s.app, b, pid, `S${k}`);
+      for (let i = 0; i < 4; i++) await post(s, b, pid, ses.id, `${k}-${i}`);
+    }
+    const feed = s.ctx.feed;
+    const all = await feed.collect(p.id as never, { p: 0, s: {} });
+    expect(all.more).toBe(false);
+    const got: string[] = [];
+    let cursor = { p: 0, s: {} as Record<string, [number, number]> };
+    for (let guard = 0; guard < 100; guard++) {
+      const batch = await feed.collect(p.id as never, cursor, undefined, 200, 3);
+      got.push(...batch.items.map((i) => i.event.id));
+      cursor = batch.cursor;
+      if (!batch.more) break;
+    }
+    expect(got).toEqual(all.items.map((i) => i.event.id));
+  });
+
+  it("replays 4000 sessions in linear time and in capped batches", async () => {
+    const snaps = new CursorSnapshots();
+    const enc = snaps.encoder("prj_a");
+    const c = { p: 0, s: {} as Record<string, [number, number]> };
+    const t0 = performance.now();
+    enc(c);
+    for (let i = 0; i < 4000; i++) {
+      c.s[sid(i)] = [1, 0];
+      enc(c, sid(i));
+    }
+    const ms = performance.now() - t0;
+    // The old full rescan per event took about 4.7 s here; hinted encoding is linear.
+    expect(ms).toBeLessThan(1500);
   });
 });
 
@@ -156,6 +242,35 @@ describe("project event stream", () => {
     s = null;
     expect(Date.now() - t0).toBeLessThan(2000);
     await c.until(() => c.ended, 2000);
+  });
+
+  it("closes within the shutdown deadline even when a reader stops draining (follow-up 3)", async () => {
+    s = await startServer();
+    const port = await listen(s);
+    const b = await login(s.app);
+    const p = await createProject(s.app, b, "slow");
+    const ses = await openSession(s.app, b, p.id as string);
+    const big = "x".repeat(60_000);
+    for (let i = 0; i < 40; i++) await post(s, b, p.id as string, ses.id as string, `${i} ${big}`);
+    const serverSockets: import("node:net").Socket[] = [];
+    s.app.server.on("connection", (sock) => serverSockets.push(sock));
+    // A reader that receives headers and then never reads: the server's writes back up.
+    await new Promise<void>((ready) => {
+      const req = http.get({ host: "127.0.0.1", port, path: `/api/projects/${p.id}/events`, headers: { cookie: b.cookie } }, (res) => {
+        res.pause();
+        setTimeout(ready, 300);
+      });
+      req.on("error", () => {});
+    });
+    const t0 = Date.now();
+    await s.close();
+    s = null;
+    expect(Date.now() - t0).toBeLessThan(4000);
+    // The stuck stream's socket is dropped shortly after, not held for the 30 s drain timeout.
+    const deadline = Date.now() + 2500;
+    while (serverSockets.some((x) => !x.destroyed) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
+    expect(serverSockets.length).toBeGreaterThan(0);
+    expect(serverSockets.every((x) => x.destroyed)).toBe(true);
   });
 
   it("replays history, pushes live events, and resumes exactly from Last-Event-ID", async () => {

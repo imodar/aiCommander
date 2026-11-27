@@ -6,6 +6,7 @@ import { loadRuntimesFile } from "./runtimes/registry";
 import { SecretVault } from "./accounts/vault";
 import { registerStatic } from "./http/static";
 import { registerInfra } from "./integrations/infra";
+import { ManagedServers, registerMonitoringAdmin } from "./monitoring/servers";
 import { mountMcp, readSigningKey } from "./integrations/mcp";
 import { ServicePrincipals } from "./auth/principals";
 import { loadConfig } from "./config";
@@ -62,8 +63,12 @@ async function start(
   }
   if (applied) await ctx.security.record({ type: "restore.applied", outcome: "succeeded", detail: `${applied.backupId}; previous data at ${applied.previousDataKeptAt}` });
 
-  const monitor = config.infraConfigFile ? new InfraMonitor({ servers: await loadInfraConfig(config.infraConfigFile) }) : null;
+  // Servers come from the config file (read-only) and from the Servers page (owner-managed, tokens in the vault).
+  const configServers = config.infraConfigFile ? await loadInfraConfig(config.infraConfigFile) : [];
+  const monitor = new InfraMonitor({ servers: configServers });
+  const managedServers = await ManagedServers.load(store, vault, monitor, configServers, { log: (m) => app.log.warn(m) });
   registerInfra(app, ctx, monitor);
+  registerMonitoringAdmin(app, ctx, managedServers);
   const recovery = new RecoveryService(store, { dataRoot: config.dataRoot, backupRoot: backup.root, keep: backup.keep, intervalHours: backup.intervalHours, allowUntrustedFilesystem: false });
   const endpoints = await EndpointService.load(store);
   registerOps(app, ctx, { recovery, endpoints, infra: monitor });
@@ -76,7 +81,7 @@ async function start(
     });
   }
   if (config.webDist) await registerStatic(app, config.webDist);
-  monitor?.start();
+  monitor.start();
   endpoints.start((config.endpointProbeSeconds ?? 60) * 1000);
   const system = { kind: "service" as const, id: "scheduler", displayName: "Backup schedule" };
   recovery.startSchedule(system, (res) => {
@@ -88,7 +93,7 @@ async function start(
       void ctx.security.record({ type: "backup.created", outcome: "failed", actor: system, detail: String(res.error instanceof Error ? res.error.message : res.error).slice(0, 300) }).catch(() => {});
     }
   });
-  app.log.info({ web: Boolean(config.webDist), monitoring: Boolean(monitor), mcp: Boolean(config.mcp), secretStore: Boolean(vault) }, "integrations");
+  app.log.info({ web: Boolean(config.webDist), monitoredServers: managedServers.list().length, mcp: Boolean(config.mcp), secretStore: Boolean(vault) }, "integrations");
   app.log.info(
     {
       filesystem: r.filesystem,
@@ -112,7 +117,7 @@ async function start(
     // Event streams end in preClose; the timer is only a last resort.
     const t = setTimeout(() => process.exit(1), 10_000);
     t.unref();
-    monitor?.stop();
+    monitor.stop();
     endpoints.stop();
     recovery.stopSchedule();
     let code = 0;

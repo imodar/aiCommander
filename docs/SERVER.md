@@ -92,12 +92,18 @@ Approvals, GitHub and runtimes:
 | `POST /api/projects/:pid/approvals/:aid/result` | write | `{outcome, detail?}` (outcome succeeded, failed or unknown) → completes the operation intent |
 | `POST /api/projects/:pid/approvals/:aid/execute` | write | GitHub actions only (`github.pr.merge`, `github.pr.comment`, `github.pr.create`): re-checks the target on GitHub, consumes the approval once, makes the one write and records the outcome → `{approval, outcome, detail, url?}`. 409 when `AICOMMANDER_GITHUB_WRITES` is not `1`, when not approved, or when the PR head or branch moved (the approval is then invalidated). Generic `consume` refuses these actions |
 | `GET /api/github/status` / `repos` / `repos/:o/:r/pulls` / `repos/:o/:r/commits/:sha/checks` | admin | → `Observed<…>`; `capability: "disabled"` when GitHub is not configured |
-| `GET /api/projects/:pid/github` | read | → `Observed<ProjectGitHub>` for the project's github.com git source; `unsupported` when it has none |
+| `GET /api/projects/:pid/github` | read | → `Observed<ProjectGitHub>` for the project's repository in effect: its GitHub binding, else its github.com git source; `unsupported` when it has neither |
+| `GET /api/projects/:pid/github/binding` | read | → `{data: ProjectGitHubBindingView}`: the binding, the repository and account in effect, and the git-source repos |
+| `PUT /api/projects/:pid/github/binding` | admin | `{repo: "owner/name", accountId?: acc_… \| null}` → the view. The account must be a stored GitHub token account; null = the server default. Audited as `github.binding_changed` |
+| `DELETE /api/projects/:pid/github/binding` | admin | removes the binding (back to the git source) |
+| `GET/POST /api/monitoring/servers`, `DELETE /api/monitoring/servers/:id` | admin | monitored servers managed from the UI (docs/MONITORING.md) |
 | `GET /api/runtimes` | admin | → `RuntimeRegistry {providers, assignments}` (keys are never returned) |
 | `POST /api/runtimes/:providerId/test` | admin | runs the health check (CLI `--version`, or GET the API's models list) → `RuntimeProvider` |
 | `PUT /api/runtimes/assignments/:role` / `DELETE` | admin | `SetAssignmentRequest {providerId, model}` → `RuntimeAssignment` / 204 |
 
 Approvals follow SECURITY.md: a record binds requester, action, target, a SHA-256 of the canonical (sorted-key) arguments, the revision and an expiry. Only the owner decides. Consumption records an operation intent with idempotency key `approval:<id>`, so a side effect is tracked and never replayed; a Commander approval never replaces GitHub's own reviews or rules. The GitHub client reads with GET, refuses redirects, caches 30 s and never returns the credential.
+
+Each project can bind its own repository and GitHub account (`settings/github-bindings.json`, owner only), so several GitHub accounts are in use at once. The project's PR panel, its approval requests (the target must be the bound repo) and approved writes all use the binding. If the bound account is removed, the project shows that and makes no calls: it never falls back to another account. If the binding moves to another repository after an approval, execution refuses. Account-wide views (`/api/github/status`, `repos`, `pulls`, `checks`) take `?account=acc_…` to browse one stored account. Only the binding lives in Commander. The code stays on GitHub and on the project's server.
 
 GitHub writes run only through `execute` on an approved request, and only when `AICOMMANDER_GITHUB_WRITES=1` (off by default; the active GitHub token needs write access). The request binds the target to the project's own github source repo:
 

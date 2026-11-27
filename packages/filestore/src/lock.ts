@@ -122,6 +122,21 @@ async function generations(dir: string): Promise<number[]> {
     .sort((a, b) => a - b);
 }
 
+/**
+ * `.pending.*` files are a contender's private staging file before link().
+ * One left behind means its writer crashed between create and link; it never
+ * became a lock generation. Remove those older than a minute, so a live
+ * contender mid-publish is never disturbed.
+ */
+async function removeStalePending(dir: string): Promise<void> {
+  const names = (await readdir(dir).catch(() => [] as string[])).filter((n) => n.startsWith(".pending.writer."));
+  const cutoff = Date.now() - 60_000;
+  for (const n of names) {
+    const st = await stat(path.join(dir, n)).catch(() => null);
+    if (st && st.mtimeMs < cutoff) await unlink(path.join(dir, n)).catch(() => {});
+  }
+}
+
 function locked(what: string, state: HolderState, info: LockInfo | null): StoreError {
   return new StoreError("LOCKED", `store is locked by another writer (${what}: ${state})`, {
     state,
@@ -170,6 +185,7 @@ export class WriterLock {
       });
     }
     const me = processIdentity();
+    await removeStalePending(dir);
     for (let attempt = 0; attempt < 5; attempt++) {
       const top = (await generations(dir)).at(-1) ?? 0;
       if (top > 0 && !(await exists(path.join(dir, releasedName(top))))) {
@@ -201,9 +217,13 @@ export class WriterLock {
       try {
         await link(pending, path.join(dir, lockName(generation)));
       } catch (e) {
-        if ((e as NodeJS.ErrnoException).code === "EEXIST") {
+        const code = (e as NodeJS.ErrnoException).code;
+        if (code === "EEXIST") {
           await unlink(pending).catch(() => {});
           continue; // someone else won this generation
+        }
+        if (code === "EPERM" || code === "ENOTSUP" || code === "EOPNOTSUPP" || code === "ENOSYS" || code === "EXDEV") {
+          throw new StoreError("UNSAFE_FILESYSTEM", "the data root's filesystem does not support hard links, which the writer lock needs; use a local filesystem such as ext4, xfs or a Docker named volume (docs/STORAGE.md)", { errno: code });
         }
         throw e;
       } finally {

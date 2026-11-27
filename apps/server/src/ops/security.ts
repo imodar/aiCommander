@@ -151,6 +151,9 @@ function securityEntry(e: SecurityEvent): AuditEntry {
     "brain.imported": `Project instructions imported by ${who}`,
     "workspace.changed": `Project work location changed by ${who}`,
     "steering.changed": `Project steering files changed by ${who}`,
+    "github.binding_changed": `Project GitHub repository or account changed by ${who}`,
+    "monitoring.server_added": `Monitored server added by ${who}`,
+    "monitoring.server_removed": `Monitored server removed by ${who}`,
   };
   return {
     id: e.id,

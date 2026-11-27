@@ -2,7 +2,8 @@ import type { ActorRef, Approval, Project, ProjectId } from "@aicommander/contra
 import { z } from "zod";
 import type { ApprovalService } from "../approvals/service";
 import { HttpError } from "../http/errors";
-import { type GitHubClient, githubRepoFromUri, parseRepo } from "./client";
+import { gitSourceRepos, type ResolvedGitHub } from "./bindings";
+import { type GitHubClient, parseRepo } from "./client";
 
 /*
  * GitHub writes, only through Approvals (SECURITY.md). Three actions:
@@ -43,23 +44,26 @@ interface Parsed {
   args: z.infer<typeof MergeArgs> | z.infer<typeof CommentArgs> | z.infer<typeof CreateArgs>;
 }
 
-/** The github.com repository a project is bound to, from its git source. */
+/** The github.com repository of a project's first github git source (used when it has no binding). */
 export function projectRepo(project: Project): string | null {
-  return project.sourceRefs.map((s) => (s.kind === "git" ? githubRepoFromUri(s.uri) : null)).find(Boolean) ?? null;
+  return gitSourceRepos(project)[0] ?? null;
 }
 
 function bad(message: string): never {
   throw new HttpError(400, "invalid_input", message);
 }
 
-/** Checks an approval request for a GitHub action. Throws 400 when it is not well-formed for this project. */
-export function validateGitHubRequest(project: Project, action: string, target: string, args: Record<string, unknown>, revision: string | undefined): Parsed {
+/**
+ * Checks an approval request for a GitHub action. Throws 400 when it is not
+ * well-formed for the project's repository in effect (`bound`: its GitHub
+ * binding, else its github.com git source).
+ */
+export function validateGitHubRequest(bound: string | null, action: string, target: string, args: Record<string, unknown>, revision: string | undefined): Parsed {
   if (!isGitHubAction(action)) bad("unknown GitHub action");
   const m = /^github:([^#]+)(?:#([1-9][0-9]{0,9}))?$/.exec(target);
   if (!m) bad("target must be github:<owner>/<repo>#<number> (or github:<owner>/<repo> to open a pull request)");
   const repo = m[1]!;
   parseRepo(repo);
-  const bound = projectRepo(project);
   if (!bound || bound.toLowerCase() !== repo.toLowerCase()) bad("the target repository is not this project's GitHub repository");
   const number = m[2] ? Number(m[2]) : undefined;
   if (action === "github.pr.create") {
@@ -93,7 +97,7 @@ export interface ExecuteResult {
 export class GitHubExecutor {
   constructor(
     private readonly approvals: ApprovalService,
-    private readonly client: () => Promise<GitHubClient | null>,
+    private readonly resolve: (project: Project) => Promise<ResolvedGitHub | null>,
     private readonly enabled: boolean,
   ) {}
 
@@ -106,9 +110,11 @@ export class GitHubExecutor {
     const a = await this.approvals.get(projectId, approvalId);
     if (!isGitHubAction(a.action)) throw new HttpError(400, "invalid_input", "this approval is not a GitHub action");
     if (a.state !== "approved") throw new HttpError(409, "conflict", `approval is ${a.state}`);
-    const p = validateGitHubRequest(project, a.action, a.target, a.args, a.revision);
-    const gh = await this.client();
-    if (!gh) throw new HttpError(409, "conflict", "GitHub is not connected on this server");
+    // The binding in effect NOW: a repository changed since the request was made fails validation here.
+    const r = await this.resolve(project);
+    const p = validateGitHubRequest(r?.repo ?? null, a.action, a.target, a.args, a.revision);
+    const gh = r?.client;
+    if (!gh) throw new HttpError(409, "conflict", r?.problem ?? "GitHub is not connected on this server");
     const { owner, repo } = parseRepo(p.repo);
 
     // The revision as it is NOW. A different value invalidates the approval inside consume().
@@ -152,6 +158,7 @@ export class GitHubExecutor {
       const msg = (res.body as { message?: unknown } | null)?.message;
       detail = `GitHub refused (HTTP ${res.status})${typeof msg === "string" ? `: ${msg.slice(0, 300)}` : ""}`;
     }
+    detail = `${detail} (as ${r!.account.label})`;
     const approval = await this.approvals.result(projectId, approvalId, outcome, actor, `${detail}${url ? ` ${url}` : ""} (operation ${operationId})`);
     return { approval, outcome, detail, ...(url ? { url } : {}) };
   }

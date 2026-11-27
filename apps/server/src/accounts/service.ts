@@ -236,6 +236,12 @@ export class AccountsService {
     return v;
   }
 
+  /** A stored GitHub token account by id (project GitHub bindings), or null. */
+  async githubAccount(id: string): Promise<Account | null> {
+    if (!this.vault) return null;
+    return (await this.stored()).find((x) => x.kind === "github-token" && x.id === id) ?? null;
+  }
+
   async activeGitHub(): Promise<{ id: AccountId; updatedAt: string } | null> {
     if (!this.vault) return null;
     const a = (await this.stored()).find((x) => x.kind === "github-token" && x.active);

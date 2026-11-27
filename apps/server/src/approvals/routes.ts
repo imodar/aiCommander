@@ -63,7 +63,7 @@ export function registerApprovalRoutes(app: FastifyInstance, ctx: AppContext): v
       // The executable GitHub actions (namespace github.pr.*) are checked up front, so the owner only ever approves a well-formed write on this project's repository.
       const project = await ctx.store.getProject(pid);
       if (!project) throw new HttpError(404, "not_found", "project not found");
-      validateGitHubRequest(project, body.action, body.target, body.args, body.revision);
+      validateGitHubRequest((await ctx.githubBindings.resolve(project))?.repo ?? null, body.action, body.target, body.args, body.revision);
     }
     const a = await svc.create(pid, body, p.actor);
     changed(pid);
