@@ -149,6 +149,8 @@ function securityEntry(e: SecurityEvent): AuditEntry {
     "endpoint.added": `Endpoint added by ${who}`,
     "endpoint.removed": `Endpoint removed by ${who}`,
     "brain.imported": `Project instructions imported by ${who}`,
+    "workspace.changed": `Project work location changed by ${who}`,
+    "steering.changed": `Project steering files changed by ${who}`,
   };
   return {
     id: e.id,

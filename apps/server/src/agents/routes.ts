@@ -5,6 +5,7 @@ import type { AppContext } from "../app";
 import { fromStore, HttpError } from "../http/errors";
 import { listProjectAgents } from "./project-agents";
 import { AgentRegistry } from "./registry";
+import { workerState, workerSubagentName } from "./workers";
 
 /*
  * Agent Studio API (owner only).
@@ -33,15 +34,15 @@ export interface AgentDeps {
 /** Runtime binding names and sender ids that belong to each built-in role. */
 const ROLE_IDENTITY: Record<string, { senders: string[]; bindings: string[] }> = {
   advisor: { senders: [ACTORS.advisor.id], bindings: ["claude-advisor", "codex", "openai"] },
-  orchestrator: { senders: [ACTORS.orchestrator.id], bindings: ["claude-code"] },
+  orchestrator: { senders: [ACTORS.orchestrator.id], bindings: ["claude-code", "claude-api"] },
 };
 const identityOf = (a: AgentDefinition) => ROLE_IDENTITY[a.id] ?? { senders: [`worker:${a.id}`], bindings: [`worker-${a.id}`] };
 
 const MAX_SESSIONS_SCANNED = 60;
 const preview = (m: Message) => (m.content.type === "text" ? m.content.text : `[${m.content.type}]`).replace(/\s+/g, " ").slice(0, 200);
 
-export function registerAgents(app: FastifyInstance, ctx: AppContext, deps: AgentDeps = {}): AgentRegistry {
-  const registry = AgentRegistry.forDataRoot(ctx.config.dataRoot);
+export function registerAgents(app: FastifyInstance, ctx: AppContext, deps: AgentDeps & { registry?: AgentRegistry } = {}): AgentRegistry {
+  const registry = deps.registry ?? AgentRegistry.forDataRoot(ctx.config.dataRoot);
   const owner = (req: FastifyRequest) => ctx.requireScope(req, "admin");
   const idParam = (req: FastifyRequest) => {
     const id = AgentId.safeParse((req.params as { id?: string }).id);
@@ -76,7 +77,12 @@ export function registerAgents(app: FastifyInstance, ctx: AppContext, deps: Agen
 
   async function stateOf(a: AgentDefinition): Promise<AgentView["state"]> {
     const adapter = a.id === "advisor" ? deps.runtimes?.advisor : a.id === "orchestrator" ? deps.runtimes?.orchestrator : undefined;
-    if (a.roleClass === "worker") return { state: "not_connected", detail: "Commander does not dispatch work to workers yet." };
+    if (!deps.runtimes) return { state: "not_configured", detail: "The advisor relay is off (AICOMMANDER_ADVISOR)." };
+    if (a.roleClass === "worker") {
+      // A worker is a delegate of the orchestrator: ready when the orchestrator can hand it work.
+      const w = await workerState(deps.lookup, a);
+      return w.runnable ? { state: "ready", detail: "The orchestrator can hand this team member work in any project." } : { state: "not_connected", detail: w.reason };
+    }
     if (!adapter) return { state: "not_configured", detail: "The advisor relay is off (AICOMMANDER_ADVISOR)." };
     // Resolve the current choice so the state matches what the next message would use.
     const current = (await adapter.resolve?.().catch(() => undefined)) ?? adapter;
@@ -94,8 +100,13 @@ export function registerAgents(app: FastifyInstance, ctx: AppContext, deps: Agen
       const inExchange = a.roleClass !== "worker" && (ctx.relay?.isRunning(session.id) ?? false);
       const busy = inExchange && ctx.relay?.activeRole(session.id) === a.id;
       const participant = session.participants.some((p) => id.senders.includes(p.id));
-      if (!binding && !participant && !inExchange) continue;
-      const mine = (await ctx.store.listMessages(session.projectId, session.id)).filter((m) => id.senders.includes(m.sender.id));
+      const worker = a.roleClass === "worker";
+      // A worker shows up where the orchestrator delegated to it (recorded on the orchestrator's reply).
+      if (!worker && !binding && !participant && !inExchange) continue;
+      const delegatedTo = workerSubagentName(a.id);
+      const mine = (await ctx.store.listMessages(session.projectId, session.id)).filter((m) =>
+        worker ? m.sender.id === ACTORS.orchestrator.id && m.resourceRefs.some((r) => r.system === "agent" && r.id === delegatedTo) : id.senders.includes(m.sender.id),
+      );
       if (!binding && mine.length === 0 && !inExchange) continue;
       const last = mine.at(-1);
       out.push({
@@ -133,7 +144,8 @@ export function registerAgents(app: FastifyInstance, ctx: AppContext, deps: Agen
     const items: AgentActivityItem[] = [];
     for (const { projectName, session } of await recentSessions()) {
       for (const m of await ctx.store.listMessages(session.projectId, session.id)) {
-        if (!id.senders.includes(m.sender.id)) continue;
+        const delegated = a.roleClass === "worker" && m.sender.id === ACTORS.orchestrator.id && m.resourceRefs.some((r) => r.system === "agent" && r.id === workerSubagentName(a.id));
+        if (!delegated && !id.senders.includes(m.sender.id)) continue;
         items.push({ at: m.timestamp, projectId: session.projectId, projectName, sessionId: session.id, sessionTitle: session.title, kind: m.kind, state: m.deliveryState, to: m.recipients.map((r) => r.displayName ?? r.id), text: preview(m) });
       }
     }

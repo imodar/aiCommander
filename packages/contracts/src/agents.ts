@@ -19,6 +19,8 @@ export const AgentDefinition = z.strictObject({
   id: AgentId,
   name: DisplayText(80),
   description: z.string().max(500).default(""),
+  /** Workers only: how this team member works, given to it as its system prompt when the orchestrator delegates to it. */
+  instructions: z.string().max(8000).default(""),
   roleClass: AgentRoleClass,
   /** Built-in agents (advisor, orchestrator) cannot be deleted. */
   builtIn: z.boolean(),
@@ -31,10 +33,12 @@ export const CreateAgentRequest = z.strictObject({
   id: AgentId,
   name: DisplayText(80),
   description: z.string().max(500).default(""),
+  instructions: z.string().max(8000).default(""),
 });
 export const UpdateAgentRequest = z.strictObject({
   name: DisplayText(80).optional(),
   description: z.string().max(500).optional(),
+  instructions: z.string().max(8000).optional(),
 });
 
 /** Where an agent is (or was) working: one platform session it is bound to or wrote in. */
@@ -57,7 +61,7 @@ export const AgentView = z.strictObject({
   agent: AgentDefinition,
   /** Provider and model filling this role; source "assignment" = chosen in Agent Studio, "default" = server configuration. */
   runtime: z.strictObject({ providerId: z.string(), model: z.string().nullable(), source: z.enum(["assignment", "default", "none"]) }),
-  /** Adapter state for roles Commander can dispatch to; workers say plainly that nothing dispatches to them yet. */
+  /** Adapter state for roles Commander dispatches to; a worker is ready when the orchestrator can delegate to it. */
   state: z.strictObject({ state: z.enum(["ready", "not_configured", "not_connected"]), detail: z.string().optional(), model: z.string().optional() }),
   placements: z.array(AgentPlacement),
   lastActiveAt: Timestamp.nullable(),

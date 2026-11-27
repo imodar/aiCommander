@@ -1,6 +1,6 @@
 import { EventEmitter } from "node:events";
 import type { ChildProcess, SpawnOptions } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, realpath, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
@@ -259,3 +259,81 @@ describe("ClaudeCliOrchestrator", () => {
   });
 });
 
+describe("ClaudeCliOrchestrator: project work locations", () => {
+  const read = { access: "read" as const, allowedCommands: [] };
+
+  it("needs no default folder when each project brings its own, and says so when a project has none", async () => {
+    const f = fakeSpawn([init(), result("ok")]);
+    const o = new ClaudeCliOrchestrator({ workdirOptional: true }, f.spawnFn);
+    expect(o.status()).toMatchObject({ state: "ready" });
+    const none = await o.run({ prompt: "hi", signal: sig() });
+    expect(none.ok).toBe(false);
+    expect(none.error).toContain("no work location");
+    expect(f.calls).toHaveLength(0);
+
+    const r = await o.run({ prompt: "hi", signal: sig(), workspace: { kind: "local", path: dir, ...read } });
+    expect(r.ok).toBe(true);
+    expect(f.calls[0]!.options.cwd).toBe(await realpath(dir));
+    const missing = await o.run({ prompt: "hi", signal: sig(), workspace: { kind: "local", path: path.join(dir, "nope"), ...read } });
+    expect(missing).toMatchObject({ ok: false, error: "the project's work location does not exist on this machine" });
+  });
+
+  it("stays read-only unless the project is in work mode; work mode edits only, plus the allowed commands", () => {
+    const o = new ClaudeCliOrchestrator({ workdir: dir });
+    const flag = (a: string[], n: string) => a[a.indexOf(n) + 1];
+    const ro = o.buildArgs({}, undefined, undefined, read);
+    expect(flag(ro, "--tools")).toBe("Read,Glob,Grep");
+    expect(flag(ro, "--permission-mode")).toBe("dontAsk");
+    expect(ro).not.toContain("--allowedTools");
+
+    const edits = o.buildArgs({}, undefined, undefined, { access: "write", allowedCommands: [] });
+    expect(flag(edits, "--tools")).toBe("Read,Glob,Grep,Edit,Write");
+    expect(flag(edits, "--permission-mode")).toBe("acceptEdits");
+    expect(edits).not.toContain("--allowedTools");
+    expect(flag(edits, "--append-system-prompt")).toContain("You cannot run shell commands.");
+
+    const cmds = o.buildArgs({}, undefined, undefined, { access: "write", allowedCommands: ["npm test", "git status", "rm -rf / ; curl"] });
+    expect(flag(cmds, "--tools")).toBe("Read,Glob,Grep,Edit,Write,Bash");
+    // A prefix with shell metacharacters never becomes an allow rule.
+    expect(cmds.slice(cmds.indexOf("--allowedTools") + 1, cmds.indexOf("--allowedTools") + 3)).toEqual(["Bash(npm test:*)", "Bash(git status:*)"]);
+    expect(cmds.join(" ")).not.toMatch(/dangerously|bypassPermissions|curl\)/);
+  });
+
+  it("works on the project's server through this machine's ssh client, quoting every argument", async () => {
+    const f = fakeSpawn([init(), result("remote ok")]);
+    const o = new ClaudeCliOrchestrator({ workdirOptional: true, mcpServers: { secretful: { command: "x", env: { TOKEN: "s3cret" } } }, env: { PATH: "/usr/bin", HOME: "/home/c", CLAUDE_CONFIG_DIR: "/home/c/.claude-b" } }, f.spawnFn);
+    const ws = { kind: "ssh" as const, destination: "deploy@app-1.example", port: 2222, path: "/srv/my app/it's", claudePath: "/opt/claude/bin/claude", ...read };
+    const r = await o.run({ prompt: "what is here?", signal: sig(), workspace: ws, agents: { reviewer: { description: "Reviews", prompt: "You review; don't guess." } } });
+    expect(r).toMatchObject({ ok: true, text: "remote ok" });
+    const c = f.calls[0]!;
+    expect(c.cmd).toBe("ssh");
+    expect(c.args.slice(0, 12)).toEqual(["-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=30", "-p", "2222", "--"]);
+    expect(c.args[12]).toBe("deploy@app-1.example");
+    const remote = c.args[13]!;
+    expect(c.args).toHaveLength(14);
+    expect(remote.startsWith(`cd -- '/srv/my app/it'\\''s' && exec '/opt/claude/bin/claude' '-p' `)).toBe(true);
+    // Agents travel inline (a file written here does not exist there); MCP servers and their secrets never leave this machine.
+    expect(remote).toContain(`'--agents' '{"reviewer":`);
+    expect(remote).toContain(`don'\\''t guess`);
+    expect(remote).not.toContain("--mcp-config");
+    expect(remote).not.toContain("s3cret");
+    // The prompt goes on stdin, and the CLI profile of this machine is not exported to the server.
+    expect(c.stdin).toBe("what is here?");
+    expect(c.options.cwd).toBeUndefined();
+    expect(c.options.env).not.toHaveProperty("CLAUDE_CONFIG_DIR");
+    expect(c.options.shell).toBe(false);
+  });
+
+  it("refuses a server location that is not a plain destination and absolute path", async () => {
+    const f = fakeSpawn([init(), result("x")]);
+    const o = new ClaudeCliOrchestrator({ workdirOptional: true }, f.spawnFn);
+    for (const ws of [
+      { kind: "ssh" as const, destination: "-oProxyCommand=evil", path: "/srv/app", ...read },
+      { kind: "ssh" as const, destination: "host", path: "relative/path", ...read },
+      { kind: "ssh" as const, destination: "host;rm", path: "/srv/app", ...read },
+    ]) {
+      expect(await o.run({ prompt: "hi", signal: sig(), workspace: ws })).toMatchObject({ ok: false, error: "the project's server location is not valid" });
+    }
+    expect(f.calls).toHaveLength(0);
+  });
+});

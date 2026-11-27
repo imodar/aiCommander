@@ -10,6 +10,8 @@ import { ownerPrincipal, type Principal, type Scope, ServicePrincipals } from ".
 import { LoginLimiter } from "./auth/ratelimit";
 import { SessionStore } from "./auth/sessions";
 import { projectSubagents } from "./agents/project-agents";
+import { AgentRegistry } from "./agents/registry";
+import { workerSubagents } from "./agents/workers";
 import { BrainService } from "./brain/importer";
 import type { ServerConfig } from "./config";
 import { ChangeBus, ProjectFeed } from "./events/feed";
@@ -30,6 +32,10 @@ import { registerGitHubRoutes } from "./github/routes";
 import { GitHubExecutor } from "./github/executor";
 import { RuntimeRegistryService, type RuntimesFile } from "./runtimes/registry";
 import { registerRuntimeRoutes } from "./runtimes/routes";
+import { registerSteering } from "./steering/routes";
+import { SteeringService } from "./steering/service";
+import { registerWorkspace } from "./workspace/routes";
+import { type Exec, WorkspaceService } from "./workspace/service";
 
 declare module "fastify" {
   interface FastifyRequest {
@@ -56,6 +62,10 @@ export interface AppDeps {
   fetch?: typeof fetch;
   /** Opened AICOMMANDER_SECRETS_DIR (main.ts); null/absent = accounts and MCP servers cannot store secrets. */
   vault?: SecretVault | null;
+  /** The orchestrator's default folder and CLI path (CLAUDE_ORCHESTRATOR_WORKDIR, CLAUDE_PATH), for display and the location test. */
+  orchestratorDefaults?: { workdir?: string | undefined; claudePath?: string | undefined } | undefined;
+  /** Overridable for tests: how the work location test runs `claude --version` and `ssh`. */
+  workspaceExec?: Exec;
 }
 
 export interface AppContext {
@@ -73,6 +83,10 @@ export interface AppContext {
   runtimes: RuntimeRegistryService;
   accounts: AccountsService;
   mcpServers: McpServersService;
+  /** A project's operational files (memory, notes, plans): kept in Commander, never in the project's code. */
+  steering: SteeringService;
+  /** Where each project's code lives and what the orchestrator may do there. */
+  workspace: WorkspaceService;
   /** Runs approved GitHub writes. */
   githubExec: GitHubExecutor;
   /** The GitHub client: env configuration first, else the active GitHub account. null = not connected. */
@@ -286,9 +300,35 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
   const bus = new ChangeBus();
   // The orchestrator may delegate to the project's own agents (read from its last import), each on its chosen model.
   const late: { brain?: BrainService } = {};
+  const agentRegistry = AgentRegistry.forDataRoot(config.dataRoot);
+  const steering = new SteeringService(store, (pid) => bus.notify(pid));
+  const workspace = new WorkspaceService(store, {
+    roots: [...new Set([...(config.workspaceRoots ?? []), ...config.importRoots])],
+    writesEnabled: config.orchestratorWrites ?? false,
+    defaultWorkdir: deps.orchestratorDefaults?.workdir ?? null,
+    claudePath: deps.orchestratorDefaults?.claudePath,
+    paused: () => writePause.paused,
+    onChange: (pid) => bus.notify(pid),
+    now,
+    ...(deps.workspaceExec ? { exec: deps.workspaceExec } : {}),
+  });
   const relay = deps.advisorRuntimes
     ? new Relay(notifyingStore(store, bus), deps.advisorRuntimes.advisor, deps.advisorRuntimes.orchestrator, {
-        projectAgents: async (pid) => (late.brain ? projectSubagents(late.brain, deps.runtimeLookup, pid) : {}),
+        // Whom the orchestrator may delegate to: the owner's own team members, then the project's agents
+        // (a project agent wins a name clash: it belongs to the project being worked on).
+        projectAgents: async (pid) => ({
+          ...(await workerSubagents(agentRegistry, deps.runtimeLookup).catch(() => ({}))),
+          ...(late.brain ? await projectSubagents(late.brain, deps.runtimeLookup, pid) : {}),
+        }),
+        // The project's own work location; a broken one fails the request instead of falling back.
+        workspaceFor: (pid) => workspace.resolve(pid),
+        steering: {
+          contextFor: async (pid) => {
+            const c = await steering.agentContext(pid);
+            return { text: c.text, fingerprint: c.fingerprint };
+          },
+          remember: (pid, note, by) => steering.remember(pid, note, by),
+        },
       })
     : null;
   if (relay) {
@@ -326,6 +366,8 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
     sseHeartbeatMs: deps.sseHeartbeatMs ?? 15_000,
     ownerEvents,
     approvals,
+    steering,
+    workspace,
     githubExec: new GitHubExecutor(approvals, () => ctx.githubClient(), config.githubWrites),
     runtimes,
     accounts,
@@ -355,13 +397,15 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
     mountRaw: (match, handler) => void rawMounts.push({ match, handler }),
   };
   registerApiRoutes(app, ctx);
-  registerAgents(app, ctx, { runtimes: deps.advisorRuntimes, lookup: deps.runtimeLookup });
+  registerAgents(app, ctx, { runtimes: deps.advisorRuntimes, lookup: deps.runtimeLookup, registry: agentRegistry });
   registerApprovalRoutes(app, ctx);
   registerGitHubRoutes(app, ctx);
   registerRuntimeRoutes(app, ctx);
   registerOwnerEvents(app, ctx);
   registerAccountRoutes(app, ctx);
   registerMcpServerRoutes(app, ctx);
+  registerSteering(app, ctx);
+  registerWorkspace(app, ctx);
   return { app, ctx };
 }
 

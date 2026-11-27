@@ -34,6 +34,8 @@ export async function startServer(opts: {
   runtimeLookup?: AppDeps["runtimeLookup"];
   runtimesFile?: RuntimesFile;
   fetch?: typeof fetch;
+  orchestratorDefaults?: AppDeps["orchestratorDefaults"];
+  workspaceExec?: AppDeps["workspaceExec"];
   /** Opens a secret store (vault) in <root>/secrets for accounts and MCP servers. */
   secrets?: boolean;
   /** Registers extra routes/mounts before the app boots. */
@@ -74,7 +76,7 @@ export async function startServer(opts: {
     await mkdir(path.join(root, "secrets"), { mode: 0o700 });
     vault = await SecretVault.open(path.join(root, "secrets"), path.join(root, "data"));
   }
-  const { app, ctx } = await buildApp({ config, store, principals, vault, now: () => clock.t, sseHeartbeatMs: opts.sseHeartbeatMs ?? 15_000, advisorRuntimes: opts.advisorRuntimes, runtimeLookup: opts.runtimeLookup, ...(opts.runtimesFile ? { runtimesFile: opts.runtimesFile } : {}), ...(opts.fetch ? { fetch: opts.fetch } : {}) });
+  const { app, ctx } = await buildApp({ config, store, principals, vault, now: () => clock.t, sseHeartbeatMs: opts.sseHeartbeatMs ?? 15_000, advisorRuntimes: opts.advisorRuntimes, runtimeLookup: opts.runtimeLookup, ...(opts.runtimesFile ? { runtimesFile: opts.runtimesFile } : {}), ...(opts.fetch ? { fetch: opts.fetch } : {}), ...(opts.orchestratorDefaults ? { orchestratorDefaults: opts.orchestratorDefaults } : {}), ...(opts.workspaceExec ? { workspaceExec: opts.workspaceExec } : {}) });
   await opts.setup?.({ app, ctx, store });
   await app.ready();
   return {

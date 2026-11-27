@@ -72,9 +72,9 @@ export function orchestratorFor(a: RoleAssignment, env: NodeJS.ProcessEnv = proc
   const e: NodeJS.ProcessEnv = { ...env, ...(model ? { CLAUDE_ORCHESTRATOR_MODEL: model } : {}) };
   switch (a.providerId) {
     case "claude-code":
-      return new ClaudeCliOrchestrator({ workdir: e.CLAUDE_ORCHESTRATOR_WORKDIR, claudePath: e.CLAUDE_PATH, model: e.CLAUDE_ORCHESTRATOR_MODEL, env: { ...claudeCliEnv(e), ...pick(extras.env, ["CLAUDE_CONFIG_DIR"]) }, mcpServers: extras.mcpServers });
+      return new ClaudeCliOrchestrator({ workdir: e.CLAUDE_ORCHESTRATOR_WORKDIR, workdirOptional: true, claudePath: e.CLAUDE_PATH, model: e.CLAUDE_ORCHESTRATOR_MODEL, env: { ...claudeCliEnv(e), ...pick(extras.env, ["CLAUDE_CONFIG_DIR"]) }, mcpServers: extras.mcpServers });
     case "anthropic-api":
-      return ClaudeOrchestrator.fromEnv({ ...e, ...pick(extras.env, ["ANTHROPIC_API_KEY"]) });
+      return ClaudeOrchestrator.fromEnv({ ...e, ...pick(extras.env, ["ANTHROPIC_API_KEY"]) }, { workdirOptional: true });
     default:
       return `provider "${a.providerId}" cannot be the orchestrator (supported: ${ORCHESTRATOR_PROVIDERS.join(", ")})`;
   }

@@ -94,7 +94,8 @@ export class ClaudeCliAdvisor implements Advisor {
       : `${PROTOCOL}\n\n${earlier.length ? `Earlier conversation (from Commander's log):\n${transcript(earlier)}\n\n` : ""}Owner message:\n${latest.text}`;
     let calls = 0;
     let formatRetries = 0;
-    const done = (r: Omit<AdvisorResult, "nativeSessionId" | "orchestratorCalls">): AdvisorResult => ({ ...r, orchestratorCalls: calls, nativeSessionId: nativeId });
+    const notes: string[] = [];
+    const done = (r: Omit<AdvisorResult, "nativeSessionId" | "orchestratorCalls">): AdvisorResult => ({ ...r, orchestratorCalls: calls, nativeSessionId: nativeId, ...(notes.length ? { memoryNotes: notes } : {}) });
 
     for (let turn = 0; turn < this.maxTurns; turn++) {
       if (req.signal.aborted) return done({ ok: false, text: "", error: "cancelled" });
@@ -110,9 +111,10 @@ export class ClaudeCliAdvisor implements Advisor {
       const d = parseDecision(res.text);
       if (!d) {
         if (formatRetries++ >= 1) return done({ ok: false, text: "", error: "Claude advisor did not follow the reply format" });
-        input = 'Your last reply was not valid. Reply only with {"action": "answer" | "ask_orchestrator", "text": "..."}.';
+        input = 'Your last reply was not valid. Reply only with {"action": "answer" | "ask_orchestrator", "text": "...", "remember": ""}.';
         continue;
       }
+      if (d.remember && notes.length < 3 && !notes.includes(d.remember)) notes.push(d.remember);
       if (d.action === "answer") return req.signal.aborted ? done({ ok: false, text: "", error: "cancelled" }) : done({ ok: true, text: d.text });
 
       if (calls >= this.maxCalls) {

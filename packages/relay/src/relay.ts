@@ -1,7 +1,7 @@
 import { type ActorRef, type CorrelationId, type EventOf, type Message, MAX_INLINE_TEXT_BYTES, newId, type ProjectId, type SessionId } from "@aicommander/contracts";
 import { createHash } from "node:crypto";
 import { type CommanderStore, isStoreError } from "@aicommander/filestore";
-import type { Advisor, ConversationTurn, Orchestrator, OrchestratorResult, SubagentDefinition } from "./adapters";
+import type { Advisor, ConversationTurn, Orchestrator, OrchestratorResult, RunWorkspace, SubagentDefinition } from "./adapters";
 
 /** What one orchestrator hop has started, so a failure can finalize it. */
 interface Hop {
@@ -47,6 +47,19 @@ export interface RelayOptions {
   requestTimeoutMs?: number;
   /** The project's own agents (from its files), offered to the orchestrator for delegation. */
   projectAgents?: (projectId: ProjectId) => Promise<Record<string, SubagentDefinition>>;
+  /**
+   * Where the project's code lives and what the orchestrator may do there. `key` identifies the
+   * location: when it changes, the orchestrator starts a fresh native session (with a brief).
+   * null = the adapter's configured default folder.
+   */
+  workspaceFor?: (projectId: ProjectId) => Promise<{ workspace: RunWorkspace; key: string } | null>;
+  /** The project's steering files kept in Commander: context for the agents, and its memory. */
+  steering?: {
+    /** `text` goes in front of an agent's turn; `fingerprint` changes when the shared files change. */
+    contextFor(projectId: ProjectId): Promise<{ text: string; fingerprint: string | null }>;
+    /** Keeps one short fact in the project memory. Resolves false when it was not stored. */
+    remember(projectId: ProjectId, note: string, by: string): Promise<boolean>;
+  };
 }
 
 export type RelayOutcome =
@@ -79,6 +92,12 @@ export function fitInline(text: string, limit = MAX_INLINE_TEXT_BYTES - 64): str
 export type RelayPhase = "advisor" | "orchestrator";
 
 const RUNTIME_REF = { advisor: "runtime.advisor", orchestrator: "runtime.orchestrator" } as const;
+/** Fingerprint of the steering context an agent last received, and of the work location a hop ran in. */
+const STEERING_REF = "steering";
+const WORKSPACE_REF = "workspace";
+const TOKEN = /^[\x21-\x7e]{1,200}$/;
+/** Work-location key of a project without its own location (the adapter's configured folder). */
+const DEFAULT_WORKSPACE = "default";
 const BRIEF_MESSAGES = 10;
 const BRIEF_ITEM_CHARS = 400;
 const BRIEF_TOTAL_CHARS = 3000;
@@ -109,6 +128,8 @@ export class Relay {
   private readonly historyTurns: number;
   private readonly requestTimeoutMs: number;
   private readonly projectAgents: RelayOptions["projectAgents"];
+  private readonly workspaceFor: RelayOptions["workspaceFor"];
+  private readonly steering: RelayOptions["steering"];
 
   constructor(
     private readonly store: CommanderStore,
@@ -119,6 +140,8 @@ export class Relay {
     this.historyTurns = opts.historyTurns ?? 40;
     this.requestTimeoutMs = opts.requestTimeoutMs ?? 20 * 60_000;
     this.projectAgents = opts.projectAgents;
+    this.workspaceFor = opts.workspaceFor;
+    this.steering = opts.steering;
   }
 
   status() {
@@ -204,6 +227,14 @@ export class Relay {
       if (last?.role === "user") last.text = `[Commander note: you now run on ${advisorLabel}; earlier answers in this conversation came from ${prevAdvisor}. Continue from the conversation as recorded.]\n\n${last.text}`;
     }
     const advisorBinding = await this.activeBinding(projectId, sessionId, advisor.runtime);
+    // The project's steering files (kept in Commander) go to the advisor when its native thread is
+    // new or the files changed since its last answer; otherwise it already has them.
+    const steer = await this.steeringContext(projectId);
+    if (steer.fingerprint) {
+      const seen = (await this.store.listMessages(projectId, sessionId)).filter((m) => m.sender.id === ACTORS.advisor.id && m.kind === "chat").map((m) => refLabel(m, STEERING_REF)).at(-1);
+      const last = history.at(-1);
+      if (last?.role === "user" && (!advisorBinding || seen !== steer.fingerprint)) last.text = `${steer.text}${last.text}`;
+    }
     const ownerText = ownerMessage.content.type === "text" ? ownerMessage.content.text : "";
     const advisorOp = await this.authorize(projectId, sessionId, "relay.advisor_respond", ownerMessage.id, ownerText);
     if ("refused" in advisorOp) return this.blocked(projectId, sessionId, ownerMessage, correlationId, advisorOp.refused);
@@ -240,8 +271,9 @@ export class Relay {
       kind: "chat",
       content: { type: "text", text: fitInline(result.text) },
       correlationId,
-      resourceRefs: [{ system: RUNTIME_REF.advisor, id: advisorLabel }],
+      resourceRefs: [{ system: RUNTIME_REF.advisor, id: advisorLabel }, ...(steer.fingerprint ? [{ system: STEERING_REF, id: steer.fingerprint }] : [])],
     });
+    await this.keepNotes(projectId, sessionId, correlationId, result.memoryNotes);
     await this.store.setDeliveryState(projectId, sessionId, ownerMessage.id, "delivered", ACTORS.relay);
     return { status: "answered", correlationId, ownerMessage, answer, orchestratorCalls: result.orchestratorCalls };
   }
@@ -265,17 +297,38 @@ export class Relay {
   private async askOrchestratorUnsafe(orchestrator: Orchestrator, label: string, projectId: ProjectId, sessionId: SessionId, correlationId: CorrelationId, rawQuestion: string, signal: AbortSignal, hop: Hop): Promise<string> {
     // A fresh native session (first hop, or the owner switched provider) starts with a brief from
     // the session's durable log; a model switch is announced. Exactly what is stored is what is dispatched.
-    const prefix = await this.orchestratorContext(projectId, sessionId, orchestrator.runtime, label);
-    const question = fitInline(prefix + rawQuestion);
+    // The project's own work location (a folder here or its server). A location that cannot be
+    // resolved is an error: the request must never run in some other project's folder instead.
+    let place: { workspace: RunWorkspace; key: string } | null = null;
+    let placeError: string | null = null;
+    try {
+      place = (await this.workspaceFor?.(projectId)) ?? null;
+    } catch (e) {
+      placeError = `The project's work location cannot be used (${e instanceof Error ? redactError(e.message).slice(0, 300) : "unknown error"}); the request was not sent.`;
+    }
+    const steer = await this.steeringContext(projectId);
+    const ctx = await this.orchestratorContext(projectId, sessionId, orchestrator.runtime, label, place?.key ?? DEFAULT_WORKSPACE, steer);
+    // Context never pushes the request itself out of the message.
+    const limit = MAX_INLINE_TEXT_BYTES - 64;
+    const prefix = textBytes(ctx.prefix) <= limit / 2 ? ctx.prefix : "";
+    const question = prefix + fitInline(rawQuestion, limit - textBytes(prefix));
     const { message: instruction } = await this.store.appendMessage(projectId, sessionId, {
       sender: ACTORS.advisor,
       recipients: [ACTORS.orchestrator],
       kind: "instruction",
       content: { type: "text", text: question },
       correlationId,
-      resourceRefs: [{ system: RUNTIME_REF.orchestrator, id: label }],
+      resourceRefs: [
+        { system: RUNTIME_REF.orchestrator, id: label },
+        ...(place && TOKEN.test(place.key) ? [{ system: WORKSPACE_REF, id: place.key }] : []),
+        ...(steer.fingerprint && prefix ? [{ system: STEERING_REF, id: ctx.steeringSent ? steer.fingerprint : (ctx.steeringSeen ?? steer.fingerprint) }] : []),
+      ],
     });
     hop.instructionId = instruction.id;
+    if (placeError) {
+      await this.store.setDeliveryState(projectId, sessionId, instruction.id, "failed", ACTORS.relay, placeError.slice(0, 900));
+      return placeError;
+    }
 
     const orchStatus = orchestrator.status();
     if (orchStatus.state !== "ready") {
@@ -295,7 +348,8 @@ export class Relay {
       return "The request was cancelled; the orchestrator was not contacted.";
     }
 
-    const binding = await this.activeBinding(projectId, sessionId, orchestrator.runtime);
+    // A native session is only continued in the place it was created.
+    const binding = ctx.resume ? await this.activeBinding(projectId, sessionId, orchestrator.runtime) : undefined;
 
     // Authorize and record the intent atomically under the store's session lock (refused if the
     // project or session was paused or archived meanwhile), durably, before the side effect.
@@ -310,7 +364,7 @@ export class Relay {
     let res: OrchestratorResult;
     this.phase.set(sessionId, "orchestrator");
     try {
-      res = await orchestrator.run({ prompt: question, resumeNativeSessionId: binding?.nativeSessionId, signal, ...(Object.keys(agents).length ? { agents } : {}) });
+      res = await orchestrator.run({ prompt: question, resumeNativeSessionId: binding?.nativeSessionId, signal, ...(place ? { workspace: place.workspace } : {}), ...(Object.keys(agents).length ? { agents } : {}) });
     } catch (e) {
       // An adapter that throws (for example while preparing its config dir) is a failed run, not a stuck one.
       res = { ok: false, text: "", nativeSessionId: null, error: `orchestrator failed: ${e instanceof Error ? redactError(e.message) : "unknown error"}`, toolUses: [] };
@@ -413,18 +467,34 @@ export class Relay {
   }
 
   /**
-   * Text placed before an orchestrator instruction:
-   * - no active native session for this runtime but the session has history: a brief of the
-   *   recent conversation, so a new orchestrator (other account or provider) loses nothing;
+   * Text placed before an orchestrator instruction, and whether its native session may continue:
+   * - no usable native session (first hop, another provider or account, or the project's work
+   *   location changed) but the session has history: a brief of the recent conversation, so a
+   *   new orchestrator loses nothing;
+   * - the project's steering files, when the session is new or they changed since it last got them;
    * - same native session but the model changed since the last instruction: a one-line note.
    */
-  private async orchestratorContext(projectId: ProjectId, sessionId: SessionId, runtime: string, label: string): Promise<string> {
+  private async orchestratorContext(
+    projectId: ProjectId,
+    sessionId: SessionId,
+    runtime: string,
+    label: string,
+    workspaceKey: string,
+    steer: { text: string; fingerprint: string | null },
+  ): Promise<{ prefix: string; resume: boolean; steeringSent: boolean; steeringSeen: string | undefined }> {
     const msgs = await this.store.listMessages(projectId, sessionId);
-    const prev = msgs.filter((m) => m.kind === "instruction" && m.recipients.some((r) => r.id === ACTORS.orchestrator.id)).map((m) => refLabel(m, RUNTIME_REF.orchestrator)).filter((l): l is string => !!l).at(-1);
+    const instructions = msgs.filter((m) => m.kind === "instruction" && m.recipients.some((r) => r.id === ACTORS.orchestrator.id));
+    const prev = instructions.map((m) => refLabel(m, RUNTIME_REF.orchestrator)).filter((l): l is string => !!l).at(-1);
     const changed = prev && prev !== label ? `You now run on ${label}; earlier orchestrator work in this session ran on ${prev}.` : "";
-    const binding = await this.activeBinding(projectId, sessionId, runtime);
+    const last = instructions.at(-1);
+    const moved = !!last && (refLabel(last, WORKSPACE_REF) ?? DEFAULT_WORKSPACE) !== workspaceKey;
+    const binding = moved ? undefined : await this.activeBinding(projectId, sessionId, runtime);
+    const steeringSeen = binding ? instructions.map((m) => refLabel(m, STEERING_REF)).filter((l): l is string => !!l).at(-1) : undefined;
+    const steeringSent = !!steer.fingerprint && steeringSeen !== steer.fingerprint;
+    const steering = steeringSent ? steer.text : "";
     const who = (m: Message) => (m.sender.kind === "owner" ? "Owner" : m.sender.id === ACTORS.advisor.id ? "Advisor" : m.sender.id === ACTORS.orchestrator.id ? "Orchestrator" : null);
     const chat = msgs.filter((m) => m.kind === "chat" && m.content.type === "text" && who(m));
+    const base = { resume: !!binding, steeringSent, steeringSeen };
     // The current owner message is the advisor's concern; the brief is only worth it with earlier history.
     if (!binding && chat.length > 1) {
       const lines: string[] = [];
@@ -436,9 +506,31 @@ export class Relay {
         lines.unshift(line);
         total += line.length;
       }
-      return `[Commander context: you are starting a new session inside an ongoing Commander conversation.${changed ? ` ${changed}` : ""} Recent messages from its durable log, oldest first:]\n${lines.join("\n")}\n[End of context. The advisor's request follows.]\n\n`;
+      const why = [changed, moved ? "The project's work location changed since the earlier orchestrator work in this session." : ""].filter(Boolean).join(" ");
+      return { ...base, prefix: `${steering}[Commander context: you are starting a new session inside an ongoing Commander conversation.${why ? ` ${why}` : ""} Recent messages from its durable log, oldest first:]\n${lines.join("\n")}\n[End of context. The advisor's request follows.]\n\n` };
     }
-    return changed ? `[Commander note: ${changed}]\n\n` : "";
+    return { ...base, prefix: `${steering}${changed ? `[Commander note: ${changed}]\n\n` : ""}` };
+  }
+
+  /** The project's shared steering files; a failure to read them never blocks an exchange. */
+  private async steeringContext(projectId: ProjectId): Promise<{ text: string; fingerprint: string | null }> {
+    try {
+      const c = await this.steering?.contextFor(projectId);
+      if (c?.text && c.fingerprint && TOKEN.test(c.fingerprint)) return c;
+    } catch {
+      /* steering unreadable: the exchange goes on without it */
+    }
+    return { text: "", fingerprint: null };
+  }
+
+  /** Stores what the advisor asked to remember in the project memory, and says so in the session. */
+  private async keepNotes(projectId: ProjectId, sessionId: SessionId, correlationId: CorrelationId, notes: string[] | undefined): Promise<void> {
+    if (!this.steering || !notes?.length) return;
+    const kept: string[] = [];
+    for (const n of notes.slice(0, 3)) {
+      if (await this.steering.remember(projectId, n, "advisor").catch(() => false)) kept.push(n.replace(/\s+/g, " ").trim().slice(0, 500));
+    }
+    if (kept.length) await this.notice(projectId, sessionId, correlationId, `Saved to project memory: ${kept.join(" | ")}`).catch(() => undefined);
   }
 
   private async blocked(projectId: ProjectId, sessionId: SessionId, ownerMessage: Message, correlationId: CorrelationId, reason: string, markFailed = true): Promise<RelayOutcome> {

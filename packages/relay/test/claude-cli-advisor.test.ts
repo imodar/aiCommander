@@ -61,7 +61,7 @@ describe("ClaudeCliAdvisor", () => {
     const a = f.calls[0]!.args;
     const flag = (n: string) => a[a.indexOf(n) + 1];
     expect(flag("--tools")).toBe("");
-    expect(JSON.parse(flag("--json-schema")!)).toMatchObject({ required: ["action", "text"] });
+    expect(JSON.parse(flag("--json-schema")!)).toMatchObject({ required: ["action", "text", "remember"] });
     expect(a).not.toContain("--allowedTools");
     expect(a.join(" ")).not.toMatch(/dangerously|bypassPermissions/);
     expect(f.calls[0]!.stdin).toMatch(/Owner message:\nwhat packages exist\?/);

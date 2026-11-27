@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
-import type { AdapterStatus, Orchestrator, OrchestratorEvent, OrchestratorRequest, OrchestratorResult, SubagentDefinition } from "./adapters";
+import type { AdapterStatus, Orchestrator, OrchestratorEvent, OrchestratorRequest, OrchestratorResult, RunWorkspace, SubagentDefinition } from "./adapters";
 import { consumeClaudeStream, READ_ONLY_TOOLS } from "./claude-orchestrator";
 
 /**
@@ -57,6 +57,11 @@ export interface ClaudeCliOrchestratorConfig {
    * server name; nothing else is loaded (`--strict-mcp-config`).
    */
   mcpServers?: Record<string, unknown> | undefined;
+  /**
+   * true = no default folder is required: each request brings the project's own work location
+   * (a request without one is refused at run time). Used by the switching orchestrator.
+   */
+  workdirOptional?: boolean | undefined;
 }
 
 export type SpawnFn = (command: string, args: string[], options: SpawnOptions) => ChildProcess;
@@ -66,6 +71,16 @@ const SYSTEM_APPEND = [
   "You have read-only access to the working directory. You cannot edit files or run commands.",
   "Answer concisely with evidence (file paths, line numbers). Say clearly what you could not verify.",
 ].join("\n");
+
+/** System prompt addition for a project the owner put in work mode. */
+const workSystemAppend = (commands: readonly string[]) =>
+  [
+    "You are a Claude Code session acting as the orchestrator for the AI Command Center (Commander), carrying out a request relayed by the advisor.",
+    "The owner put this project in work mode: you may read and edit files inside the working directory only.",
+    commands.length ? `You may run only shell commands that start with one of: ${commands.join(" | ")}. Every other command is denied.` : "You cannot run shell commands.",
+    "When something is denied, say so plainly instead of working around it. Do not commit, push or deploy unless an allowed command covers it and the request asks for it.",
+    "Report exactly what you changed (files, commands and their results) and what you could not verify.",
+  ].join("\n");
 
 /** What the CLI needs to find its install, config and login. API keys are deliberately absent. */
 const ENV_ALLOWLIST = [
@@ -91,6 +106,8 @@ export class ClaudeCliOrchestrator implements Orchestrator {
   readonly runtime = "claude-code";
   private readonly cfg: { workdir: string | undefined; claudePath: string; model: string | undefined; maxTurns: number; maxBudgetUsd: number; timeoutMs: number; maxResultChars: number; env: Record<string, string>; tools: readonly string[]; systemAppend: string; jsonSchema: object | undefined; mcpServers: Record<string, unknown> };
   private readonly reason: string | undefined;
+  /** A caller-supplied system prompt (the advisor's) is never replaced by the work-mode one. */
+  private readonly customPrompt: boolean;
   /** Credential source the CLI reported on its last run, for status display. */
   lastCredentialSource: string | null = null;
 
@@ -114,8 +131,11 @@ export class ClaudeCliOrchestrator implements Orchestrator {
       jsonSchema: config.jsonSchema,
       mcpServers: Object.fromEntries(Object.entries(config.mcpServers ?? {}).filter(([n]) => MCP_NAME.test(n))),
     };
+    this.customPrompt = config.systemAppend !== undefined;
     const missing: string[] = [];
-    if (!this.cfg.workdir) missing.push("CLAUDE_ORCHESTRATOR_WORKDIR");
+    if (!this.cfg.workdir) {
+      if (!config.workdirOptional) missing.push("CLAUDE_ORCHESTRATOR_WORKDIR");
+    }
     else if (!existsSync(this.cfg.workdir) || !statSync(this.cfg.workdir).isDirectory()) missing.push("CLAUDE_ORCHESTRATOR_WORKDIR (not a directory)");
     // Canonical path: the CLI scopes file access to its working directory, so give it the real one.
     else this.cfg.workdir = realpathSync(this.cfg.workdir);
@@ -133,28 +153,47 @@ export class ClaudeCliOrchestrator implements Orchestrator {
       capabilities: { sendMessage: "supported", streamEvents: "supported", resume: "supported", cancel: "supported" } as const,
     };
     if (this.reason) return { ...base, state: "not_configured", reason: this.reason };
-    return { ...base, state: "ready", model: `local Claude Code session (${this.cfg.model ?? "CLI default model"})` };
+    return { ...base, state: "ready", model: `${this.cfg.workdir ? "local Claude Code session" : "Claude Code session in each project's work location"} (${this.cfg.model ?? "CLI default model"})` };
   }
 
-  /** Exposed for tests: the exact CLI arguments. The prompt goes on stdin, never on the command line. */
-  buildArgs(req: Pick<OrchestratorRequest, "resumeNativeSessionId">, mcpConfigPath?: string, agentsPath?: string): string[] {
-    // Delegation needs the Task tool; subagents only get the read-only tools listed in their file.
-    const tools = (agentsPath && this.cfg.tools.length ? [...this.cfg.tools, "Task"] : this.cfg.tools).join(",");
+  /** Tools the session has: read-only by default; work mode adds edits, and Bash only when commands are allowed. */
+  private toolsFor(work: Pick<RunWorkspace, "access" | "allowedCommands"> | undefined): readonly string[] {
+    if (!this.cfg.tools.length || work?.access !== "write") return this.cfg.tools;
+    return [...this.cfg.tools, "Edit", "Write", ...(work.allowedCommands.length ? ["Bash"] : [])];
+  }
+
+  /**
+   * Exposed for tests: the exact CLI arguments. The prompt goes on stdin, never on the command line.
+   * `agents` is a file path or inline JSON. `work` is the project's access level.
+   */
+  buildArgs(req: Pick<OrchestratorRequest, "resumeNativeSessionId">, mcpConfigPath?: string, agents?: string, work?: Pick<RunWorkspace, "access" | "allowedCommands">): string[] {
+    const canDelegate = !!agents && this.cfg.tools.length > 0;
+    const writing = this.cfg.tools.length > 0 && work?.access === "write";
+    // Delegation needs the Task tool; subagents only get tools the session itself has.
+    const tools = [...this.toolsFor(work), ...(canDelegate ? ["Task"] : [])].join(",");
+    const prompt = writing && !this.customPrompt ? workSystemAppend(work.allowedCommands) : this.cfg.systemAppend;
     const args = [
       "-p",
       "--output-format", "stream-json",
       "--verbose",
       "--tools", tools,
-      "--permission-mode", "dontAsk",
+      // dontAsk denies whatever is not pre-approved. acceptEdits additionally lets file edits inside the
+      // working directory through; edits elsewhere and unlisted commands still need a prompt, which a
+      // headless run cannot answer, so they are denied (verified against the real CLI 2.1.332).
+      "--permission-mode", writing ? "acceptEdits" : "dontAsk",
       "--max-turns", String(this.cfg.maxTurns),
       "--max-budget-usd", String(this.cfg.maxBudgetUsd),
       "--setting-sources", "",
       "--strict-mcp-config",
-      "--append-system-prompt", this.mcpNames().length ? `${this.cfg.systemAppend}\nThe owner also enabled these MCP servers for you: ${this.mcpNames().join(", ")}.` : this.cfg.systemAppend,
+      "--append-system-prompt", mcpConfigPath && this.mcpNames().length ? `${prompt}\nThe owner also enabled these MCP servers for you: ${this.mcpNames().join(", ")}.` : prompt,
     ];
-    const allowed = [...(mcpConfigPath ? this.mcpNames().map((n) => `mcp__${n}`) : []), ...(agentsPath && this.cfg.tools.length ? ["Task"] : [])];
+    const allowed = [
+      ...(mcpConfigPath ? this.mcpNames().map((n) => `mcp__${n}`) : []),
+      ...(canDelegate ? ["Task"] : []),
+      ...(writing ? work.allowedCommands.filter((c) => COMMAND_PREFIX.test(c)).map((c) => `Bash(${c}:*)`) : []),
+    ];
     if (mcpConfigPath && this.mcpNames().length) args.push("--mcp-config", mcpConfigPath);
-    if (agentsPath && this.cfg.tools.length) args.push("--agents", agentsPath);
+    if (canDelegate) args.push("--agents", agents);
     if (allowed.length) args.push("--allowedTools", ...allowed);
     if (this.cfg.jsonSchema) args.push("--json-schema", JSON.stringify(this.cfg.jsonSchema));
     if (this.cfg.model) args.push("--model", this.cfg.model);
@@ -168,10 +207,33 @@ export class ClaudeCliOrchestrator implements Orchestrator {
   }
 
   async run(req: OrchestratorRequest, onEvent?: (e: OrchestratorEvent) => void): Promise<OrchestratorResult> {
-    if (this.reason) return { ok: false, text: "", nativeSessionId: null, error: `Claude orchestrator not configured: ${this.reason}`, toolUses: [] };
-    if (req.signal.aborted) return { ok: false, text: "", nativeSessionId: null, error: "cancelled", toolUses: [] };
-    const agents = this.cfg.tools.length ? subagents(req.agents, this.cfg.tools) : {};
-    if (!this.mcpNames().length && !Object.keys(agents).length) return this.runWith(req, onEvent);
+    const fail = (error: string): OrchestratorResult => ({ ok: false, text: "", nativeSessionId: null, error, toolUses: [] });
+    if (this.reason) return fail(`Claude orchestrator not configured: ${this.reason}`);
+    if (req.signal.aborted) return fail("cancelled");
+
+    // The project's work location wins; without one, the configured default folder, read-only.
+    const ws: RunWorkspace | null = req.workspace ?? (this.cfg.workdir ? { kind: "local", path: this.cfg.workdir, access: "read", allowedCommands: [] } : null);
+    if (!ws) return fail("this project has no work location yet: set one in Project setup (a folder here, or the project's server), or configure CLAUDE_ORCHESTRATOR_WORKDIR");
+    let cwd: string | undefined;
+    if (ws.kind === "local") {
+      try {
+        // Canonical path: the CLI scopes file access to its working directory, so give it the real one.
+        cwd = realpathSync(ws.path);
+        if (!statSync(cwd).isDirectory()) return fail("the project's work location is not a folder");
+      } catch {
+        return fail("the project's work location does not exist on this machine");
+      }
+    } else if (!SSH_DESTINATION.test(ws.destination) || !ABSOLUTE_PATH.test(ws.path) || (ws.claudePath !== undefined && !ABSOLUTE_PATH.test(ws.claudePath))) {
+      return fail("the project's server location is not valid");
+    }
+
+    const tools = this.toolsFor(ws);
+    const agents = this.cfg.tools.length ? subagents(req.agents, tools) : {};
+    const hasAgents = Object.keys(agents).length > 0;
+    // A remote server cannot read files written here: agents go inline, and MCP servers (whose
+    // config can hold secrets) are not sent to another machine.
+    if (ws.kind === "ssh") return this.runWith(req, onEvent, ws, cwd, undefined, hasAgents ? JSON.stringify(agents) : undefined);
+    if (!this.mcpNames().length && !hasAgents) return this.runWith(req, onEvent, ws, cwd);
     // The config can hold secrets: a private directory, removed as soon as the run ends.
     const dir = await mkdtemp(path.join(os.tmpdir(), "aic-mcp-"));
     try {
@@ -181,29 +243,36 @@ export class ClaudeCliOrchestrator implements Orchestrator {
         mcpFile = path.join(dir, "mcp.json");
         await writeFile(mcpFile, JSON.stringify({ mcpServers: this.cfg.mcpServers }), { mode: 0o600, flag: "wx" });
       }
-      if (Object.keys(agents).length) {
+      if (hasAgents) {
         agentsFile = path.join(dir, "agents.json");
         await writeFile(agentsFile, JSON.stringify(agents), { mode: 0o600, flag: "wx" });
       }
-      return await this.runWith(req, onEvent, mcpFile, agentsFile);
+      return await this.runWith(req, onEvent, ws, cwd, mcpFile, agentsFile);
     } finally {
       await rm(dir, { recursive: true, force: true }).catch(() => undefined);
     }
   }
 
-  private async runWith(req: OrchestratorRequest, onEvent: ((e: OrchestratorEvent) => void) | undefined, mcpConfigPath?: string, agentsPath?: string): Promise<OrchestratorResult> {
+  /**
+   * Exposed for tests: the process to start. A local run starts the CLI in the folder. A server run
+   * starts this machine's own ssh client (batch mode, strict host keys: its keys and known_hosts, no
+   * password prompt) and runs the server's CLI in the project folder there, under that server's sign-in.
+   */
+  command(args: string[], ws: RunWorkspace, cwd: string | undefined): { command: string; args: string[]; options: SpawnOptions } {
+    if (ws.kind === "local") return { command: this.cfg.claudePath, args, options: { cwd: cwd!, env: this.cfg.env, stdio: ["pipe", "pipe", "pipe"], shell: false } };
+    const remote = `cd -- ${shq(ws.path)} && exec ${shq(ws.claudePath ?? "claude")} ${args.map(shq).join(" ")}`;
+    const env = sshEnv(this.cfg.env);
+    return { command: "ssh", args: sshArgs(ws, remote), options: { env, stdio: ["pipe", "pipe", "pipe"], shell: false } };
+  }
 
+  private async runWith(req: OrchestratorRequest, onEvent: ((e: OrchestratorEvent) => void) | undefined, ws: RunWorkspace, cwd: string | undefined, mcpConfigPath?: string, agents?: string): Promise<OrchestratorResult> {
     const ac = new AbortController();
     let child: ChildProcess;
+    const cmd = this.command(this.buildArgs(req, mcpConfigPath, agents, ws), ws, cwd);
     try {
-      child = this.spawnFn(this.cfg.claudePath, this.buildArgs(req, mcpConfigPath, agentsPath), {
-        cwd: this.cfg.workdir!,
-        env: this.cfg.env,
-        stdio: ["pipe", "pipe", "pipe"],
-        shell: false,
-      });
+      child = this.spawnFn(cmd.command, cmd.args, cmd.options);
     } catch (e) {
-      return { ok: false, text: "", nativeSessionId: null, error: `could not start claude: ${e instanceof Error ? e.message : String(e)}`, toolUses: [] };
+      return { ok: false, text: "", nativeSessionId: null, error: `could not start ${cmd.command}: ${e instanceof Error ? e.message : String(e)}`, toolUses: [] };
     }
 
     let stderr = "";
@@ -293,6 +362,33 @@ export class ClaudeCliOrchestrator implements Orchestrator {
 }
 
 const KILL_GRACE_MS = 5_000;
+/** Same shapes the contracts accept; checked again here because this is where they reach a command line. */
+const SSH_DESTINATION = /^(?:[A-Za-z_][A-Za-z0-9._-]{0,63}@)?[A-Za-z0-9][A-Za-z0-9._-]{0,252}$/;
+const ABSOLUTE_PATH = /^\/[^\x00-\x1f\x7f]*$/;
+const COMMAND_PREFIX = /^[A-Za-z0-9][A-Za-z0-9 ._\/:=@+-]{0,119}$/;
+/** What ssh itself needs; the CLI's profile variables stay on this machine. */
+const SSH_ENV = ["PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "USERPROFILE", "SystemRoot"];
+/** POSIX single-quoting for the one remote command line. */
+const shq = (v: string) => `'${v.replace(/'/g, `'\\''`)}'`;
+export const shellQuote = shq;
+
+/**
+ * Arguments for this machine's ssh client: batch mode (never a password prompt), strict host keys
+ * (an unknown server is refused, not trusted on first use), and one remote command line.
+ */
+export function sshArgs(ws: { destination: string; port?: number | undefined }, remote: string): string[] {
+  if (!SSH_DESTINATION.test(ws.destination)) throw new Error("invalid ssh destination");
+  return ["-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=30", ...(ws.port ? ["-p", String(ws.port)] : []), "--", ws.destination, remote];
+}
+
+/** The environment ssh itself needs, taken from an allowlisted environment. */
+export function sshEnv(src: Record<string, string | undefined>): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const k of SSH_ENV) if (typeof src[k] === "string") env[k] = src[k]!;
+  if (typeof process.env.SSH_AUTH_SOCK === "string") env.SSH_AUTH_SOCK = process.env.SSH_AUTH_SOCK;
+  return env;
+}
+
 /** MCP server names become tool prefixes (`mcp__<name>`); anything else is dropped. */
 const MCP_NAME = /^[A-Za-z0-9_-]{1,64}$/;
 

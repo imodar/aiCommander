@@ -53,7 +53,8 @@ async function start(
   };
   const advisorRuntimes = runtimesFromEnv(process.env, runtimeLookup);
   const vault = config.secretsDir ? await SecretVault.open(config.secretsDir, config.dataRoot) : null;
-  const { app, ctx } = await buildApp({ config, store, principals, advisorRuntimes, runtimeLookup, vault, ...(runtimesFile ? { runtimesFile } : {}) });
+  const orchestratorDefaults = { workdir: process.env.CLAUDE_ORCHESTRATOR_WORKDIR || undefined, claudePath: process.env.CLAUDE_PATH || undefined };
+  const { app, ctx } = await buildApp({ config, store, principals, advisorRuntimes, runtimeLookup, vault, orchestratorDefaults, ...(runtimesFile ? { runtimesFile } : {}) });
   registry.current = (ctx as { runtimes?: RuntimeLookup }).runtimes;
   registry.mcp = ctx.mcpServers;
   if (advisorRuntimes) {

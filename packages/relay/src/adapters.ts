@@ -40,8 +40,25 @@ export interface SubagentDefinition {
   model?: string | undefined;
 }
 
+/**
+ * Where a project's code lives: a folder on this machine, or a folder on the project's own
+ * server reached with the machine's ssh client (its keys, its known_hosts; nothing is stored).
+ */
+export type WorkLocation =
+  | { kind: "local"; path: string }
+  | { kind: "ssh"; destination: string; port?: number | undefined; path: string; claudePath?: string | undefined };
+
+/** A project's work location with what the orchestrator may do there. */
+export type RunWorkspace = WorkLocation & {
+  /** read = Read/Glob/Grep. write = also edit files there and run the allowed command prefixes. */
+  access: "read" | "write";
+  allowedCommands: readonly string[];
+};
+
 export interface OrchestratorRequest {
   prompt: string;
+  /** The project's work location; absent = the adapter's configured default folder, read-only. */
+  workspace?: RunWorkspace | undefined;
   /** Native runtime session to continue, from a persisted runtime binding. */
   resumeNativeSessionId?: string | undefined;
   signal: AbortSignal;
@@ -107,6 +124,8 @@ export interface AdvisorResult {
   orchestratorCalls: number;
   /** Native advisor thread id, when the runtime keeps one (Codex). */
   nativeSessionId?: string | null;
+  /** Short lasting facts the advisor asked to keep in the project's memory (Commander steering). */
+  memoryNotes?: string[] | undefined;
 }
 
 export interface Advisor {

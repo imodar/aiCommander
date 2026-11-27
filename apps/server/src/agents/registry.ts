@@ -14,10 +14,12 @@ import { HttpError } from "../http/errors";
 
 const FileSchema = z.strictObject({ version: z.literal(1), agents: z.array(AgentDefinitionSchema).max(64) });
 
-const BUILT_IN: { id: "advisor" | "orchestrator"; name: string; description: string }[] = [
-  { id: "advisor", name: "Advisor", description: "Talks with you, challenges plans and decides when to consult the orchestrator. Read-only." },
-  { id: "orchestrator", name: "Orchestrator", description: "Reads the project and answers the advisor's requests with evidence. Read-only in this build." },
+const BUILT_IN: { id: "advisor" | "orchestrator"; name: string; description: string; instructions: string }[] = [
+  { id: "advisor", name: "Advisor", description: "Talks with you, challenges plans and decides when to consult the orchestrator. Read-only.", instructions: "" },
+  { id: "orchestrator", name: "Orchestrator", description: "Works in each project's own work location and answers the advisor's requests with evidence. Read-only unless you put a project in work mode.", instructions: "" },
 ];
+
+const OLD_DESCRIPTIONS = new Set(["Reads the project and answers the advisor's requests with evidence. Read-only in this build."]);
 
 export class AgentRegistry {
   private queue: Promise<unknown> = Promise.resolve();
@@ -31,7 +33,12 @@ export class AgentRegistry {
   async list(): Promise<AgentDefinition[]> {
     const stored = await this.read();
     const at = nowTimestamp();
-    const builtIn = BUILT_IN.map((b) => stored.find((a) => a.id === b.id) ?? { ...b, roleClass: b.id, builtIn: true, createdAt: at, updatedAt: at });
+    const builtIn = BUILT_IN.map((b) => {
+      const kept = stored.find((a) => a.id === b.id);
+      if (!kept) return { ...b, roleClass: b.id, builtIn: true, createdAt: at, updatedAt: at };
+      // A description the owner never changed follows the product (it used to say "Read-only in this build").
+      return OLD_DESCRIPTIONS.has(kept.description) ? { ...kept, description: b.description } : kept;
+    });
     return [...builtIn, ...stored.filter((a) => !a.builtIn)];
   }
 
@@ -39,17 +46,17 @@ export class AgentRegistry {
     return (await this.list()).find((a) => a.id === id) ?? null;
   }
 
-  create(input: { id: string; name: string; description: string }): Promise<AgentDefinition> {
+  create(input: { id: string; name: string; description: string; instructions?: string | undefined }): Promise<AgentDefinition> {
     return this.write(async (agents) => {
       if (BUILT_IN.some((b) => b.id === input.id) || agents.some((a) => a.id === input.id)) throw new HttpError(409, "conflict", `agent "${input.id}" already exists`);
       const at = nowTimestamp();
-      const a: AgentDefinition = { id: input.id, name: input.name, description: input.description, roleClass: "worker", builtIn: false, createdAt: at, updatedAt: at };
+      const a: AgentDefinition = { id: input.id, name: input.name, description: input.description, instructions: input.instructions ?? "", roleClass: "worker", builtIn: false, createdAt: at, updatedAt: at };
       agents.push(a);
       return a;
     });
   }
 
-  update(id: string, patch: { name?: string | undefined; description?: string | undefined }): Promise<AgentDefinition> {
+  update(id: string, patch: { name?: string | undefined; description?: string | undefined; instructions?: string | undefined }): Promise<AgentDefinition> {
     return this.write(async (agents) => {
       let a = agents.find((x) => x.id === id);
       if (!a) {
@@ -61,6 +68,7 @@ export class AgentRegistry {
       }
       if (patch.name !== undefined) a.name = patch.name;
       if (patch.description !== undefined) a.description = patch.description;
+      if (patch.instructions !== undefined && !a.builtIn) a.instructions = patch.instructions;
       a.updatedAt = nowTimestamp();
       return a;
     });
