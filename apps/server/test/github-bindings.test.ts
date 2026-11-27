@@ -47,7 +47,7 @@ async function setup() {
   const beta = await addAccount("Beta", "ghp_tokenForBetaAccount1234567");
   const p1 = (await createProject(s.app, b, "one", [{ kind: "git", uri: "https://github.com/legacy/source.git", readOnly: true }])).id as string;
   const p2 = (await createProject(s.app, b, "two")).id as string;
-  const bind = (pid: string, payload: unknown, headers = b.headers()) => s!.app.inject({ method: "PUT", url: `/api/projects/${pid}/github/binding`, headers, payload });
+  const bind = (pid: string, payload: Record<string, unknown>, headers = b.headers()) => s!.app.inject({ method: "PUT", url: `/api/projects/${pid}/github/binding`, headers, payload });
   const view = (pid: string) => s!.app.inject({ url: `/api/projects/${pid}/github`, headers: { cookie: b.cookie } });
   return { gh, b, alpha, beta, p1, p2, bind, view };
 }

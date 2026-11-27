@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../api/endpoints";
+import { ServersManager } from "../components/ServersManager";
 import { Badge, Card, ErrorState, Loading, ObservedMeta, PageHeader, StateBox, type Tone } from "../components/ui";
 import { bytes, duration, num } from "../lib/format";
 import { useInfraEvents, useObserved } from "../lib/hooks";
@@ -69,6 +70,7 @@ export function Infra() {
   return (
     <div className="max-w-6xl mx-auto flex flex-col gap-gutter-lg">
       <PageHeader title="Servers & Docker" subtitle="Read-only view through the host bridge. Unknown values are shown as Unknown, never as zero." />
+      <ServersManager onChanged={reloadServers} />
       {servers.state === "loading" && <Loading />}
       {servers.state === "error" && (
         <ErrorState error={servers.error} onRetry={reloadServers} what={servers.error.status === 404 ? "endpoint:Infrastructure monitoring" : "servers"} />
@@ -77,7 +79,7 @@ export function Infra() {
         <>
           <ObservedMeta o={servers.observed} />
           {list.length === 0 ? (
-            <Card><StateBox icon="dns" title="No servers configured">The operator has not registered any host with the bridge.</StateBox></Card>
+            <Card><StateBox icon="dns" title="No servers yet">Add a server above: each one runs the read-only host bridge.</StateBox></Card>
           ) : (
             <>
               <div role="tablist" aria-label="Servers" className="flex flex-wrap gap-gutter-xs">
