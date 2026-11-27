@@ -184,6 +184,7 @@ export const TaskBranch = z.string().regex(/^aicommander\/task-[0-9a-f]{16}$/);
  *   conflict   a piece that did not merge cleanly; its changes were handed to the parent to redo
  *   empty      finished without changes
  *   discarded  thrown away; nothing reached the project
+ *   publishing being pushed to GitHub (a second send or a discard is refused meanwhile)
  *   pushed     the branch is on GitHub and a pull request waits for approval
  */
 export const TaskWork = z.strictObject({
@@ -197,7 +198,7 @@ export const TaskWork = z.strictObject({
   dir: z.string().max(1024),
   /** `git diff --stat` against the base, shortened. */
   changes: z.string().max(4000).optional(),
-  state: z.enum(["ready", "merged", "conflict", "empty", "discarded", "pushed"]),
+  state: z.enum(["ready", "merged", "conflict", "empty", "discarded", "publishing", "pushed"]),
   approvalId: z.string().max(64).optional(),
 });
 export type TaskWork = z.infer<typeof TaskWork>;

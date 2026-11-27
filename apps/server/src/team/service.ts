@@ -206,6 +206,15 @@ export interface TaskDeps {
   now?: () => Date;
 }
 
+/** A pull request Commander asks for with a task's branch. */
+export interface PullRequestAsk {
+  title: string;
+  head: string;
+  base: string;
+  body: string;
+  headSha: string;
+}
+
 /** One parsed assignment from an answer. */
 interface Assignment {
   assignee: string;
@@ -517,12 +526,22 @@ export class TaskService {
     if (queued) this.pump(projectId);
   }
 
-  /** Removes a task's copy (and its branch): nothing it did reaches the project. */
+  /** Removes a task's copy (and its branch), and its pieces' branches: nothing it did reaches the project. */
   private async dropWork(projectId: ProjectId, task: Task, why: string): Promise<void> {
-    if (!task.work || task.work.state === "discarded" || task.work.state === "pushed") return;
+    await this.cleanPieces(projectId, task.id);
+    if (!task.work || task.work.state === "discarded" || task.work.state === "pushed" || task.work.state === "publishing") return;
     const r = await this.git(projectId, () => this.trees.remove(projectId, task.work!));
     await this.setWork(projectId, task.id, { ...task.work, state: "discarded" });
     await this.log(projectId, "commander", r.ok ? `the copy of "${task.title}" was discarded (${why})` : `the copy of "${task.title}" could not be removed: ${r.reason ?? "git failed"}`, task.id);
+  }
+
+  /** Removes the branches a parent's pieces left (after its review, or when it ends otherwise). */
+  private async cleanPieces(projectId: ProjectId, parentId: TaskId): Promise<void> {
+    const pieces = (await this.read(projectId)).tasks.filter((t) => t.parentId === parentId && !isOpen(t) && t.work && ["ready", "merged", "conflict"].includes(t.work.state));
+    for (const t of pieces) {
+      const r = await this.git(projectId, () => this.trees.remove(projectId, t.work!)).catch(() => ({ ok: false }));
+      if (r.ok && t.work!.state === "ready") await this.setWork(projectId, t.id, { ...t.work!, state: "discarded" });
+    }
   }
 
   /** The pieces' outcomes for the review run; in edit mode their branches are merged into the parent's copy first. */
@@ -587,11 +606,18 @@ export class TaskService {
       }
       const access = workspace?.access ?? "read";
       // An edit task never works in the shared folder: it gets its own copy (worktree + branch).
+      // Work that started on its own copy never goes on in the shared folder (edits were turned off meanwhile).
+      const parentWork = task.parentId ? (await this.read(projectId)).tasks.find((t) => t.id === task.parentId)?.work : undefined;
+      if ((work || parentWork) && access !== "write") return void (await fail("edit access for this project was turned off (or the emergency stop is on) while this work was under way; its copy is kept out of the shared folder", "refused"));
       if (workspace && access === "write") {
         const parent = task.parentId ? (await this.read(projectId)).tasks.find((t) => t.id === task.parentId) : undefined;
         if (task.parentId && !parent?.work) return void (await fail("the parent task has no copy to start this piece from", "refused"));
         const copy = await this.git(projectId, () => this.trees.prepare(projectId, task.id, parent?.work));
-        if (!copy.ok) return void (await fail(copy.reason, "refused"));
+        if (!copy.ok) {
+          // A half-made copy (a timeout during `git worktree add`) is not left behind.
+          if (!work) await this.git(projectId, () => this.trees.cleanup(projectId, task.id)).catch(() => undefined);
+          return void (await fail(copy.reason, "refused"));
+        }
         if (!work) {
           work = copy.work;
           await this.setWork(projectId, task.id, work);
@@ -687,7 +713,7 @@ export class TaskService {
         await this.settle(projectId, task.id);
         return;
       }
-      await this.finish(projectId, task.id, { state: "done", result, reviewing: false, ...cost }, task.reviewing ? `reviewed the pieces and finished "${task.title}"` : `finished "${task.title}"`, member.name);
+      // Copies are tidied before the task shows as done.
       // A piece's copy is no longer needed once its branch holds the work; the parent merges the branch.
       if (work && task.parentId) {
         const w = work;
@@ -696,7 +722,8 @@ export class TaskService {
       }
       if (work && !task.parentId && work.state === "empty") await this.dropWork(projectId, { ...task, work }, "no changes");
       // After a review, the pieces' branches are in the lead's branch (or were handed over as diffs).
-      if (review) for (const t of review.leftovers) await this.git(projectId, () => this.trees.remove(projectId, t.work!)).catch(() => undefined);
+      if (review) await this.cleanPieces(projectId, task.id);
+      await this.finish(projectId, task.id, { state: "done", result, reviewing: false, ...cost }, task.reviewing ? `reviewed the pieces and finished "${task.title}"` : `finished "${task.title}"`, member.name);
       const onBranch = work && !task.parentId && work.state === "ready" ? `\n\nThe changes are on branch ${work.branch}, not in the project yet. The owner sends them to GitHub as a pull request, or discards them, on Team & tasks.\n${changes}` : "";
       await this.tellSession(task, `${member.name} finished "${task.title}":\n\n${clean(defang(result), RESULT_CHARS)}${onBranch}`);
     } catch (e) {
@@ -704,36 +731,69 @@ export class TaskService {
     }
   }
 
-  /** Throws a finished task's copy away. The project is left exactly as it was. */
+  /** Throws a finished top-level task's copy away. The project is left exactly as it was. */
   async discard(projectId: ProjectId, taskId: TaskId, by: string): Promise<Task> {
-    const t = (await this.read(projectId)).tasks.find((x) => x.id === taskId);
-    if (!t) throw new HttpError(404, "not_found", "task not found");
-    if (isOpen(t)) throw new HttpError(409, "conflict", "stop the task first");
-    if (!t.work || t.work.state !== "ready") throw new HttpError(409, "conflict", "this task has no copy waiting for a decision");
+    const t = await this.mutate(projectId, (f) => {
+      const t = f.tasks.find((x) => x.id === taskId);
+      if (!t) throw new HttpError(404, "not_found", "task not found");
+      if (t.parentId) throw new HttpError(409, "conflict", "a piece's work belongs to its lead's task");
+      if (isOpen(t)) throw new HttpError(409, "conflict", "stop the task first");
+      if (!t.work || t.work.state !== "ready") throw new HttpError(409, "conflict", "this task has no copy waiting for a decision");
+      return { ...t };
+    });
     await this.dropWork(projectId, t, `discarded by ${by}`);
     return (await this.read(projectId)).tasks.find((x) => x.id === taskId)!;
   }
 
   /**
-   * Sends a finished top-level task's branch on: pushes it from the work location to the project's
-   * GitHub repository, then asks for the pull request through Approvals (`requestPr`). Nothing
-   * is merged here; GitHub's own rules stay in force.
+   * Sends a finished top-level task's branch on. The pull request is checked first (`pr.check`),
+   * then the branch is pushed from the work location to the project's GitHub repository, then the
+   * pull request is asked for through Approvals (`pr.request`). Nothing is merged here; GitHub's
+   * own rules stay in force. While it runs, a second send or a discard is refused.
    */
-  async publish(projectId: ProjectId, taskId: TaskId, by: string, repo: string, requestPr: (pr: { title: string; head: string; base: string; body: string; headSha: string }) => Promise<{ id: string }>): Promise<Task> {
-    const t = (await this.read(projectId)).tasks.find((x) => x.id === taskId);
-    if (!t) throw new HttpError(404, "not_found", "task not found");
-    if (t.parentId) throw new HttpError(409, "conflict", "a piece goes to its lead, not to GitHub");
-    if (t.state !== "done" || !t.work || t.work.state !== "ready") throw new HttpError(409, "conflict", "only a finished task with changes waiting for a decision can be sent");
-    if (!t.work.baseBranch) throw new HttpError(409, "conflict", "the work location was not on a branch when the task started, so there is no branch to open the pull request against");
-    const work = t.work;
-    const pushed = await this.git(projectId, () => this.trees.push(projectId, work, repo));
-    if (!pushed.ok) throw new HttpError(409, "conflict", pushed.reason);
-    const body = clean(`Work by ${t.assignee} through aiCommander.\n\n${t.result ?? ""}\n\nChanges:\n${work.changes ?? ""}`, 18_000);
-    const approval = await requestPr({ title: t.title, head: work.branch, base: work.baseBranch!, body, headSha: pushed.headSha });
-    await this.setWork(projectId, t.id, { ...work, headSha: pushed.headSha, state: "pushed", approvalId: approval.id });
+  async publish(
+    projectId: ProjectId,
+    taskId: TaskId,
+    by: string,
+    repo: string,
+    pr: { check: (p: PullRequestAsk) => void; request: (p: PullRequestAsk) => Promise<{ id: string }> },
+  ): Promise<Task> {
+    const t = await this.mutate(projectId, (f) => {
+      const t = f.tasks.find((x) => x.id === taskId);
+      if (!t) throw new HttpError(404, "not_found", "task not found");
+      if (t.parentId) throw new HttpError(409, "conflict", "a piece goes to its lead, not to GitHub");
+      if (t.state !== "done" || !t.work || t.work.state !== "ready") throw new HttpError(409, "conflict", "only a finished task with changes waiting for a decision can be sent");
+      if (!t.work.baseBranch) throw new HttpError(409, "conflict", "the work location was not on a branch when the task started, so there is no branch to open the pull request against");
+      const before = { ...t };
+      t.work = { ...t.work, state: "publishing" };
+      return before;
+    });
+    const work = t.work!;
+    const back = (state: TaskWork["state"], extra: Partial<TaskWork> = {}) => this.setWork(projectId, t.id, { ...work, ...extra, state });
+    let ask: PullRequestAsk;
+    try {
+      const head = await this.git(projectId, () => this.trees.headOf(projectId, work));
+      if (!head) throw new HttpError(409, "conflict", "the task's branch is gone from the work location");
+      ask = { title: t.title, head: work.branch, base: work.baseBranch!, body: clean(`Work by ${t.assignee} through aiCommander.\n\n${t.result ?? ""}\n\nChanges:\n${work.changes ?? ""}`, 18_000), headSha: head };
+      pr.check(ask);
+      const pushed = await this.git(projectId, () => this.trees.push(projectId, work, repo, head));
+      if (!pushed.ok) throw new HttpError(409, "conflict", pushed.reason);
+    } catch (e) {
+      await back("ready");
+      throw e;
+    }
+    // From here the branch is on GitHub: it is recorded as pushed even if the request fails.
+    try {
+      const approval = await pr.request(ask);
+      await back("pushed", { headSha: ask.headSha, approvalId: approval.id });
+      await this.log(projectId, by, `sent "${t.title}" to GitHub (${work.branch}); the pull request waits for approval`, t.id);
+    } catch (e) {
+      await back("pushed", { headSha: ask.headSha });
+      await this.log(projectId, by, `pushed "${t.title}" to GitHub (${work.branch}), but the pull request could not be requested: ${e instanceof Error ? e.message.slice(0, 200) : "unknown error"}`, t.id);
+      throw e;
+    }
     // The copy is not needed any more: the branch is on GitHub.
     await this.git(projectId, () => this.trees.remove(projectId, work, true)).catch(() => undefined);
-    await this.log(projectId, by, `sent "${t.title}" to GitHub (${work.branch}); the pull request waits for approval`, t.id);
     return (await this.read(projectId)).tasks.find((x) => x.id === taskId)!;
   }
 

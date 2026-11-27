@@ -5,7 +5,7 @@ import type { AppContext } from "../app";
 import { fromStore, HttpError } from "../http/errors";
 import { validateGitHubRequest } from "../github/executor";
 import type { CentralAgents } from "./central-agents";
-import type { TaskService, TeamService } from "./service";
+import type { PullRequestAsk, TaskService, TeamService } from "./service";
 
 /*
  * Team API (owner only).
@@ -155,13 +155,17 @@ export function registerTeam(app: FastifyInstance, ctx: AppContext, deps: TeamRo
     if (!project) throw new HttpError(404, "not_found", "project not found");
     const repo = (await ctx.githubBindings.resolve(project))?.repo ?? null;
     if (!repo) throw new HttpError(409, "conflict", "this project has no GitHub repository bound; bind one on the GitHub page first");
-    const t = await deps.tasks.publish(pid, taskIdOf(req), "owner", repo, async (pr) => {
-      const args = { title: pr.title, head: pr.head, base: pr.base, body: pr.body };
-      const body = { action: "github.pr.create", target: `github:${repo}`, args, revision: pr.headSha, risk: "medium" as const, reason: `Open a pull request with the work of a Commander task: ${pr.title}`.slice(0, 2000), expiresInMinutes: 7 * 24 * 60 };
-      validateGitHubRequest(repo, body.action, body.target, body.args, body.revision);
-      const a = await ctx.approvals.create(pid, body, p.actor);
-      ctx.ownerEvents.emit({ type: "approvals.changed", projectId: pid });
-      return a;
+    const toBody = (pr: PullRequestAsk) => ({ action: "github.pr.create", target: `github:${repo}`, args: { title: pr.title, head: pr.head, base: pr.base, body: pr.body }, revision: pr.headSha, risk: "medium" as const, reason: `Open a pull request with the work of a Commander task: ${pr.title}`.slice(0, 2000), expiresInMinutes: 7 * 24 * 60 });
+    const t = await deps.tasks.publish(pid, taskIdOf(req), "owner", repo, {
+      check: (pr) => {
+        const b = toBody(pr);
+        validateGitHubRequest(repo, b.action, b.target, b.args, b.revision);
+      },
+      request: async (pr) => {
+        const a = await ctx.approvals.create(pid, toBody(pr), p.actor);
+        ctx.ownerEvents.emit({ type: "approvals.changed", projectId: pid });
+        return a;
+      },
     });
     return t;
   });

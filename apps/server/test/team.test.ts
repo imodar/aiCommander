@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { Advisor, AdvisorRequest, Orchestrator, OrchestratorRequest } from "@aicommander/relay";
 import { libraryPath } from "../src/team/central-agents";
 import { commandOf } from "../src/team/commands";
+import { isRepoUrl } from "../src/team/worktrees";
 import { type MemberRunner, parseAssignments, TaskService } from "../src/team/service";
 import { createProject, login, openSession, startServer, type TestServer } from "./helpers";
 
@@ -58,6 +59,11 @@ describe("task assignments in an orchestrator answer", () => {
     expect(commandOf(" /Doctor ")).toBe("doctor");
     expect(commandOf("/status please")).toBeNull();
     expect(commandOf("/restart")).toBeNull();
+  });
+
+  it("pushes only to the project's own repository on github.com", () => {
+    for (const u of ["https://github.com/acme/app.git", "git@github.com:acme/app.git", "ssh://git@github.com/acme/app", "https://x-access-token@github.com/Acme/App/"]) expect(isRepoUrl(u, "acme/app")).toBe(true);
+    for (const u of ["https://evilgithub.com/acme/app", "https://github.com.evil.io/acme/app", "git@github.com:acme/app2.git", "https://github.com/acme/app/../x", "file:///tmp/acme/app"]) expect(isRepoUrl(u, "acme/app")).toBe(false);
   });
 
   it("maps a project agent file to a library path that keeps its folders", () => {
@@ -363,6 +369,8 @@ describe("each edit task on its own copy", () => {
     // The pieces' branches are gone once the lead has their work.
     expect(git(repo, "branch", "--format=%(refname:short)", "--list", "aicommander/*")).toBe(lead.work.branch);
 
+    // A piece's work belongs to its lead: it is never discarded or sent on its own.
+    expect((await s.app.inject({ method: "POST", url: `${url}/${pieces[0].id}/discard`, headers: b.headers() })).statusCode).toBe(409);
     // Without a GitHub repository bound, it cannot be sent; discarding leaves the project as it was.
     expect((await s.app.inject({ method: "POST", url: `${url}/${t.id}/publish`, headers: b.headers() })).statusCode).toBe(409);
     const d = await s.app.inject({ method: "POST", url: `${url}/${t.id}/discard`, headers: b.headers() });

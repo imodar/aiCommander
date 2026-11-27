@@ -26,6 +26,7 @@ const workLabel: Record<NonNullable<Task["work"]>["state"], string> = {
   conflict: "did not merge cleanly; handed to its lead to redo",
   empty: "no changes",
   discarded: "discarded, nothing reached the project",
+  publishing: "being sent to GitHub",
   pushed: "sent to GitHub; the pull request waits in Approvals",
 };
 const MEMBER_KINDS = ["claude-cli", "zai-api-key"];

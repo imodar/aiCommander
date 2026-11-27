@@ -15,6 +15,10 @@ import { shellQuote } from "@aicommander/relay";
  *
  * The steps run with git in the work location (this machine, or the project's server over ssh).
  * They are serialized per project by the caller, so two tasks never race on the same repository.
+ *
+ * Limit: the copy keeps a member's file edits out of the shared folder (Claude Code edits only
+ * under its working folder). Commands the owner allows in work mode run unsandboxed, so keep that
+ * list to commands that act on the current folder (tests, builds), not ones that take paths.
  */
 
 export type Shell = (projectId: ProjectId, script: string, timeoutMs?: number) => Promise<{ code: number | null; stdout: string; stderr: string; error?: string }>;
@@ -117,24 +121,49 @@ export class Worktrees {
     return r.code === 0 ? { ok: true } : { ok: false, reason: why(r, "git failed") };
   }
 
-  /**
-   * Pushes the branch to the checkout's `origin`, which must be the project's GitHub repository.
-   * Uses the work location's own git credentials; Commander holds none.
-   */
-  async push(projectId: ProjectId, work: TaskWork, repo: string): Promise<{ ok: true; headSha: string } | { ok: false; reason: string }> {
-    const script = [
-      `cd -- ${q(work.root)} || exit 3`,
-      `echo "AIC_ORIGIN $(git remote get-url origin 2>/dev/null)"`,
-      `echo "AIC_HEAD $(git rev-parse --verify -q ${q(`refs/heads/${work.branch}`)})"`,
-    ].join("\n");
-    const r = await this.shell(projectId, script);
-    const origin = (mark(r.stdout, "AIC_ORIGIN") ?? "").toLowerCase().replace(/\.git$/, "").replace(/\/+$/, "");
+  /** The branch's commit in the work location, or null when it is gone. */
+  async headOf(projectId: ProjectId, work: TaskWork): Promise<string | null> {
+    const r = await this.shell(projectId, `cd -- ${q(work.root)} || exit 3\necho "AIC_HEAD $(git rev-parse --verify -q ${q(`refs/heads/${work.branch}`)})"`);
     const head = mark(r.stdout, "AIC_HEAD");
-    if (!head || !SHA.test(head)) return { ok: false, reason: "the task's branch is gone from the work location" };
-    const want = repo.toLowerCase();
-    if (!(origin.endsWith(`github.com/${want}`) || origin.endsWith(`github.com:${want}`))) return { ok: false, reason: `the work location's origin is not ${repo}` };
-    const p = await this.shell(projectId, `cd -- ${q(work.root)} || exit 3\ngit push -q origin ${q(`refs/heads/${work.branch}:refs/heads/${work.branch}`)} >&2`, 180_000);
-    if (p.code !== 0) return { ok: false, reason: `git push failed: ${why(p, "unknown error")}` };
-    return { ok: true, headSha: head };
+    return head && SHA.test(head) ? head : null;
   }
+
+  /**
+   * Pushes the branch to the project's GitHub repository. The checkout's push URL for `origin`
+   * must be exactly that repository on github.com; the push then goes to that checked URL (never
+   * to whatever `origin` resolves to later). Uses the work location's own git credentials;
+   * Commander holds none, and git never prompts.
+   */
+  async push(projectId: ProjectId, work: TaskWork, repo: string, headSha: string): Promise<{ ok: true } | { ok: false; reason: string }> {
+    const r = await this.shell(projectId, `cd -- ${q(work.root)} || exit 3\necho "AIC_PUSHURL $(git remote get-url --push origin 2>/dev/null)"`);
+    const url = mark(r.stdout, "AIC_PUSHURL") ?? "";
+    if (!isRepoUrl(url, repo)) return { ok: false, reason: `the work location's origin push URL is not github.com/${repo}` };
+    if (!SHA.test(headSha)) return { ok: false, reason: "invalid commit" };
+    const p = await this.shell(projectId, `cd -- ${q(work.root)} || exit 3\nGIT_TERMINAL_PROMPT=0 git push -q -- ${q(url)} ${q(`${headSha}:refs/heads/${work.branch}`)} >&2`, 180_000);
+    if (p.code !== 0) return { ok: false, reason: `git push failed: ${why(p, "unknown error")}` };
+    return { ok: true };
+  }
+
+  /** Removes what a failed or interrupted `prepare` may have left (its worktree and branch). */
+  async cleanup(projectId: ProjectId, taskId: TaskId): Promise<void> {
+    const rel = `${WORK_DIR}/${taskId}`;
+    const branch = branchOf(taskId);
+    await this.shell(
+      projectId,
+      [
+        `top=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0`,
+        `cd -- "$top" || exit 0`,
+        `[ -d ${q(rel)} ] && git worktree remove --force ${q(rel)} >/dev/null 2>&1`,
+        `git worktree prune >/dev/null 2>&1`,
+        `git rev-parse --verify -q ${q(`refs/heads/${branch}`)} >/dev/null && git branch -D ${q(branch)} >/dev/null 2>&1`,
+        `exit 0`,
+      ].join("\n"),
+    );
+  }
+}
+
+/** Exactly github.com/<owner>/<repo>, over https or ssh: no other host, no look-alike. */
+export function isRepoUrl(url: string, repo: string): boolean {
+  const m = /^(?:https:\/\/(?:[^@/\s]+@)?github\.com\/|ssh:\/\/git@github\.com(?::22)?\/|git@github\.com:)([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+?)(?:\.git)?\/?$/.exec(url.trim());
+  return !!m && m[1]!.toLowerCase() === repo.toLowerCase();
 }
