@@ -11,6 +11,10 @@ For one VPS (Ubuntu 24.04 LTS recommended, Debian 12 works, or AlmaLinux 8/9 wit
 
 The Docker Compose setup in `docs/DEPLOY.md` remains an alternative. Do not run both on one host.
 
+> **On a cPanel server where everything must live inside one cPanel account** (so that copying or
+> transferring the account moves Commander with it), use **account mode** in `deploy/account/`
+> instead. See [Account mode](#account-mode-everything-inside-one-cpanel-account) below.
+
 ## What runs where
 
 | | |
@@ -124,3 +128,48 @@ install with `--proxy none` and run your own proxy config instead.
 | new owner password | `bash /opt/aicommander/src/deploy/host/install.sh --domain ai.modar.cc --reset-password` |
 | settings | edit `/etc/aicommander/commander.env` (e.g. `AICOMMANDER_GITHUB_WRITES=1`), then `systemctl restart aicommander` |
 | back up | copy `/var/lib/aicommander/data-backups` and, separately, `/var/lib/aicommander/secrets` off the server |
+
+## Account mode: everything inside one cPanel account
+
+`deploy/account/{check,install,update}.sh` put Commander, Node.js, the Claude Code CLI, the settings,
+the data and the secrets in **one folder owned by the cPanel user**, for example `/home2/modarai/aicommander`:
+
+| Folder | Holds |
+|---|---|
+| `src/` | git checkout of `main` (update.sh pulls here) |
+| `releases/`, `current` | built releases; `current` points to the running one |
+| `pre-update/` | data + secrets snapshot before each update (5 kept) |
+| `tools/` | Node.js (from nodejs.org, checksum verified) and the Claude Code CLI |
+| `etc/` | `commander.env` (your settings, never overwritten), `paths.env`, `deploy.conf` |
+| `state/` | `data/`, `secrets/` (encrypted tokens and sign-ins), `home/` (CLI home), work folders |
+
+Only three small files live outside, and `install.sh` recreates them: the systemd unit
+`aicommander-<user>.service` (runs as the cPanel user on 127.0.0.1:8787), a sudoers rule that lets that user
+start/stop only this unit, and the Apache userdata include that proxies `https://<domain>` to Commander.
+
+First deploy:
+
+```bash
+# As the cPanel user (SSH):
+ssh-keygen -t ed25519 -N "" -f ~/.ssh/aicommander_deploy   # add the .pub as a read-only deploy key on GitHub
+mkdir -p ~/aicommander && ssh-keyscan github.com >> ~/.ssh/known_hosts
+git clone -c core.sshCommand="ssh -i ~/.ssh/aicommander_deploy -o IdentitiesOnly=yes" \
+  git@github.com:imodar/aiCommander.git ~/aicommander/src
+# In cPanel: Domains > create ai.modar.cc (document root NOT inside ~/aicommander), then SSL/TLS Status > Run AutoSSL.
+# As root (WHM > Terminal, or su -):
+bash /home2/modarai/aicommander/src/deploy/account/install.sh --domain ai.modar.cc --owner modar
+```
+
+Then open `https://ai.modar.cc`, sign in, add a Claude account on **Accounts & Keys**, and assign it to the
+advisor and the orchestrator in **Agent Studio**.
+
+Every update, as the cPanel user (no root): `bash ~/aicommander/src/deploy/account/update.sh`.
+It checks first, pulls, builds beside the running release, snapshots, switches, and switches back by itself if
+the new release is not healthy.
+
+After moving the account to another server: as root there, run the same `install.sh` once.
+New owner password: `install.sh --domain ai.modar.cc --reset-password` as root.
+
+Trade-off: there is no separate advisor user in this mode. Commander runs as the cPanel user, so anything else
+running as that user (a website's PHP, for example) could read its files. Keep `~/aicommander` out of every
+document root (check.sh fails if it is served) and keep other sites off this account if you can.
