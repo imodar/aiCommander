@@ -47,6 +47,8 @@ export interface ServerConfig {
   backup?: { root: string; keep: number; intervalHours: number };
   /** Endpoint health poll interval; 0 = only on demand. Default 60. */
   endpointProbeSeconds?: number;
+  /** Member task sessions running at once on this server, all projects together. Default 8. */
+  maxParallelTasks?: number;
   /** Test-only: allow a data root on tmpfs/overlay. */
   allowUntrustedFilesystem: boolean;
 }
@@ -86,6 +88,7 @@ const Env = z.object({
   AICOMMANDER_BACKUP_KEEP: z.coerce.number().int().min(1).max(500).default(14),
   AICOMMANDER_BACKUP_INTERVAL_HOURS: z.coerce.number().min(0).max(24 * 30).default(24),
   AICOMMANDER_ENDPOINT_PROBE_SECONDS: z.coerce.number().int().min(0).max(86_400).default(60),
+  AICOMMANDER_MAX_PARALLEL_TASKS: z.coerce.number().int().min(1).max(64).default(8),
 });
 
 function parseTrustProxy(v: string): boolean | number | string {
@@ -164,6 +167,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
       intervalHours: e.AICOMMANDER_BACKUP_INTERVAL_HOURS,
     },
     endpointProbeSeconds: e.AICOMMANDER_ENDPOINT_PROBE_SECONDS,
+    maxParallelTasks: e.AICOMMANDER_MAX_PARALLEL_TASKS,
     githubWrites: e.AICOMMANDER_GITHUB_WRITES === "1",
     workspaceRoots,
     orchestratorWrites: e.AICOMMANDER_ORCHESTRATOR_WRITES === "1",

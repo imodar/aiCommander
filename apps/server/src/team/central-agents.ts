@@ -134,7 +134,13 @@ export class CentralAgents {
       let copied = 0;
       let replaced = 0;
       for (const f of files) {
-        const same = agents.findIndex((a) => (a.copiedFrom?.projectId === projectId && a.copiedFrom.path === f.source) || a.path === f.path);
+        // Only the same file copied before is replaced; another agent already at that path is never overwritten.
+        const same = agents.findIndex((a) => a.copiedFrom?.projectId === projectId && a.copiedFrom.path === f.source);
+        const clash = agents.findIndex((a, i) => i !== same && a.path === f.path);
+        if (clash >= 0) {
+          skipped.push({ path: f.source, reason: `the library already has a different agent at ${f.path}` });
+          continue;
+        }
         if (same < 0 && agents.length >= MAX_AGENTS) {
           skipped.push({ path: f.source, reason: "the library is full" });
           continue;

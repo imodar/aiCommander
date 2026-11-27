@@ -96,6 +96,8 @@ export const PAUSE_DOES_NOT_COVER = [
 /** Platform-wide stop for AI write actions. Survives restarts. */
 export class WritePause {
   private state: z.infer<typeof PauseFile> = { schemaVersion: 1, paused: false, since: null, by: null, reason: null };
+  /** Called after each change: the emergency stop also stops running member tasks. */
+  onChange: ((paused: boolean) => void) | undefined;
 
   private constructor(private readonly store: CommanderStore) {}
 
@@ -124,6 +126,7 @@ export class WritePause {
     const next = { schemaVersion: 1 as const, paused, since: nowTimestamp(), by: actor, reason: reason ?? null };
     await this.store.files.writeJson(PAUSE_FILE, PauseFile, next);
     this.state = next;
+    this.onChange?.(paused);
     return this.view();
   }
 }

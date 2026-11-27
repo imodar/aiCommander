@@ -20,6 +20,7 @@ import { registerAgents } from "./agents/routes";
 import { SecurityLog, WritePause } from "./ops/security";
 import { registerApiRoutes } from "./routes";
 import { ApprovalService } from "./approvals/service";
+import { ChatCommands } from "./team/commands";
 import { registerApprovalRoutes } from "./approvals/routes";
 import { OwnerEvents, registerOwnerEvents } from "./events/owner";
 import { GitHubClient } from "./github/client";
@@ -103,6 +104,8 @@ export interface AppContext {
   security: SecurityLog;
   /** Emergency stop for AI write actions. In-process writers must check `writePause.paused` too. */
   writePause: WritePause;
+  /** /help, /status, /tasks, /doctor in a conversation: answered by Commander itself. */
+  commands?: ChatCommands;
   /** Service principals, for the Security page (never their digests). */
   principals: ServicePrincipals;
   /** Last authenticated request per actor (kind:id), in this process. */
@@ -336,7 +339,8 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
               },
         // Member accounts: the orchestrator assigns tasks by name, Commander runs them on those accounts.
         tasks: {
-          briefFor: async (pid) => (late.tasks ? late.tasks.briefFor(pid) : ""),
+          briefFor: async (pid) => (late.tasks ? late.tasks.briefFor(pid) : { text: "", reportIds: [] }),
+          markReported: async (pid, ids) => void (await late.tasks?.markReported(pid, ids)),
           fromOrchestrator: async (pid, sid, corr, text) => (late.tasks ? late.tasks.fromOrchestrator(pid, sid, corr, text) : { text }),
         },
         // The project's own work location; a broken one fails the request instead of falling back.
@@ -435,7 +439,10 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
     onChange: (pid) => bus.notify(pid),
     audit: async (e) => void (await audit({ ...e, actor: { kind: "service", id: "service:tasks", displayName: "Commander tasks" } })),
     ...(deps.memberRunner ? { runner: deps.memberRunner } : {}),
+    ...(config.maxParallelTasks ? { maxRunning: config.maxParallelTasks } : {}),
   });
+  writePause.onChange = (paused) => void (paused && late.tasks?.stopAll());
+  ctx.commands = new ChatCommands({ team: late.team, tasks: late.tasks, workspace, paused: () => writePause.paused });
   await late.tasks.recover();
   registerApiRoutes(app, ctx);
   registerTeam(app, ctx, { central, team: late.team, tasks: late.tasks });

@@ -3,6 +3,7 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { z } from "zod";
 import type { AppContext } from "../app";
 import { fromStore, HttpError } from "../http/errors";
+import { validateGitHubRequest } from "../github/executor";
 import type { CentralAgents } from "./central-agents";
 import type { TaskService, TeamService } from "./service";
 
@@ -21,6 +22,8 @@ import type { TaskService, TeamService } from "./service";
  * GET    /api/projects/:pid/tasks                tasks (newest first) and the shared log
  * POST   /api/projects/:pid/tasks                {title, brief, assignee}
  * POST   /api/projects/:pid/tasks/:taskId/cancel
+ * POST   /api/projects/:pid/tasks/:taskId/discard   throw a finished task's own copy (branch) away
+ * POST   /api/projects/:pid/tasks/:taskId/publish   push its branch and ask for the pull request in Approvals
  */
 
 export interface TeamRouteDeps {
@@ -135,5 +138,31 @@ export function registerTeam(app: FastifyInstance, ctx: AppContext, deps: TeamRo
     const id = TaskId.safeParse((req.params as { taskId?: string }).taskId);
     if (!id.success) throw new HttpError(400, "invalid_input", "invalid task id");
     return (await deps.tasks.cancel(pid, id.data, "owner"));
+  });
+  const taskIdOf = (req: FastifyRequest) => {
+    const id = TaskId.safeParse((req.params as { taskId?: string }).taskId);
+    if (!id.success) throw new HttpError(400, "invalid_input", "invalid task id");
+    return id.data;
+  };
+  app.post("/api/projects/:pid/tasks/:taskId/discard", async (req) => {
+    owner(req);
+    return deps.tasks.discard(pidOf(req), taskIdOf(req), "owner");
+  });
+  app.post("/api/projects/:pid/tasks/:taskId/publish", async (req) => {
+    const p = owner(req);
+    const pid = pidOf(req);
+    const project = await ctx.store.getProject(pid);
+    if (!project) throw new HttpError(404, "not_found", "project not found");
+    const repo = (await ctx.githubBindings.resolve(project))?.repo ?? null;
+    if (!repo) throw new HttpError(409, "conflict", "this project has no GitHub repository bound; bind one on the GitHub page first");
+    const t = await deps.tasks.publish(pid, taskIdOf(req), "owner", repo, async (pr) => {
+      const args = { title: pr.title, head: pr.head, base: pr.base, body: pr.body };
+      const body = { action: "github.pr.create", target: `github:${repo}`, args, revision: pr.headSha, risk: "medium" as const, reason: `Open a pull request with the work of a Commander task: ${pr.title}`.slice(0, 2000), expiresInMinutes: 7 * 24 * 60 };
+      validateGitHubRequest(repo, body.action, body.target, body.args, body.revision);
+      const a = await ctx.approvals.create(pid, body, p.actor);
+      ctx.ownerEvents.emit({ type: "approvals.changed", projectId: pid });
+      return a;
+    });
+    return t;
   });
 }

@@ -114,6 +114,8 @@ export const api = {
   tasks: (pid: string, signal?: AbortSignal) => getObserved<TasksView>(`/api/projects/${seg(pid)}/tasks`, signal),
   createTask: (pid: string, body: { title: string; brief: string; assignee: string }) => post<Task>(`/api/projects/${seg(pid)}/tasks`, body).then((r) => r.data),
   cancelTask: (pid: string, taskId: string) => post<Task>(`/api/projects/${seg(pid)}/tasks/${seg(taskId)}/cancel`).then((r) => r.data),
+  discardTask: (pid: string, taskId: string) => post<Task>(`/api/projects/${seg(pid)}/tasks/${seg(taskId)}/discard`).then((r) => r.data),
+  publishTask: (pid: string, taskId: string) => post<Task>(`/api/projects/${seg(pid)}/tasks/${seg(taskId)}/publish`).then((r) => r.data),
 
   setAssignment: (role: string, body: { providerId: string; model: string | null }) =>
     request<unknown>(`/api/runtimes/assignments/${seg(role)}`, { method: "PUT", body }).then((r) => r.data),

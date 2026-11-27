@@ -192,6 +192,24 @@ export class WorkspaceService {
     };
   }
 
+  /**
+   * Runs a short sh script in the project's work location: on this machine with `sh -c`, on a
+   * server through ssh. Used for the git steps that give each edit task its own copy. Every value
+   * in the script must already be shell-quoted. The script starts in the location's folder.
+   */
+  async shell(projectId: ProjectId, script: string, timeoutMs = 120_000): Promise<{ code: number | null; stdout: string; stderr: string; error?: string }> {
+    const w = await this.get(projectId);
+    if (!w || w.location.kind === "none") return { code: null, stdout: "", stderr: "", error: "no work location is set for this project" };
+    const env = claudeCliEnv();
+    if (w.location.kind === "local") {
+      const f = await this.localFolder(w.location.path);
+      if (!f.ok) return { code: null, stdout: "", stderr: "", error: f.reason };
+      return this.exec("sh", ["-c", script], { cwd: f.real, env: { ...env, ...sshEnv(env) }, timeoutMs });
+    }
+    const l = w.location;
+    return this.exec("ssh", sshArgs(l, `cd -- ${shellQuote(l.path)} && { ${script}\n}`), { env: sshEnv(env), timeoutMs });
+  }
+
   /** Checks that the work location can really be used, step by step. Reads nothing from it and changes nothing. */
   async test(projectId: ProjectId): Promise<WorkspaceTestResult> {
     const w = await this.get(projectId);

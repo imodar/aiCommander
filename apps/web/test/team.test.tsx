@@ -39,7 +39,7 @@ const renderAt = (path: string) => render(<AuthProvider><MemoryRouter initialEnt
 
 const teamView = (mode: string | null, needsChoice: boolean) => ({
   agents: { mode, effective: mode ?? "legacy", projectAgentsFound: 3, centralAgents: 2, needsChoice },
-  members: [{ name: "claude-a", accountId: "system-claude", model: null, role: "backend", account: { label: "This machine's Claude sign-in", kind: "claude-cli", state: "ok" }, usable: true, open: 1 }],
+  members: [{ name: "claude-a", accountId: "system-claude", model: null, role: "backend", parallel: 2, account: { label: "This machine's Claude sign-in", kind: "claude-cli", state: "ok" }, usable: true, open: 1 }],
   workLocation: "local",
 });
 
@@ -103,5 +103,35 @@ describe("Team & tasks", () => {
     await user.type(screen.getByRole("textbox", { name: "New task" }), "Write tests");
     await user.click(screen.getByRole("button", { name: /Assign/ }));
     await waitFor(() => expect(calls.find((c) => c.method === "POST" && c.path.endsWith("/tasks"))?.body).toEqual({ title: "Write tests", brief: "", assignee: "claude-a" }));
+    expect(screen.getByText("runs 2 at once")).toBeTruthy();
+    expect(screen.getByRole("img", { name: /Orchestrator and 1 member/ })).toBeTruthy();
+  });
+
+  it("nests pieces under their task, and sends a finished branch to GitHub or discards it", async () => {
+    const lead = "task_0123456789abcdef";
+    const work = { branch: "aicommander/task-0123456789abcdef", baseBranch: "main", baseSha: "a".repeat(40), headSha: "b".repeat(40), root: "/r", dir: "/r/.aicommander-work/x", changes: " api.ts | 4 ++--", state: "ready" };
+    handler = (c) => {
+      if (c.path === "/api/projects") return json(200, obs([project]));
+      if (c.path === `/api/projects/${projectId}`) return json(200, obs(project));
+      if (c.path === `/api/projects/${projectId}/team`) return json(200, obs(teamView("central", false)));
+      if (c.path === "/api/accounts") return json(200, obs({ accounts: [], vault: true }));
+      if (c.method === "POST") return json(200, {});
+      if (c.path === `/api/projects/${projectId}/tasks`)
+        return json(200, obs({ tasks: [
+          { id: "task_1111111111111111", projectId, title: "Piece one", brief: "", assignee: "claude-a", state: "done", createdBy: "member", parentId: lead, createdAt: now, work: { ...work, branch: "aicommander/task-1111111111111111", state: "merged" } },
+          { id: lead, projectId, title: "Big feature", brief: "", assignee: "claude-a", state: "done", createdBy: "owner", createdAt: now, work },
+        ], log: [] }));
+      return undefined;
+    };
+    const user = userEvent.setup();
+    renderAt(`/p/${projectId}/team`);
+    const pieces = await screen.findByRole("list", { name: "Pieces of Big feature" });
+    expect(pieces.textContent).toContain("Piece one");
+    expect(pieces.textContent).toContain("merged into its lead's branch");
+    expect(screen.getAllByText(/api.ts \| 4/).length).toBeGreaterThan(0);
+    await user.click(screen.getByRole("button", { name: /Send to GitHub/ }));
+    await waitFor(() => expect(calls.some((c) => c.method === "POST" && c.path.endsWith(`/tasks/${lead}/publish`))).toBe(true));
+    await user.click(screen.getByRole("button", { name: "Discard" }));
+    await waitFor(() => expect(calls.some((c) => c.method === "POST" && c.path.endsWith(`/tasks/${lead}/discard`))).toBe(true));
   });
 });

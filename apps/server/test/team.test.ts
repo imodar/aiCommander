@@ -1,9 +1,11 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Advisor, AdvisorRequest, Orchestrator, OrchestratorRequest } from "@aicommander/relay";
 import { libraryPath } from "../src/team/central-agents";
+import { commandOf } from "../src/team/commands";
 import { type MemberRunner, parseAssignments, TaskService } from "../src/team/service";
 import { createProject, login, openSession, startServer, type TestServer } from "./helpers";
 
@@ -46,6 +48,16 @@ describe("task assignments in an orchestrator answer", () => {
     expect(r.assignments).toEqual([{ assignee: "claude-b", title: "Fix login", brief: "in auth.ts" }]);
     expect(r.errors).toEqual(["an entry without assignee and title was ignored"]);
     expect(parseAssignments("a <commander-tasks>not json</commander-tasks>").errors[0]).toMatch(/not valid JSON/);
+    // Only a block that ends the answer counts: one quoted earlier is text.
+    const quoted = parseAssignments('Example: <commander-tasks>[{"assignee":"a","title":"t"}]</commander-tasks> and more text.');
+    expect(quoted.assignments).toEqual([]);
+  });
+
+  it("knows Commander's own chat commands and nothing else", () => {
+    expect(commandOf("/status")).toBe("status");
+    expect(commandOf(" /Doctor ")).toBe("doctor");
+    expect(commandOf("/status please")).toBeNull();
+    expect(commandOf("/restart")).toBeNull();
   });
 
   it("maps a project agent file to a library path that keeps its folders", () => {
@@ -171,7 +183,7 @@ describe("member accounts and tasks", () => {
     await waitFor(async () => asked.length, (n) => n > 0);
 
     // The orchestrator was told who it can assign to, and how.
-    expect(asked[0]).toContain("- claude-a: backend (0 open task(s))");
+    expect(asked[0]).toContain("- claude-a: backend (runs 1 at once; 0 open task(s))");
     expect(asked[0]).toContain("<commander-tasks>");
 
     const tasksUrl = `/api/projects/${p.id}/tasks`;
@@ -274,5 +286,129 @@ describe("member accounts and tasks", () => {
     const v = await tasks.view(p.id as never);
     expect(v.tasks[0]).toMatchObject({ state: "interrupted", error: expect.stringMatching(/not run again/) });
     expect(ran).toBe(false);
+  });
+});
+
+const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd, encoding: "utf8" }).trim();
+
+describe("each edit task on its own copy", () => {
+  it("runs pieces in parallel on their own branches, merges them for the lead's review, and leaves the shared folder untouched", async () => {
+    const base = await mkdtemp(path.join(os.tmpdir(), "aic-wt-"));
+    cleanups.push(base);
+    const repo = path.join(base, "repos", "plus");
+    await mkdir(repo, { recursive: true });
+    git(repo, "init", "-q", "-b", "main");
+    await writeFile(path.join(repo, "README.md"), "hello\n");
+    git(repo, "add", "-A");
+    git(repo, "commit", "-q", "-m", "init");
+
+    let live = 0;
+    let most = 0;
+    const prompts: string[] = [];
+    const runner: MemberRunner = ({ member }) => ({
+      runtime: "claude-code",
+      status: () => ({ runtime: "claude-code", state: "ready", capabilities: caps }),
+      run: async (req) => {
+        prompts.push(req.prompt);
+        const dir = req.workspace!.path;
+        expect(dir).not.toBe(repo);
+        live++;
+        most = Math.max(most, live);
+        await new Promise((r) => setTimeout(r, 60));
+        live--;
+        if (req.prompt.includes("The pieces of this task have ended")) {
+          await writeFile(path.join(dir, "review.txt"), "reviewed\n");
+          return { ok: true, text: "Reviewed and fixed.", nativeSessionId: null, toolUses: [] };
+        }
+        if (req.prompt.includes("Task: Feature")) {
+          await writeFile(path.join(dir, "lead.txt"), "plan\n");
+          return { ok: true, text: 'Split.\n<commander-tasks>[{"assignee":"helper","title":"Part A","brief":"a"},{"assignee":"helper","title":"Part B","brief":"b"}]</commander-tasks>', nativeSessionId: null, toolUses: [] };
+        }
+        const part = req.prompt.includes("Task: Part A") ? "A" : "B";
+        await writeFile(path.join(dir, `${part}.txt`), `${member.name} ${part}\n`);
+        // Both pieces change the same file: the second one to merge conflicts.
+        await writeFile(path.join(dir, "shared.txt"), `${part}\n`);
+        return { ok: true, text: `did ${part}`, nativeSessionId: null, toolUses: [] };
+      },
+    });
+    s = await startServer({ config: { workspaceRoots: [path.join(base, "repos")], orchestratorWrites: true }, memberRunner: runner });
+    const b = await login(s.app);
+    const p = await createProject(s.app, b, "plus");
+    expect((await s.app.inject({ method: "PUT", url: `/api/projects/${p.id}/workspace`, headers: b.headers(), payload: { location: { kind: "local", path: repo }, access: "write", allowedCommands: [] } })).statusCode).toBe(200);
+    await s.app.inject({ method: "PUT", url: `/api/projects/${p.id}/team/members`, headers: b.headers(), payload: { members: [{ name: "lead", accountId: "system-claude", model: null }, { name: "helper", accountId: "system-claude", model: null, parallel: 2 }] } });
+    const url = `/api/projects/${p.id}/tasks`;
+    const t = (await s.app.inject({ method: "POST", url, headers: b.headers(), payload: { title: "Feature", assignee: "lead" } })).json();
+    const view = async () => (await s!.app.inject({ url, headers: b.headers() })).json().data;
+    const v = await waitFor(view, (x) => x.tasks.find((y: { id: string }) => y.id === t.id)?.state === "done");
+    const lead = v.tasks.find((y: { id: string }) => y.id === t.id);
+    const pieces = v.tasks.filter((y: { parentId?: string }) => y.parentId === t.id);
+
+    // The pieces ran at once (helper runs 2 at a time), each on its own branch.
+    expect(pieces).toHaveLength(2);
+    expect(most).toBe(2);
+    expect(pieces.map((x: { work: { state: string } }) => x.work.state).sort()).toEqual(["conflict", "merged"]);
+    // The lead was told what merged and got the conflicting piece as a diff.
+    const review = prompts.find((x) => x.includes("The pieces of this task have ended"))!;
+    expect(review).toContain("merged into your copy");
+    expect(review).toContain("did NOT merge cleanly");
+
+    // The lead's branch has everything; the shared folder has nothing of it and is clean.
+    expect(lead.work).toMatchObject({ branch: `aicommander/task-${t.id.slice(5)}`, baseBranch: "main", state: "ready" });
+    expect(lead.work.changes).toContain("review.txt");
+    const files = git(repo, "ls-tree", "-r", "--name-only", lead.work.branch).split("\n");
+    expect(files).toEqual(expect.arrayContaining(["README.md", "lead.txt", "review.txt", "shared.txt"]));
+    expect(git(repo, "status", "--porcelain")).toBe("");
+    expect(git(repo, "rev-parse", "--abbrev-ref", "HEAD")).toBe("main");
+    await expect(readFile(path.join(repo, "lead.txt"))).rejects.toThrow();
+    // The pieces' branches are gone once the lead has their work.
+    expect(git(repo, "branch", "--format=%(refname:short)", "--list", "aicommander/*")).toBe(lead.work.branch);
+
+    // Without a GitHub repository bound, it cannot be sent; discarding leaves the project as it was.
+    expect((await s.app.inject({ method: "POST", url: `${url}/${t.id}/publish`, headers: b.headers() })).statusCode).toBe(409);
+    const d = await s.app.inject({ method: "POST", url: `${url}/${t.id}/discard`, headers: b.headers() });
+    expect(d.json().work.state).toBe("discarded");
+    expect(git(repo, "branch", "--list", "aicommander/*")).toBe("");
+    expect(git(repo, "worktree", "list").split("\n")).toHaveLength(1);
+  });
+
+  it("refuses an edit task when the work location is not a git checkout", async () => {
+    const base = await mkdtemp(path.join(os.tmpdir(), "aic-wt-"));
+    cleanups.push(base);
+    const folder = path.join(base, "repos", "plain");
+    await mkdir(folder, { recursive: true });
+    let ran = false;
+    const runner: MemberRunner = () => ({ runtime: "claude-code", status: () => ({ runtime: "claude-code", state: "ready", capabilities: caps }), run: async () => ((ran = true), { ok: true, text: "x", nativeSessionId: null, toolUses: [] }) });
+    s = await startServer({ config: { workspaceRoots: [path.join(base, "repos")], orchestratorWrites: true }, memberRunner: runner });
+    const b = await login(s.app);
+    const p = await createProject(s.app, b, "plain");
+    await s.app.inject({ method: "PUT", url: `/api/projects/${p.id}/workspace`, headers: b.headers(), payload: { location: { kind: "local", path: folder }, access: "write", allowedCommands: [] } });
+    await s.app.inject({ method: "PUT", url: `/api/projects/${p.id}/team/members`, headers: b.headers(), payload: { members: [{ name: "solo", accountId: "system-claude", model: null }] } });
+    const url = `/api/projects/${p.id}/tasks`;
+    await s.app.inject({ method: "POST", url, headers: b.headers(), payload: { title: "Edit", assignee: "solo" } });
+    const v = await waitFor(async () => (await s!.app.inject({ url, headers: b.headers() })).json().data, (x) => x.tasks[0]?.state === "failed");
+    expect(v.tasks[0].error).toMatch(/not a git checkout/);
+    expect(ran).toBe(false);
+  });
+});
+
+describe("chat commands", () => {
+  it("answers /status and /tasks itself, without calling the advisor", async () => {
+    let called = 0;
+    const advisor: Advisor = { runtime: "claude-advisor", status: () => ({ runtime: "claude-advisor", state: "ready", capabilities: caps }), respond: async () => ((called++), { ok: true, text: "x", orchestratorCalls: 0 }) };
+    const orchestrator: Orchestrator = { runtime: "claude-code", status: () => ({ runtime: "claude-code", state: "ready", capabilities: caps }), run: async () => ({ ok: true, text: "x", nativeSessionId: null, toolUses: [] }) };
+    s = await startServer({ advisorRuntimes: { advisor, orchestrator } });
+    const b = await login(s.app);
+    const p = await createProject(s.app, b, "alpha");
+    await s.app.inject({ method: "PUT", url: `/api/projects/${p.id}/team/members`, headers: b.headers(), payload: { members: [{ name: "solo", accountId: "system-claude", model: null, parallel: 3 }] } });
+    const sess = await openSession(s.app, b, p.id, "Ops");
+    const msgs = `/api/projects/${p.id}/sessions/${sess.id}/messages`;
+    expect((await s.app.inject({ method: "POST", url: msgs, headers: b.headers(), payload: { kind: "chat", content: { type: "text", text: "/status" } } })).statusCode).toBe(201);
+    await s.app.inject({ method: "POST", url: msgs, headers: b.headers(), payload: { kind: "chat", content: { type: "text", text: "/tasks" } } });
+    const m = (await s.app.inject({ url: msgs, headers: b.headers() })).json().data as { kind: string; content: { text: string } }[];
+    const sys = m.filter((x) => x.kind === "system").map((x) => x.content.text);
+    expect(sys[0]).toContain("- solo:");
+    expect(sys[0]).toContain("runs 3 at once");
+    expect(sys[1]).toBe("No tasks yet.");
+    expect(called).toBe(0);
   });
 });

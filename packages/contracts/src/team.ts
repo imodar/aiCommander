@@ -40,6 +40,12 @@ export const TeamMember = z.strictObject({
   model: ModelName.nullable(),
   /** What this member is for, told to the orchestrator (e.g. "backend and database"). */
   role: z.string().max(200).regex(/^[^\x00-\x1f\x7f]*$/).default(""),
+  /**
+   * How many of its tasks may run at once (each its own session on the same account), e.g. a
+   * provider's concurrency limit. Tasks that may edit files always run one at a time, so two
+   * sessions never write the same folder at once.
+   */
+  parallel: z.int().min(1).max(20).default(1),
 });
 export type TeamMember = z.infer<typeof TeamMember>;
 
@@ -156,10 +162,45 @@ export type CopyToCentralResult = z.infer<typeof CopyToCentralResult>;
 export const TaskId = z.string().regex(/^task_[0-9a-f]{16}$/);
 export type TaskId = z.infer<typeof TaskId>;
 
-/** interrupted = Commander restarted while it ran; it is never re-run by itself. */
-export const TaskState = z.enum(["queued", "running", "done", "failed", "cancelled", "interrupted"]);
+/**
+ * waiting = it was split into pieces and waits for them; when they end, the same member reviews
+ * them (state goes back to queued with `reviewing`). interrupted = Commander restarted while it
+ * ran; it is never re-run by itself.
+ */
+export const TaskState = z.enum(["queued", "running", "waiting", "done", "failed", "cancelled", "interrupted"]);
 export type TaskState = z.infer<typeof TaskState>;
-export const OPEN_TASK_STATES = ["queued", "running"] as const satisfies readonly TaskState[];
+export const OPEN_TASK_STATES = ["queued", "running", "waiting"] as const satisfies readonly TaskState[];
+
+export const TaskBranch = z.string().regex(/^aicommander\/task-[0-9a-f]{16}$/);
+
+/**
+ * An edit task's own copy of the project: a git worktree on its own branch, in the project's
+ * work location (never the shared folder). A piece's branch starts from its parent's branch and
+ * is merged into it when the pieces end; the parent reviews the result. A top-level branch is
+ * only ever sent to GitHub by the owner (push, then a pull request through Approvals), or discarded.
+ *
+ *   ready      finished, kept for the parent's review or the owner's decision
+ *   merged     a piece merged into its parent's branch (its own copy is gone)
+ *   conflict   a piece that did not merge cleanly; its changes were handed to the parent to redo
+ *   empty      finished without changes
+ *   discarded  thrown away; nothing reached the project
+ *   pushed     the branch is on GitHub and a pull request waits for approval
+ */
+export const TaskWork = z.strictObject({
+  branch: TaskBranch,
+  /** The branch the main checkout was on when the work started (the pull request's target). */
+  baseBranch: z.string().max(200).nullable(),
+  baseSha: z.string().regex(/^[0-9a-f]{40}$/),
+  headSha: z.string().regex(/^[0-9a-f]{40}$/).optional(),
+  /** The repository's top folder and the worktree folder, in the work location. */
+  root: z.string().max(1024),
+  dir: z.string().max(1024),
+  /** `git diff --stat` against the base, shortened. */
+  changes: z.string().max(4000).optional(),
+  state: z.enum(["ready", "merged", "conflict", "empty", "discarded", "pushed"]),
+  approvalId: z.string().max(64).optional(),
+});
+export type TaskWork = z.infer<typeof TaskWork>;
 
 export const Task = z.strictObject({
   id: TaskId,
@@ -168,7 +209,10 @@ export const Task = z.strictObject({
   brief: z.string().max(8000),
   assignee: MemberName,
   state: TaskState,
-  createdBy: z.enum(["orchestrator", "owner"]),
+  /** "member": split off by another member's task (see parentId). */
+  createdBy: z.enum(["orchestrator", "owner", "member"]),
+  /** The task this one was split off from; one level deep. */
+  parentId: z.string().regex(/^task_[0-9a-f]{16}$/).optional(),
   /** The conversation it came from, when the orchestrator assigned it. */
   sessionId: SessionId.optional(),
   correlationId: CorrelationId.optional(),
@@ -183,6 +227,9 @@ export const Task = z.strictObject({
   numTurns: z.int().min(0).optional(),
   /** The orchestrator has been told the outcome (in its next brief). */
   reported: z.boolean().optional(),
+  /** Its pieces ended: the next run is its member reviewing them. */
+  reviewing: z.boolean().optional(),
+  work: TaskWork.optional(),
 });
 export type Task = z.infer<typeof Task>;
 
