@@ -4,3 +4,4 @@ coverage/
 *.log
 secrets/
 deploy/commander.env
+tsconfig.tsbuildinfo

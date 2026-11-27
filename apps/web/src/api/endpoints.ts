@@ -5,6 +5,8 @@ import type {
   CodeActionRequest,
   CodeActionResult,
   CodeStatus,
+  ImportFromWorkspaceResult,
+  WorkspaceDiscovery,
   ContainerLink,
   HostKeyScan,
   ProjectContainersView,
@@ -105,6 +107,9 @@ export const api = {
   /** Is the code in the work location, and clone it there (first time) or pull --ff-only. */
   codeStatus: (pid: string, signal?: AbortSignal) => get<CodeStatus>(`/api/projects/${seg(pid)}/workspace/code`, signal),
   codeAction: (pid: string, body: CodeActionRequest) => post<CodeActionResult>(`/api/projects/${seg(pid)}/workspace/code`, body).then((r) => r.data),
+  /** What is already in the project's folder (read-only), and copying its steering files into Commander. */
+  discoverWorkspace: (pid: string, signal?: AbortSignal) => get<WorkspaceDiscovery>(`/api/projects/${seg(pid)}/workspace/discover`, signal),
+  importFromWorkspace: (pid: string, paths: string[]) => post<ImportFromWorkspaceResult>(`/api/projects/${seg(pid)}/workspace/discover/import`, { paths }).then((r) => r.data),
   /** Docker containers on every known server, with this project's links and suggestions. */
   projectContainers: (pid: string, signal?: AbortSignal) => get<ProjectContainersView>(`/api/projects/${seg(pid)}/containers`, signal),
   setProjectContainers: (pid: string, links: ContainerLink[]) => put<ProjectContainersView>(`/api/projects/${seg(pid)}/containers`, { links }).then((r) => r.data),

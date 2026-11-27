@@ -14,6 +14,10 @@ export interface AgentFile {
   description: string;
   model: string | null;
   tools: string[];
+  /** `skills:` the agent loads (names of .claude/skills folders). */
+  skills: string[];
+  /** `effort:` as written (low, medium, high...). */
+  effort: string | null;
   /** The file's body after the frontmatter: the agent's own instructions. */
   prompt: string;
 }
@@ -45,12 +49,31 @@ export function parseFrontmatter(markdown: string): Record<string, string | stri
   return out;
 }
 
+/** Splits a tools line on commas outside parentheses: "Agent(a, b), Read" is two tools. */
+export function splitTools(line: string): string[] {
+  const out: string[] = [];
+  let depth = 0;
+  let cur = "";
+  for (const ch of line) {
+    if (ch === "(") depth++;
+    else if (ch === ")") depth = Math.max(0, depth - 1);
+    if (ch === "," && depth === 0) {
+      out.push(cur);
+      cur = "";
+    } else cur += ch;
+  }
+  out.push(cur);
+  return out;
+}
+
 export function readAgentFile(path: string, markdown: string): AgentFile {
   const fm = parseFrontmatter(markdown);
   const str = (v: string | string[] | undefined) => (Array.isArray(v) ? v.join(", ") : (v ?? ""));
   const fileName = path.split("/").pop()!.replace(/\.md$/, "");
   const toolsRaw = fm.tools;
-  const tools = (Array.isArray(toolsRaw) ? toolsRaw : str(toolsRaw).split(",")).map((t) => clean(t, 120)).filter(Boolean).slice(0, 64);
+  const tools = (Array.isArray(toolsRaw) ? toolsRaw : splitTools(str(toolsRaw))).map((t) => clean(t, 120)).filter(Boolean).slice(0, 64);
+  const skillsRaw = fm.skills;
+  const skills = (Array.isArray(skillsRaw) ? skillsRaw : str(skillsRaw).split(",")).map((t) => clean(t, 120)).filter(Boolean).slice(0, 64);
   // Without a description in the frontmatter, the first prose line of the body says what it does.
   const body = markdown.replace(/^﻿?---\r?\n[\s\S]*?\r?\n---\s*(?:\r?\n|$)/, "");
   const firstLine = body.split(/\r?\n/).map((l) => l.replace(/^#+\s*/, "").trim()).find((l) => l.length > 0) ?? "";
@@ -59,6 +82,8 @@ export function readAgentFile(path: string, markdown: string): AgentFile {
     description: clean(str(fm.description) || firstLine, 1000),
     model: clean(str(fm.model), 120) || null,
     tools,
+    skills,
+    effort: clean(str(fm.effort), 40) || null,
     prompt: body.trim().slice(0, 20_000),
   };
 }
@@ -102,6 +127,8 @@ export async function listProjectAgents(brain: BrainService, lookup: RuntimeLook
       description: f.description,
       declaredModel: f.model,
       tools: f.tools,
+      ...(f.skills.length ? { skills: f.skills } : {}),
+      ...(f.effort ? { effort: f.effort } : {}),
       runtime: chosen ? { providerId: chosen.providerId, model: chosen.model, source: "assignment" } : f.model ? { providerId: "", model: f.model, source: "file" } : { providerId: "", model: null, source: "none" },
       subagent: subagentName(f.name),
       runnable: runs,

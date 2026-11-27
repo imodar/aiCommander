@@ -1,4 +1,4 @@
-import type { BrowseResult, BrowseTarget, CodeActionResult, CodeStatus, ContainerLink, ProjectContainerRow, ProjectContainersView } from "@aicommander/contracts";
+import type { BrowseResult, BrowseTarget, CodeActionResult, CodeStatus, ContainerLink, ImportFromWorkspaceResult, ProjectContainerRow, ProjectContainersView, WorkspaceDiscovery } from "@aicommander/contracts";
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../api/endpoints";
@@ -11,6 +11,7 @@ import { Badge, Button, Card, Icon, Loading, type Tone } from "./ui";
  * - FolderBrowser: pick the project's folder on this machine or on its server (sub-folder names only).
  * - CodeOnServer: is the code there; clone it the first time, pull it afterwards.
  * - ProjectContainers: which Docker containers are this project's, with suggestions.
+ * - FolderDiscovery: what is already in the folder; copy its agent files into Commander.
  */
 
 const Row = ({ children }: { children: React.ReactNode }) => (
@@ -197,6 +198,12 @@ export function CodeOnServer({ projectId, refreshKey = 0 }: { projectId: string;
               <dd className="font-mono" dir="ltr">{st.git.branch ?? "detached"}{st.git.head ? ` @ ${st.git.head.slice(0, 7)}` : ""}</dd>
               <dt className="text-on-surface-variant">changes</dt>
               <dd>{st.git.changes === 0 ? "none (clean)" : `${st.git.changes} uncommitted`}</dd>
+              {st.git.otherOwner && (
+                <>
+                  <dt className="text-on-surface-variant">owner</dt>
+                  <dd><Badge tone="warning">another user</Badge></dd>
+                </>
+              )}
             </dl>
           )}
           {!st.repo && (st.state === "missing" || st.state === "empty") && <p className="font-body text-body-sm text-warning">Choose the project's GitHub repository to clone it here.</p>}
@@ -375,6 +382,158 @@ export function ProjectContainers({ projectId }: { projectId: string }) {
           {v.updatedAt && <p className="font-label text-label-sm text-on-surface-variant">Links last changed {when(v.updatedAt)}</p>}
         </>
       )}
+      {error && <p role="alert" className="font-body text-body-sm text-error">{error}</p>}
+    </Panel>
+  );
+}
+
+const KIND_LABEL: Record<WorkspaceDiscovery["found"][number]["kind"], string> = {
+  "root-instructions": "Instructions (CLAUDE.md, AGENTS.md)",
+  agent: "Agents",
+  skill: "Skills",
+  rule: "Rules",
+  command: "Commands",
+  other: "Notes in .claude",
+};
+const KINDS = Object.keys(KIND_LABEL) as Array<keyof typeof KIND_LABEL>;
+const kb = (n: number) => (n < 1024 ? `${n} B` : `${Math.round(n / 1024)} KB`);
+
+/**
+ * What is already in the project's folder, read over the same login (nothing there changes).
+ * The owner ticks what to copy into Commander: by default the project's own CLAUDE.md and
+ * .claude files. Docs, records, settings, hooks, worktrees and branches stay on the server.
+ */
+export function FolderDiscovery({ projectId, refreshKey = 0, onImported }: { projectId: string; refreshKey?: number; onImported?: (r: ImportFromWorkspaceResult) => void }) {
+  const [d, setD] = useState<WorkspaceDiscovery | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState<"scan" | "import" | null>("scan");
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const [result, setResult] = useState<ImportFromWorkspaceResult | null>(null);
+
+  const scan = async () => {
+    setBusy("scan");
+    setError(null);
+    try {
+      const v = await api.discoverWorkspace(projectId);
+      setD(v);
+      setPicked(new Set(v.found.filter((f) => f.suggested).map((f) => f.path)));
+    } catch (e) {
+      setError(errText(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+  useEffect(() => {
+    setResult(null);
+    void scan();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projectId, refreshKey]);
+
+  async function doImport() {
+    setBusy("import");
+    setError(null);
+    try {
+      const r = await api.importFromWorkspace(projectId, [...picked]);
+      setResult(r);
+      onImported?.(r);
+      const v = await api.discoverWorkspace(projectId).catch(() => null);
+      if (v) setD(v);
+    } catch (e) {
+      setError(errText(e));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  const toggle = (paths: string[], on: boolean) =>
+    setPicked((cur) => {
+      const n = new Set(cur);
+      for (const p of paths) (on ? n.add(p) : n.delete(p));
+      return n;
+    });
+  const hasHooks = d?.stays.some((x) => x.path === ".claude/hooks/") ?? false;
+  const agents = d?.found.filter((f) => f.kind === "agent").length ?? 0;
+
+  return (
+    <Panel title="What is already in this folder" actions={d?.state === "ok" && <Badge tone={d.found.length ? "primary" : "neutral"} dot>{d.found.length ? `${d.found.length} steering file${d.found.length === 1 ? "" : "s"}${agents ? `, ${agents} agent${agents === 1 ? "" : "s"}` : ""}` : "nothing to import"}</Badge>}>
+      <p className="font-body text-body-sm text-on-surface-variant">Commander reads the folder (names and sizes only) and lists what it finds. Import copies the files you tick into Commander as a snapshot; nothing in the folder is changed. Import again any time to refresh it.</p>
+      {busy === "scan" && !d && <Loading />}
+      {d && <p className="font-body text-body-sm" data-testid="discover-detail">{d.detail}</p>}
+      {d?.state === "ok" && d.found.length > 0 && (
+        <div className="flex flex-col gap-gutter-sm" aria-label="Files to import">
+          <div className="flex flex-wrap items-center gap-gutter-sm">
+            <Button variant="ghost" onClick={() => toggle(d.found.map((f) => f.path), true)}>Select all</Button>
+            <Button variant="ghost" onClick={() => setPicked(new Set())}>Select none</Button>
+            <span className="font-label text-label-sm text-on-surface-variant">{picked.size} selected</span>
+          </div>
+          {KINDS.map((k) => {
+            const items = d.found.filter((f) => f.kind === k);
+            if (!items.length) return null;
+            const all = items.every((f) => picked.has(f.path));
+            return (
+              <fieldset key={k} className="rounded-md border border-outline-variant p-gutter-sm">
+                <legend className="px-1 font-label text-label-md">
+                  <label className="flex items-center gap-gutter-xs">
+                    <input type="checkbox" checked={all} onChange={(e) => toggle(items.map((f) => f.path), e.target.checked)} aria-label={`All ${KIND_LABEL[k]}`} />
+                    {KIND_LABEL[k]} ({items.length})
+                  </label>
+                </legend>
+                <ul className="flex flex-col gap-0.5 max-h-64 overflow-y-auto">
+                  {items.map((f) => (
+                    <li key={f.path}>
+                      <label className="flex items-center gap-gutter-xs font-body text-body-sm">
+                        <input type="checkbox" checked={picked.has(f.path)} onChange={(e) => toggle([f.path], e.target.checked)} />
+                        <span className="font-mono text-mono-sm break-all" dir="ltr">{f.path}</span>
+                        <span className="text-on-surface-variant shrink-0">{kb(f.bytes)}</span>
+                        {f.imported && <Badge tone="success">imported</Badge>}
+                        {!f.suggested && <Badge>not ticked by default</Badge>}
+                      </label>
+                    </li>
+                  ))}
+                </ul>
+              </fieldset>
+            );
+          })}
+          {d.found.some((f) => !f.suggested) && <p className="font-label text-label-sm text-on-surface-variant">Copies deeper in the tree (other apps, archive) are listed but not ticked: tick them only if they guide this project.</p>}
+          <div className="flex flex-wrap items-center gap-gutter-sm">
+            <Button variant="primary" disabled={busy !== null || picked.size === 0} onClick={() => void doImport()}><Icon name="upload_file" size={16} /> {busy === "import" ? "Importing…" : `Import ${picked.size} file${picked.size === 1 ? "" : "s"}`}</Button>
+            <Button variant="ghost" disabled={busy !== null} onClick={() => void scan()}>Scan again</Button>
+          </div>
+          {d.lastImport && <p className="font-label text-label-sm text-on-surface-variant">Last import: {when(d.lastImport.at)}, {d.lastImport.documents} file(s){d.lastImport.commit ? ` at ${d.lastImport.commit.slice(0, 7)}` : ""}. A new import replaces it.</p>}
+        </div>
+      )}
+      {d?.state === "ok" && d.found.length === 0 && <Button variant="ghost" disabled={busy !== null} onClick={() => void scan()}>Scan again</Button>}
+      {result && (
+        <p role="status" className="enter-up font-body text-body-sm text-success">
+          Imported {result.documents} file{result.documents === 1 ? "" : "s"}{result.agents ? ` (${result.agents} agent${result.agents === 1 ? "" : "s"})` : ""}{result.skipped.length ? `, skipped ${result.skipped.length}` : ""}{result.redactions ? `, ${result.redactions} secret value(s) redacted` : ""}.
+          {result.skipped.length > 0 && <span className="block font-mono text-mono-sm text-on-surface-variant" dir="ltr">{result.skipped.map((x) => `${x.path}: ${x.reason}`).join("; ")}</span>}
+        </p>
+      )}
+      {d?.state === "ok" && (d.stays.length > 0 || d.git || d.worktrees.length > 0) && (
+        <details className="rounded-md bg-surface-container px-gutter-md py-gutter-sm">
+          <summary className="font-label text-label-md cursor-pointer">Stays on the server ({d.stays.length + (d.worktrees.length ? 1 : 0) + (d.git ? 1 : 0)})</summary>
+          <ul className="mt-gutter-xs flex flex-col gap-1">
+            {d.stays.map((x) => (
+              <li key={x.path} className="font-body text-body-sm"><span className="font-mono" dir="ltr">{x.path}</span>{x.files !== null ? ` (${x.files} files)` : ""}: {x.what}</li>
+            ))}
+            {d.worktrees.length > 0 && <li className="font-body text-body-sm"><span className="font-mono" dir="ltr">.claude/worktrees/</span> ({d.worktrees.length}): the agents' own working copies. Not imported.</li>}
+            {d.git && (
+              <li className="font-body text-body-sm">
+                git: on <span className="font-mono" dir="ltr">{d.git.branch ?? "detached"}</span>{d.git.head ? ` at ${d.git.head.slice(0, 7)}` : ""}, {d.git.local.length} local and {d.git.remote.length} remote branch(es).
+                {d.git.records.length > 0 && <> Record branches, kept on GitHub: <span className="font-mono" dir="ltr">{d.git.records.slice(0, 12).join(", ")}{d.git.records.length > 12 ? ", …" : ""}</span>.</>}
+              </li>
+            )}
+          </ul>
+        </details>
+      )}
+      {hasHooks && (
+        <p className="font-body text-body-sm flex items-start gap-gutter-xs text-warning">
+          <Icon name="warning" size={16} className="mt-0.5 shrink-0" />
+          <span>This project guards its own sessions with hooks and settings in .claude. Commander's sessions do not load them, so those guards do not apply to work Commander starts here: keep this project's access read-only in Commander until you decide otherwise. The project's own sessions keep working as they are.</span>
+        </p>
+      )}
+      {d?.git?.otherOwner && <p className="font-body text-body-sm text-on-surface-variant">The folder belongs to another user than this login. Commander can read it; to pull or work there from Commander, use the login that owns it.</p>}
+      {d?.truncated && <p className="font-label text-label-sm text-warning">The list was cut short: the folder is very large.</p>}
       {error && <p role="alert" className="font-body text-body-sm text-error">{error}</p>}
     </Panel>
   );

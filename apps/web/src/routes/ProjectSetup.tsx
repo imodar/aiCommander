@@ -4,7 +4,7 @@ import { Link, useParams } from "react-router-dom";
 import { api } from "../api/endpoints";
 import { Field, fieldClass, Panel, errText, when } from "../components/OpsKit";
 import { ProjectGitHubCard } from "../components/ProjectGitHubCard";
-import { CodeOnServer, FolderBrowser, ProjectContainers, WhereThingsLive } from "../components/ProjectServers";
+import { CodeOnServer, FolderBrowser, FolderDiscovery, ProjectContainers, WhereThingsLive } from "../components/ProjectServers";
 import { Badge, Button, Card, ErrorState, Icon, Loading, PageHeader } from "../components/ui";
 import { useObserved } from "../lib/hooks";
 
@@ -279,6 +279,7 @@ export function ProjectSetup() {
       <ProjectGitHubCard projectId={projectId} />
       <WorkLocation projectId={projectId} onSaved={() => setCodeKey((k) => k + 1)} />
       <CodeOnServer projectId={projectId} refreshKey={codeKey} />
+      <FolderDiscovery projectId={projectId} refreshKey={codeKey} />
       <ProjectContainers projectId={projectId} />
     </div>
   );

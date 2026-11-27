@@ -42,11 +42,15 @@ export function classify(rel: string): BrainDocKind | null {
   const parts = rel.split("/");
   const base = parts[parts.length - 1]!;
   if (!base.endsWith(".md")) return null;
+  // A worktree under .claude/worktrees is a whole other checkout, not this project's instructions.
+  if (parts.some((p, i) => p === ".claude" && parts[i + 1] === "worktrees")) return null;
   if (ROOT_FILES.has(base)) return "root-instructions";
   const ci = parts.indexOf(".claude");
   if (ci < 0) return null;
   const sub = parts[ci + 1];
-  if (parts.length === ci + 2 && base === "README.md") return "other";
+  // Notes directly in .claude (README.md, loop.md), output styles, routines and workflows.
+  if (parts.length === ci + 2) return "other";
+  if (sub === "output-styles" || sub === "routines" || sub === "workflows") return "other";
   if (sub === "agents") return "agent";
   if (sub === "rules") return "rule";
   if (sub === "skills") return "skill";
@@ -219,9 +223,25 @@ export class BrainService {
     const ref = project.sourceRefs[sourceIndex];
     if (!ref) throw new HttpError(400, "invalid_input", "project has no source at that index");
     const root = await resolveSource(ref, this.importRoots);
+    const head = await readGitHead(root);
+    const { docs, skipped } = await scanSource(root);
+    return this.importDocs(project, { kind: ref.kind, uri: ref.uri }, head, docs, skipped, actor);
+  }
+
+  /**
+   * Stores a snapshot of instruction files read from anywhere (a local checkout, or the project's
+   * work location over ssh): redacted, content-addressed, with the manifest written last.
+   */
+  async importDocs(
+    project: Project,
+    source: { kind: SourceRef["kind"]; uri: string },
+    head: { commit: string | null; branch: string | null },
+    docs: ScannedDoc[],
+    skippedIn: Skip[],
+    actor: ActorRef,
+  ): Promise<{ index: BrainIndex; prunedSnapshots: number }> {
+    const skipped = [...skippedIn];
     return this.store.files.mutex.run(`brain-import:${project.id}`, async () => {
-      const head = await readGitHead(root);
-      const { docs, skipped } = await scanSource(root);
       const decoder = new TextDecoder("utf-8", { fatal: true });
       const documents: BrainDocMeta[] = [];
       for (const d of docs) {
@@ -250,7 +270,7 @@ export class BrainService {
       }
       const index: BrainIndex = {
         schemaVersion: 1,
-        source: { kind: ref.kind, uri: ref.uri, commit: head.commit, branch: head.branch },
+        source: { kind: source.kind, uri: source.uri.slice(0, 2048), commit: head.commit && /^[0-9a-f]{40,64}$/.test(head.commit) ? head.commit : null, branch: head.branch ? head.branch.slice(0, 256) : null },
         importedAt: nowTimestamp(),
         importedBy: actor,
         documents,
