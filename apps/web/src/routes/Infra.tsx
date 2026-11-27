@@ -70,7 +70,7 @@ export function Infra() {
 
   return (
     <div className="max-w-6xl mx-auto flex flex-col gap-gutter-lg">
-      <PageHeader title="Servers & Docker" subtitle="Two ways to add a server: an SSH login (simplest: work, folders, git and Docker containers), or a host bridge for live read-only metrics. Unknown values are shown as Unknown, never as zero." />
+      <PageHeader title="Servers & Docker" subtitle="Add your server in the first card (an SSH login): that is all a project needs. The second card is optional, only for live CPU, memory and disk graphs." />
       <SshServersCard />
       <ServersManager onChanged={reloadServers} />
       {servers.state === "loading" && <Loading />}

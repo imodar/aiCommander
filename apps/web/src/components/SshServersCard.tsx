@@ -92,12 +92,17 @@ export function SshServersCard() {
   return (
     <Card aria-label="Project servers (SSH)">
       <div className="flex items-center justify-between gap-gutter-sm flex-wrap">
-        <h2 className="font-headline text-title-md flex items-center gap-gutter-xs"><Icon name="terminal" /> Project servers (SSH)</h2>
+        <h2 className="font-headline text-title-md flex items-center gap-gutter-xs"><Icon name="terminal" /> Your servers (SSH): add them here</h2>
         {view && !open && <Button variant="primary" onClick={() => setOpen(true)}><Icon name="add" size={16} /> Add server</Button>}
       </div>
       <p className="mt-gutter-xs font-body text-body-sm text-on-surface-variant">
-        The simplest way to add a server: one SSH login. Through it Commander works in a project's folder, lets you browse folders, clones and pulls the code, and reads the server's Docker containers (docker ps only). No password or key is stored here: Commander uses this machine's own SSH key.
+        One SSH login per server is all Commander needs: through it it works in a project's folder, browses folders, clones and pulls the code, and reads the server's Docker containers (docker ps only). Use the same login you already use to reach the server. No password is stored here: Commander uses this machine's own SSH key.
       </p>
+      <ol className="mt-gutter-xs list-decimal ps-gutter-lg font-body text-body-sm flex flex-col gap-0.5" aria-label="How to add a server">
+        <li>Copy this machine's public key below{view && !view.publicKey ? " (press Create one first)" : ""}.</li>
+        <li>On your server, with the login you use, add it as one line to <span className="font-mono" dir="ltr">~/.ssh/authorized_keys</span>. For example, paste it after running <span className="font-mono" dir="ltr">nano ~/.ssh/authorized_keys</span>.</li>
+        <li>Press <strong>Add server</strong>, give it a name and the same <span className="font-mono" dir="ltr">user@address</span> you use, read its host key, check the fingerprint and add it. A check then shows what works.</li>
+      </ol>
 
       {view && (
         <div className="mt-gutter-sm rounded-md bg-surface-container px-gutter-md py-gutter-sm flex flex-col gap-gutter-xs">
