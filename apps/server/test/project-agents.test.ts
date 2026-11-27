@@ -88,7 +88,7 @@ describe("project agent map", () => {
 
     const sess = await openSession(s.app, b, p.id, "Review");
     const msgUrl = `/api/projects/${p.id}/sessions/${sess.id}/messages`;
-    await s.app.inject({ method: "POST", url: msgUrl, headers: b.headers(), payload: { kind: "chat", content: { type: "text", text: "review the PR" } } });
+    await s.app.inject({ method: "POST", url: msgUrl, headers: b.headers(), payload: { kind: "chat", recipients: [{ kind: "agent", id: "openai:advisor" }, { kind: "agent", id: "claude-code:orchestrator" }], content: { type: "text", text: "review the PR" } } });
     for (let i = 0; i < 100 && seen.length === 0; i++) await new Promise((r) => setTimeout(r, 20));
     expect(seen[0]).toEqual({ reviewer: { description: "Reviews every PR", prompt: "You review pull requests.", tools: ["Read", "Bash"], model: "sonnet" } });
 
@@ -119,7 +119,7 @@ describe("working now", () => {
     const b = await login(s.app);
     const p = await createProject(s.app, b, "alpha");
     const sess = await openSession(s.app, b, p.id, "Chat");
-    await s.app.inject({ method: "POST", url: `/api/projects/${p.id}/sessions/${sess.id}/messages`, headers: b.headers(), payload: { kind: "chat", content: { type: "text", text: "hi" } } });
+    await s.app.inject({ method: "POST", url: `/api/projects/${p.id}/sessions/${sess.id}/messages`, headers: b.headers(), payload: { kind: "chat", recipients: [{ kind: "agent", id: "openai:advisor" }, { kind: "agent", id: "claude-code:orchestrator" }], content: { type: "text", text: "hi" } } });
     await running;
     const team = (await s.app.inject({ method: "GET", url: "/api/agents", headers: b.headers() })).json().data;
     const busy = (id: string) => team.find((t: { agent: { id: string } }) => t.agent.id === id).placements.map((pl: { busy: boolean }) => pl.busy);

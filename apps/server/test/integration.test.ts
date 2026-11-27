@@ -41,7 +41,10 @@ describe("static frontend", () => {
     expect(shell.headers["content-type"]).toMatch(/text\/html/);
     const csp = String(shell.headers["content-security-policy"]);
     expect(csp).toContain("script-src 'self'");
-    expect(csp).not.toContain("unsafe-inline");
+    // Scripts never run inline; only styles may (xterm.js draws the Direct mode terminal with them).
+    const directives = csp.split(";").map((d) => d.trim());
+    expect(directives.filter((d) => d.includes("unsafe-inline")).map((d) => d.split(" ")[0])).toEqual(["style-src-elem", "style-src-attr"]);
+    expect(directives.find((d) => d.startsWith("script-src"))).toBe("script-src 'self'");
     expect(csp).toContain("frame-ancestors 'none'");
     expect(shell.headers["cache-control"]).toBe("no-cache");
 
@@ -157,7 +160,7 @@ describe("session status", () => {
     const sess = await openSession(s.app, b, p.id);
     const statusUrl = `/api/projects/${p.id}/sessions/${sess.id}/status`;
     const msgUrl = `/api/projects/${p.id}/sessions/${sess.id}/messages`;
-    const msg = (text: string) => ({ kind: "chat", content: { type: "text", text } });
+    const msg = (text: string) => ({ kind: "chat", recipients: [{ kind: "agent", id: "openai:advisor" }, { kind: "agent", id: "claude-code:orchestrator" }], content: { type: "text", text } });
 
     const bearer = { authorization: `Bearer ${s.tokens.bridge}`, "content-type": "application/json" };
     expect((await s.app.inject({ method: "POST", url: statusUrl, headers: bearer, payload: { to: "paused" } })).statusCode).toBe(403);
@@ -194,9 +197,9 @@ describe("advisor relay", () => {
     const sess = await openSession(s.app, b, p.id);
     const msgUrl = `/api/projects/${p.id}/sessions/${sess.id}/messages`;
 
-    const res = await s.app.inject({ method: "POST", url: msgUrl, headers: b.headers(), payload: { kind: "chat", content: { type: "text", text: "status?" } } });
+    const res = await s.app.inject({ method: "POST", url: msgUrl, headers: b.headers(), payload: { kind: "chat", recipients: [{ kind: "agent", id: "openai:advisor" }, { kind: "agent", id: "claude-code:orchestrator" }], content: { type: "text", text: "status?" } } });
     expect(res.statusCode).toBe(201);
-    expect(res.json()).toMatchObject({ sender: { kind: "owner" }, recipients: [{ id: "openai:advisor" }] });
+    expect(res.json()).toMatchObject({ sender: { kind: "owner" }, recipients: [{ id: "openai:advisor" }, { id: "claude-code:orchestrator" }] });
 
     let msgs: { sender: { id: string }; kind: string; content: { text?: string } }[] = [];
     for (let i = 0; i < 50; i++) {
@@ -213,6 +216,40 @@ describe("advisor relay", () => {
     expect(msgs[3]!.content.text).toBe("advisor heard: two packages");
   });
 
+  it("Advisor mode answers without the orchestrator; no recipient runs no model at all", async () => {
+    let orchestratorRuns = 0;
+    let advisorCalls = 0;
+    const counted: Orchestrator = { ...orchestrator, run: async (r) => (orchestratorRuns++, orchestrator.run(r)) };
+    const countedAdvisor: Advisor = { ...advisor, respond: async (req) => (advisorCalls++, advisor.respond(req)) };
+    s = await startServer({ advisorRuntimes: { advisor: countedAdvisor, orchestrator: counted } });
+    const b = await login(s.app);
+    const p = await createProject(s.app, b, "alpha");
+    const sess = await openSession(s.app, b, p.id);
+    const msgUrl = `/api/projects/${p.id}/sessions/${sess.id}/messages`;
+
+    // No recipient: stored only. Nothing is silently sent to the advisor.
+    expect((await s.app.inject({ method: "POST", url: msgUrl, headers: b.headers(), payload: { kind: "chat", content: { type: "text", text: "note to self" } } })).statusCode).toBe(201);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(advisorCalls).toBe(0);
+
+    const res = await s.app.inject({ method: "POST", url: msgUrl, headers: b.headers(), payload: { kind: "chat", recipients: [{ kind: "agent", id: "openai:advisor" }], content: { type: "text", text: "your view?" } } });
+    expect(res.statusCode).toBe(201);
+    let msgs: { sender: { id: string }; kind: string; content: { text?: string } }[] = [];
+    for (let i = 0; i < 50; i++) {
+      msgs = (await s.app.inject({ method: "GET", url: msgUrl, headers: b.headers() })).json().data;
+      if (msgs.length >= 3) break;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    expect(msgs.map((m) => [m.sender.id, m.kind])).toEqual([
+      ["owner", "chat"],
+      ["owner", "chat"],
+      ["openai:advisor", "chat"],
+    ]);
+    expect(msgs[2]!.content.text).toMatch(/^advisor heard: Not sent\. The owner chose Advisor mode/);
+    expect(orchestratorRuns).toBe(0);
+    expect(advisorCalls).toBe(1);
+  });
+
   it("leaves messages to other recipients, and paused sessions, to the plain store path", async () => {
     let calls = 0;
     const counting: Advisor = { ...advisor, respond: async (req) => (calls++, advisor.respond(req)) };
@@ -224,7 +261,7 @@ describe("advisor relay", () => {
     const other = { kind: "agent", id: "glm:worker-1", displayName: "GLM" };
     expect((await s.app.inject({ method: "POST", url: msgUrl, headers: b.headers(), payload: { kind: "chat", recipients: [other], content: { type: "text", text: "hi" } } })).statusCode).toBe(201);
     await s.app.inject({ method: "POST", url: `/api/projects/${p.id}/sessions/${sess.id}/status`, headers: b.headers(), payload: { to: "paused" } });
-    expect((await s.app.inject({ method: "POST", url: msgUrl, headers: b.headers(), payload: { kind: "chat", content: { type: "text", text: "while paused" } } })).statusCode).toBe(201);
+    expect((await s.app.inject({ method: "POST", url: msgUrl, headers: b.headers(), payload: { kind: "chat", recipients: [{ kind: "agent", id: "openai:advisor" }, { kind: "agent", id: "claude-code:orchestrator" }], content: { type: "text", text: "while paused" } } })).statusCode).toBe(201);
     await new Promise((r) => setTimeout(r, 50));
     expect(calls).toBe(0);
   });

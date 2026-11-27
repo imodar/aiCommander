@@ -15,6 +15,9 @@ export const PAGE_CSP = [
   "default-src 'self'",
   "script-src 'self'",
   "style-src 'self'",
+  // The terminal (xterm.js DOM renderer) sets its own colours and sizes as inline styles. Scripts stay 'self' only.
+  "style-src-elem 'self' 'unsafe-inline'",
+  "style-src-attr 'unsafe-inline'",
   "img-src 'self' data:",
   "font-src 'self'",
   "connect-src 'self'",

@@ -99,6 +99,10 @@ export function fitInline(text: string, limit = MAX_INLINE_TEXT_BYTES - 64): str
   return `${text.slice(0, lo)}\n[truncated by Commander]`;
 }
 
+/** Advisor = the advisor answers alone. Collaboration = the owner asked for the advisor and the orchestrator to work together. */
+export type RelayMode = "advisor" | "collaboration";
+const ADVISOR_ONLY_NOTE = "Not sent. The owner chose Advisor mode for this message, so Commander did not contact the orchestrator. Answer on your own; if the orchestrator is needed, tell the owner to send the request in Collaboration mode.";
+
 /** Which role is working in a session right now. */
 export type RelayPhase = "advisor" | "orchestrator";
 
@@ -190,7 +194,8 @@ export class Relay {
    * `hooks.onAccepted` fires once the owner's message is durably stored, before any provider call,
    * so an HTTP handler can answer the client without waiting for the whole exchange.
    */
-  async submit(projectId: ProjectId, sessionId: SessionId, owner: ActorRef, text: string, clientMessageId?: Message["id"], hooks: { onAccepted?: (m: Message, duplicate: boolean) => void } = {}): Promise<RelayOutcome> {
+  async submit(projectId: ProjectId, sessionId: SessionId, owner: ActorRef, text: string, clientMessageId?: Message["id"], hooks: { onAccepted?: (m: Message, duplicate: boolean) => void; mode?: RelayMode } = {}): Promise<RelayOutcome> {
+    const mode: RelayMode = hooks.mode ?? "collaboration";
     if (this.running.has(sessionId)) throw new RelayBusyError();
     const ac = new AbortController();
     this.running.set(sessionId, ac);
@@ -203,7 +208,7 @@ export class Relay {
       const { message: ownerMessage, duplicate } = await this.store.appendMessage(projectId, sessionId, {
         ...(clientMessageId ? { id: clientMessageId } : {}),
         sender: owner,
-        recipients: [ACTORS.advisor],
+        recipients: mode === "collaboration" ? [ACTORS.advisor, ACTORS.orchestrator] : [ACTORS.advisor],
         kind: "chat",
         content: { type: "text", text },
         correlationId,
@@ -213,7 +218,7 @@ export class Relay {
         // Retry of an already-accepted message: never run it twice.
         return this.blocked(projectId, sessionId, ownerMessage, ownerMessage.correlationId ?? correlationId, "This message was already received; it was not sent again.", false);
       }
-      return await this.run(projectId, sessionId, ownerMessage, correlationId, ac.signal);
+      return await this.run(projectId, sessionId, ownerMessage, correlationId, ac.signal, mode);
     } finally {
       clearTimeout(timer);
       this.running.delete(sessionId);
@@ -221,7 +226,7 @@ export class Relay {
     }
   }
 
-  private async run(projectId: ProjectId, sessionId: SessionId, ownerMessage: Message, correlationId: CorrelationId, signal: AbortSignal): Promise<RelayOutcome> {
+  private async run(projectId: ProjectId, sessionId: SessionId, ownerMessage: Message, correlationId: CorrelationId, signal: AbortSignal, mode: RelayMode): Promise<RelayOutcome> {
     // The owner may switch runtimes in Agent Studio: take one snapshot per exchange so it never mixes them.
     const { adapter: advisor, label: advisorLabel } = await snapshot(this.advisor);
     const { adapter: orchestrator, label: orchestratorLabel } = await snapshot(this.orchestrator);
@@ -263,7 +268,11 @@ export class Relay {
         resumeNativeSessionId: advisorBinding?.nativeSessionId,
         signal,
         mayContinue: () => this.dispatchGate(projectId, sessionId),
-        askOrchestrator: (question) => this.askOrchestrator(orchestrator, orchestratorLabel, projectId, sessionId, correlationId, question, signal),
+        // Advisor mode: the advisor answers alone. Only Collaboration (the owner's explicit choice) lets it involve the orchestrator.
+        askOrchestrator: (question) =>
+          mode === "collaboration"
+            ? this.askOrchestrator(orchestrator, orchestratorLabel, projectId, sessionId, correlationId, question, signal)
+            : Promise.resolve(ADVISOR_ONLY_NOTE),
       });
     } catch (e) {
       // An advisor must never leave the owner's message stuck in "dispatched".

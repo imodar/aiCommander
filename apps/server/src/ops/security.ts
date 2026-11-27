@@ -164,6 +164,9 @@ function securityEntry(e: SecurityEvent): AuditEntry {
     "servers.ssh_key_created": `This machine's SSH key was created by ${who}`,
     "workspace.code": `Project code cloned or pulled on its server by ${who}`,
     "containers.linked": `Project containers linked by ${who}`,
+    "direct.attached": `Native terminal opened by ${who}`,
+    "direct.session_started": `Claude Code session started from Commander by ${who}`,
+    "direct.session_ended": `Claude Code session ended from Commander by ${who}`,
   };
   return {
     id: e.id,

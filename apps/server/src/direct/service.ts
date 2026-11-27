@@ -1,0 +1,467 @@
+import { type ChildProcess, execFile, spawn } from "node:child_process";
+import { randomBytes, randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
+import { readdir } from "node:fs/promises";
+import type { ServerResponse } from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { type ProjectId, nowTimestamp } from "@aicommander/contracts";
+import type { CommanderStore } from "@aicommander/filestore";
+import { z } from "zod";
+import { HttpError } from "../http/errors";
+import {
+  attachArgv,
+  COMMANDER_SOCKET,
+  COMMANDER_SOURCE_ID,
+  listArgv,
+  NAME,
+  noServer,
+  parseList,
+  sq,
+  sudoersFor,
+  type TmuxBinaries,
+  type TmuxSession,
+  TmuxSource,
+  tmuxArgv,
+} from "./tmux";
+
+/*
+ * Direct mode: the owner types into a native Claude Code session (its own terminal UI, running
+ * inside tmux) through a pseudo-terminal bridge. Commander adds nothing between the owner and the
+ * session: no model call, no rewriting, no context injection. Claude Code keeps its own history,
+ * project instructions, skills, hooks, permissions and memory, and shows its own permission
+ * prompts and questions in the terminal. Detaching ends only the bridge (tmux keeps the session).
+ */
+
+const SOURCES_FILE = ["settings", "direct-sources.json"];
+const SESSIONS_FILE = ["settings", "direct-sessions.json"];
+const LOG_FILE = ["system", "direct", "input.jsonl"];
+
+const SourcesFile = z.strictObject({ schemaVersion: z.literal(1), sources: z.array(TmuxSource).max(20) });
+
+export const DirectSession = z.strictObject({
+  id: z.string().regex(/^ds_[0-9a-f]{16}$/),
+  /** tmux session name on Commander's own socket. */
+  name: z.string().regex(NAME),
+  projectId: z.string().max(80),
+  title: z.string().min(1).max(120),
+  /** Claude account (Accounts page); null = this server's default Claude Code sign-in. */
+  accountId: z.string().max(80).nullable(),
+  workdir: z.string().min(1).max(4096),
+  /** Claude Code's own session id (`--session-id` on start, `--resume` after a restart). */
+  nativeSessionId: z.string().uuid(),
+  createdAt: z.string(),
+});
+export type DirectSession = z.infer<typeof DirectSession>;
+const SessionsFile = z.strictObject({ schemaVersion: z.literal(1), sessions: z.array(DirectSession).max(200) });
+
+const InputRecord = z.strictObject({
+  schemaVersion: z.literal(1),
+  at: z.string(),
+  target: z.string().max(200),
+  projectId: z.string().max(80).nullable(),
+  /** The owner's message exactly as sent (composer messages only; raw keystrokes are not kept). */
+  text: z.string().max(64 * 1024),
+});
+
+export interface DirectDeps {
+  store: CommanderStore;
+  /** The Claude Code binary (same resolution as the relay). */
+  claudePath: () => Promise<string | null>;
+  /** CLAUDE_CONFIG_DIR of a Claude account; null = that account uses the server's default sign-in. */
+  accountEnv: (accountId: string) => Promise<{ configDir: string | null; label: string }>;
+  /** The project's local work folder, or a reason it cannot be used. */
+  workdirFor: (projectId: ProjectId) => Promise<{ path: string } | { reason: string }>;
+  /** Emergency pause (Backup & Recovery): terminals open watch-only and nothing new starts. */
+  paused: () => boolean;
+  /** The OS account Commander runs as (for the sudoers hint). */
+  account?: string;
+  binaries?: Partial<TmuxBinaries> & { python?: string };
+  /** tmux socket name for Commander's own sessions (tests use a private one). */
+  commanderSocket?: string;
+  /** Overridable for tests. */
+  spawnFn?: typeof spawn;
+  maxBridges?: number;
+}
+
+export interface SourceView {
+  id: string;
+  label: string;
+  kind: "commander" | "local" | "docker";
+  projectId: string | null;
+  state: "ok" | "error";
+  error?: string;
+  /** For a docker source with sudo: the exact sudoers lines it needs. */
+  sudoers?: string;
+  sessions: Array<TmuxSession & { direct?: DirectSessionView }>;
+}
+
+export interface DirectSessionView {
+  id: string;
+  title: string;
+  account: string;
+  nativeSessionId: string;
+  workdir: string;
+  createdAt: string;
+  running: boolean;
+}
+
+/** Commander's own tmux server; the env never carries an API key. */
+const ENV_KEEP = ["PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "TMPDIR", "TMUX_TMPDIR", "XDG_RUNTIME_DIR", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy", "SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS"];
+
+export function bridgeEnv(src: NodeJS.ProcessEnv = process.env): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const k of ENV_KEEP) if (typeof src[k] === "string") env[k] = src[k]!;
+  env.TERM = "xterm-256color";
+  env.LANG ??= "C.UTF-8";
+  return env;
+}
+
+function findPython(explicit?: string): string {
+  if (explicit) return explicit;
+  if (process.env.AICOMMANDER_PYTHON) return process.env.AICOMMANDER_PYTHON;
+  for (const dir of (process.env.PATH ?? "").split(path.delimiter)) {
+    if (dir && existsSync(path.join(dir, "python3"))) return path.join(dir, "python3");
+  }
+  // AlmaLinux / RHEL 8 always ship this one, even without the python3 module.
+  return existsSync("/usr/libexec/platform-python") ? "/usr/libexec/platform-python" : "python3";
+}
+
+const HELPER = fileURLToPath(new URL("./pty-helper.py", import.meta.url));
+const MAX_BUFFER = 1024 * 1024;
+const STREAM_WAIT_MS = 20_000;
+
+export class DirectService {
+  private sources: TmuxSource[] = [];
+  private sessions: DirectSession[] = [];
+  private readonly bridges = new Map<string, Bridge>();
+  private readonly bin: TmuxBinaries;
+  private readonly python: string;
+  private readonly spawnFn: typeof spawn;
+  private readonly maxBridges: number;
+
+  private constructor(private readonly deps: DirectDeps) {
+    this.bin = { tmux: deps.binaries?.tmux ?? process.env.AICOMMANDER_TMUX ?? "tmux", docker: deps.binaries?.docker ?? process.env.AICOMMANDER_DOCKER ?? "/usr/bin/docker" };
+    this.python = findPython(deps.binaries?.python);
+    this.spawnFn = deps.spawnFn ?? spawn;
+    this.maxBridges = deps.maxBridges ?? 8;
+  }
+
+  static async load(deps: DirectDeps): Promise<DirectService> {
+    const s = new DirectService(deps);
+    s.sources = (await deps.store.files.readJson(SOURCES_FILE, SourcesFile))?.sources ?? [];
+    s.sessions = (await deps.store.files.readJson(SESSIONS_FILE, SessionsFile))?.sessions ?? [];
+    return s;
+  }
+
+  // ---- sources ---------------------------------------------------------------
+
+  listSources(): Array<TmuxSource & { sudoers?: string }> {
+    return this.sources.map((s) => {
+      const hint = sudoersFor(this.deps.account ?? os.userInfo().username, s, this.bin.docker);
+      return hint ? { ...s, sudoers: hint } : { ...s };
+    });
+  }
+
+  async setSources(next: TmuxSource[]): Promise<void> {
+    const parsed = SourcesFile.parse({ schemaVersion: 1, sources: next });
+    const ids = new Set<string>();
+    for (const s of parsed.sources) {
+      if (s.id === COMMANDER_SOURCE_ID) throw new HttpError(400, "invalid_input", `"${COMMANDER_SOURCE_ID}" is Commander's own source`);
+      if (ids.has(s.id)) throw new HttpError(400, "invalid_input", `duplicate source id ${s.id}`);
+      ids.add(s.id);
+      if (s.kind === "docker" && !s.container) throw new HttpError(400, "invalid_input", `source ${s.id}: a docker source needs a container`);
+      if (s.kind === "local" && (s.container || s.user || s.sudo)) throw new HttpError(400, "invalid_input", `source ${s.id}: container, user and sudo are for docker sources`);
+    }
+    await this.deps.store.files.mutex.run("settings:direct-sources", () => this.deps.store.files.writeJson(SOURCES_FILE, SourcesFile, parsed));
+    this.sources = parsed.sources;
+  }
+
+  private commanderSource(): Pick<TmuxSource, "kind" | "socket"> {
+    return { kind: "local", socket: this.deps.commanderSocket ?? COMMANDER_SOCKET };
+  }
+
+  private sourceById(id: string): Pick<TmuxSource, "kind" | "container" | "user" | "socket" | "sudo"> | null {
+    if (id === COMMANDER_SOURCE_ID) return this.commanderSource();
+    return this.sources.find((s) => s.id === id) ?? null;
+  }
+
+  // ---- listing ---------------------------------------------------------------
+
+  private run(argv: string[], timeoutMs = 8000): Promise<{ code: number | null; stdout: string; stderr: string }> {
+    return new Promise((resolve) => {
+      execFile(argv[0]!, argv.slice(1), { env: bridgeEnv(), timeout: timeoutMs, maxBuffer: 1024 * 1024 }, (err, stdout, stderr) => {
+        const code = err ? (typeof (err as { code?: unknown }).code === "number" ? ((err as { code: number }).code) : null) : 0;
+        resolve({ code, stdout: String(stdout), stderr: String(stderr || (err && code === null ? err.message : "")) });
+      });
+    });
+  }
+
+  private async tmuxSessions(src: Pick<TmuxSource, "kind" | "container" | "user" | "socket" | "sudo">): Promise<{ sessions: TmuxSession[] } | { error: string }> {
+    const r = await this.run(listArgv(src, this.bin));
+    if (r.code === 0) return { sessions: parseList(r.stdout) };
+    if (noServer(r.stderr)) return { sessions: [] };
+    const msg = r.stderr.trim().split("\n").slice(-2).join(" ").slice(0, 300) || `exit ${r.code ?? "?"}`;
+    return { error: /sudo/.test(msg) && /password/.test(msg) ? `${msg} (the sudoers rule shown for this source is not installed)` : msg };
+  }
+
+  /** Every native session the owner can open from this project: Commander's own, then each source's. */
+  async view(projectId: ProjectId): Promise<{ sources: SourceView[]; paused: boolean }> {
+    const own = await this.tmuxSessions(this.commanderSource());
+    const mine = this.sessions.filter((s) => s.projectId === projectId);
+    const running = new Map(("sessions" in own ? own.sessions : []).map((s) => [s.name, s]));
+    const commander: SourceView = {
+      id: COMMANDER_SOURCE_ID,
+      label: "Started from Commander",
+      kind: "commander",
+      projectId,
+      state: "error" in own ? "error" : "ok",
+      ...("error" in own ? { error: own.error } : {}),
+      sessions: await Promise.all(
+        mine.map(async (d) => {
+          const live = running.get(d.name);
+          const account = d.accountId ? await this.deps.accountEnv(d.accountId).then((a) => a.label).catch(() => "account removed") : "server default sign-in";
+          return {
+            ...(live ?? { name: d.name, attachedClients: 0, createdAt: null, command: "", path: d.workdir, claude: true }),
+            direct: { id: d.id, title: d.title, account, nativeSessionId: d.nativeSessionId, workdir: d.workdir, createdAt: d.createdAt, running: !!live },
+          };
+        }),
+      ),
+    };
+    const others = await Promise.all(
+      this.sources
+        .filter((s) => !s.projectId || s.projectId === projectId)
+        .map(async (s): Promise<SourceView> => {
+          const r = await this.tmuxSessions(s);
+          const hint = sudoersFor(this.deps.account ?? os.userInfo().username, s, this.bin.docker);
+          return {
+            id: s.id,
+            label: s.label,
+            kind: s.kind,
+            projectId: s.projectId ?? null,
+            state: "error" in r ? "error" : "ok",
+            ...("error" in r ? { error: r.error } : {}),
+            ...(hint ? { sudoers: hint } : {}),
+            sessions: "sessions" in r ? r.sessions : [],
+          };
+        }),
+    );
+    return { sources: [commander, ...others], paused: this.deps.paused() };
+  }
+
+  // ---- Commander's own sessions ---------------------------------------------
+
+  /** Starts Claude Code's own terminal UI in a new tmux session in the project's work folder. */
+  async start(projectId: ProjectId, input: { accountId: string | null; title?: string | undefined }): Promise<DirectSession> {
+    if (this.deps.paused()) throw new HttpError(423, "unavailable", "AI actions are paused (Backup & Recovery). Resume them to start a session.", true);
+    const wd = await this.deps.workdirFor(projectId);
+    if ("reason" in wd) throw new HttpError(409, "conflict", wd.reason);
+    if (input.accountId) await this.deps.accountEnv(input.accountId); // throws for an unknown or non-Claude account
+    const rec: DirectSession = {
+      id: `ds_${randomBytes(8).toString("hex")}`,
+      name: `cc-${randomBytes(4).toString("hex")}`,
+      projectId,
+      title: (input.title?.trim() || "Claude Code").slice(0, 120),
+      accountId: input.accountId,
+      workdir: wd.path,
+      nativeSessionId: randomUUID(),
+      createdAt: nowTimestamp(),
+    };
+    await this.launch(rec, false);
+    await this.saveSessions([...this.sessions, rec]);
+    return rec;
+  }
+
+  /** Native resume: a session whose tmux session is gone (server restart) continues with `claude --resume`. */
+  private async launch(rec: DirectSession, resume: boolean): Promise<void> {
+    const claude = await this.deps.claudePath();
+    if (!claude) throw new HttpError(409, "conflict", "Claude Code CLI not found on this server (CLAUDE_PATH or PATH)");
+    const acc = rec.accountId ? await this.deps.accountEnv(rec.accountId) : { configDir: null };
+    const envArgs = ["-u", "ANTHROPIC_API_KEY", "-u", "ANTHROPIC_AUTH_TOKEN", "-u", "CLAUDE_CONFIG_DIR", ...(acc.configDir ? [`CLAUDE_CONFIG_DIR=${acc.configDir}`] : [])];
+    const claudeArgs = resume ? ["--resume", rec.nativeSessionId] : ["--session-id", rec.nativeSessionId];
+    // One shell string (tmux 2.x runs the command with sh -c); every value is quoted.
+    const cmd = ["exec", "env", ...envArgs, claude, ...claudeArgs].map((a, i) => (i === 0 ? a : sq(a))).join(" ");
+    const r = await this.run(tmuxArgv(this.commanderSource(), this.bin, ["new-session", "-d", "-s", rec.name, "-x", "200", "-y", "50", "-c", rec.workdir, cmd]));
+    if (r.code !== 0) throw new HttpError(502, "unavailable", `tmux could not start the session: ${r.stderr.trim().slice(0, 300) || `exit ${r.code}`}`);
+  }
+
+  private async transcriptExists(rec: DirectSession): Promise<boolean> {
+    const acc = rec.accountId ? await this.deps.accountEnv(rec.accountId).catch(() => ({ configDir: null })) : { configDir: null };
+    const root = path.join(acc.configDir ?? path.join(os.homedir(), ".claude"), "projects");
+    const dirs = await readdir(root).catch(() => [] as string[]);
+    return dirs.some((d) => existsSync(path.join(root, d, `${rec.nativeSessionId}.jsonl`)));
+  }
+
+  private async ensureRunning(rec: DirectSession): Promise<void> {
+    const own = await this.tmuxSessions(this.commanderSource());
+    if ("sessions" in own && own.sessions.some((s) => s.name === rec.name)) return;
+    if (this.deps.paused()) throw new HttpError(423, "unavailable", "AI actions are paused: a stopped session is not restarted until they are resumed.", true);
+    await this.launch(rec, await this.transcriptExists(rec));
+  }
+
+  /** Ends a Commander-started session (its Claude Code process stops) and forgets it. */
+  async end(id: string): Promise<void> {
+    const rec = this.sessions.find((s) => s.id === id);
+    if (!rec) throw new HttpError(404, "not_found", "no such session");
+    await this.run(tmuxArgv(this.commanderSource(), this.bin, ["kill-session", "-t", `=${rec.name}`]));
+    for (const b of this.bridges.values()) if (b.target === `${COMMANDER_SOURCE_ID}/${rec.name}`) b.close();
+    await this.saveSessions(this.sessions.filter((s) => s.id !== id));
+  }
+
+  private async saveSessions(next: DirectSession[]): Promise<void> {
+    const v = SessionsFile.parse({ schemaVersion: 1, sessions: next });
+    await this.deps.store.files.mutex.run("settings:direct-sessions", () => this.deps.store.files.writeJson(SESSIONS_FILE, SessionsFile, v));
+    this.sessions = v.sessions;
+  }
+
+  // ---- terminal bridge -------------------------------------------------------
+
+  async attach(input: { source: string; session: string; cols: number; rows: number; readOnly: boolean; projectId: string | null }): Promise<{ id: string; readOnly: boolean; target: string; note?: string }> {
+    const src = this.sourceById(input.source);
+    if (!src) throw new HttpError(404, "not_found", "no such session source");
+    if (!NAME.test(input.session)) throw new HttpError(400, "invalid_input", "invalid session name");
+    if (this.bridges.size >= this.maxBridges) throw new HttpError(429, "unavailable", "too many open terminals; close one first", true);
+    if (input.source === COMMANDER_SOURCE_ID) {
+      const rec = this.sessions.find((s) => s.name === input.session);
+      if (!rec) throw new HttpError(404, "not_found", "no such Commander session");
+      await this.ensureRunning(rec);
+    }
+    const paused = this.deps.paused();
+    const readOnly = input.readOnly || paused;
+    const argv = attachArgv(src, this.bin, input.session, readOnly);
+    const proc = this.spawnFn(this.python, [HELPER, String(clamp(input.rows, 2, 500)), String(clamp(input.cols, 10, 1000)), "--", ...argv], {
+      env: bridgeEnv(),
+      stdio: ["pipe", "pipe", "pipe", "pipe"],
+    });
+    const target = `${input.source}/${input.session}`;
+    const id = `tb_${randomBytes(12).toString("hex")}`;
+    const bridge = new Bridge(id, target, readOnly, input.projectId, proc, () => this.bridges.delete(id));
+    this.bridges.set(id, bridge);
+    return { id, readOnly, target, ...(paused && !input.readOnly ? { note: "AI actions are paused, so this terminal is watch-only." } : {}) };
+  }
+
+  bridge(id: string): Bridge {
+    const b = this.bridges.get(id);
+    if (!b) throw new HttpError(404, "not_found", "this terminal is closed; open it again");
+    return b;
+  }
+
+  /** Keeps the owner's composer messages exactly as sent, for display and audit. */
+  async record(b: Bridge, text: string): Promise<void> {
+    const log = (await this.deps.store.files.openLog(LOG_FILE, InputRecord, { create: true }))!;
+    await this.deps.store.files.mutex.run("direct-input-log", () => log.append(() => ({ schemaVersion: 1, at: nowTimestamp(), target: b.target, projectId: b.projectId, text })));
+  }
+
+  closeAll(): void {
+    for (const b of [...this.bridges.values()]) b.close();
+  }
+}
+
+const clamp = (n: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, Math.round(Number.isFinite(n) ? n : lo)));
+
+/** One attached terminal: the pty helper process and the one event stream that shows it. */
+export class Bridge {
+  private res: ServerResponse | null = null;
+  private pending: Buffer[] = [];
+  private pendingBytes = 0;
+  private exited: { code: number | null } | null = null;
+  private stderr = "";
+  private readonly waitTimer: ReturnType<typeof setTimeout>;
+  private closing = false;
+
+  constructor(
+    readonly id: string,
+    readonly target: string,
+    readonly readOnly: boolean,
+    readonly projectId: string | null,
+    private readonly proc: ChildProcess,
+    private readonly onGone: () => void,
+  ) {
+    proc.stdout?.on("data", (d: Buffer) => this.out(d));
+    proc.stderr?.on("data", (d: Buffer) => {
+      this.stderr = (this.stderr + d.toString("utf8")).slice(-2000);
+    });
+    proc.on("error", (e) => {
+      this.stderr += `\r\n${e.message}`;
+      this.finish(null);
+    });
+    proc.on("close", (code) => this.finish(code));
+    // Nobody opened the stream: do not leave an attached client behind.
+    this.waitTimer = setTimeout(() => {
+      if (!this.res) this.close();
+    }, STREAM_WAIT_MS);
+    this.waitTimer.unref?.();
+  }
+
+  private out(d: Buffer): void {
+    if (this.res) {
+      this.res.write(`data: ${d.toString("base64")}\n\n`);
+      return;
+    }
+    this.pending.push(d);
+    this.pendingBytes += d.length;
+    while (this.pendingBytes > MAX_BUFFER && this.pending.length > 1) this.pendingBytes -= this.pending.shift()!.length;
+  }
+
+  private finish(code: number | null): void {
+    if (this.exited) return;
+    this.exited = { code };
+    clearTimeout(this.waitTimer);
+    this.onGone();
+    if (this.res && !this.res.writableEnded) {
+      this.res.write(`event: exit\ndata: ${JSON.stringify({ code, detail: this.stderr.trim().slice(-500) })}\n\n`);
+      this.res.end();
+    }
+  }
+
+  /** Serves the output stream. One stream per terminal; closing it detaches. */
+  stream(res: ServerResponse, headers: Record<string, string>, heartbeatMs: number, stillAuthorized: () => boolean): void {
+    if (this.res) throw new HttpError(409, "conflict", "this terminal is already shown elsewhere");
+    this.res = res;
+    clearTimeout(this.waitTimer);
+    res.writeHead(200, headers);
+    res.write(`event: ready\ndata: ${JSON.stringify({ readOnly: this.readOnly, target: this.target })}\n\n`);
+    for (const d of this.pending) res.write(`data: ${d.toString("base64")}\n\n`);
+    this.pending = [];
+    this.pendingBytes = 0;
+    if (this.exited) {
+      this.res = null;
+      res.write(`event: exit\ndata: ${JSON.stringify({ code: this.exited.code, detail: this.stderr.trim().slice(-500) })}\n\n`);
+      res.end();
+      return;
+    }
+    const hb = setInterval(() => {
+      if (!stillAuthorized()) return this.close();
+      res.write(": hb\n\n");
+    }, heartbeatMs);
+    hb.unref?.();
+    res.on("close", () => {
+      clearInterval(hb);
+      this.close();
+    });
+  }
+
+  input(data: string): void {
+    if (this.readOnly) throw new HttpError(403, "forbidden", "this terminal is watch-only");
+    if (this.exited || this.closing) throw new HttpError(410, "not_found", "this terminal is closed; open it again");
+    this.proc.stdin?.write(Buffer.from(data, "utf8"));
+  }
+
+  resize(cols: number, rows: number): void {
+    const ctl = this.proc.stdio[3] as NodeJS.WritableStream | null | undefined;
+    ctl?.write(`R ${clamp(rows, 2, 500)} ${clamp(cols, 10, 1000)}\n`);
+  }
+
+  /** Detach: closing the helper's stdin hangs up the tmux client; the tmux session keeps running. */
+  close(): void {
+    if (this.closing) return;
+    this.closing = true;
+    this.proc.stdin?.end();
+    const t = setTimeout(() => {
+      if (!this.exited) this.proc.kill("SIGTERM");
+    }, 3000);
+    t.unref?.();
+    if (this.res && !this.res.writableEnded) this.res.end();
+  }
+}

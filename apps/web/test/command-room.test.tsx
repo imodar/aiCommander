@@ -22,6 +22,8 @@ let sessionsFail = false;
 const existing = message({ sender: advisor, content: { type: "text", text: "GLM workers are idle." }, timestamp: now });
 
 beforeEach(() => {
+  // These tests cover the Advisor/Collaboration conversation; Direct (the default) has its own test below.
+  localStorage.setItem(`aic.mode.${projectId}`, "advisor");
   session = { ...baseSession };
   posts = [];
   failNextPost = true;

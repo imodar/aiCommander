@@ -1,5 +1,7 @@
 # Advisor → Claude relay (workstream D, slice 2)
 
+> Direct mode (the Command Room default, typing into native Claude Code sessions) is described in [DIRECT.md](DIRECT.md). The relay below runs only in Advisor and Collaboration mode.
+
 Status: implemented and tested with fake providers. The default Claude path (the owner's own Claude Code CLI) has been run for real: a read-only tool call, resume, and a refused write (see "What was verified"). **The full Codex ↔ Claude round trip has not yet run on the owner's machine.** No API key is needed for the default path.
 
 ## Advisors

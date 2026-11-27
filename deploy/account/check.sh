@@ -81,6 +81,10 @@ if [ -x "$CODEX" ]; then ok "Codex CLI: $("$CODEX" --version 2>/dev/null | head 
 elif installed; then warn "Codex CLI is not in $TOOLS yet" "the next update.sh installs it"
 else ok "Codex CLI: install.sh puts it in $TOOLS"; fi
 
+# Direct mode: Claude Code's own terminal, bridged to the browser (tmux + a Python pty helper).
+command -v tmux >/dev/null && ok "tmux $(tmux -V 2>/dev/null | awk '{print $2}') (Direct mode terminals)" || warn "tmux is missing: Direct mode cannot open or start Claude Code sessions" "as root: dnf install -y tmux"
+if command -v python3 >/dev/null || [ -x /usr/libexec/platform-python ]; then ok "python3 for the terminal bridge"; else warn "no python3: Direct mode terminals cannot open" "as root: dnf install -y python3"; fi
+
 section "Network (outbound HTTPS)"
 probe() {
   local code; code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 12 "$1" 2>/dev/null || true)

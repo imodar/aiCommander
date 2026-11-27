@@ -47,7 +47,7 @@ describe("Agent Studio", () => {
     const p = await createProject(s.app, b, "alpha");
     const sess = await openSession(s.app, b, p.id, "Chat");
     const msgUrl = `/api/projects/${p.id}/sessions/${sess.id}/messages`;
-    expect((await s.app.inject({ method: "POST", url: msgUrl, headers: b.headers(), payload: { kind: "chat", content: { type: "text", text: "status?" } } })).statusCode).toBe(201);
+    expect((await s.app.inject({ method: "POST", url: msgUrl, headers: b.headers(), payload: { kind: "chat", recipients: [{ kind: "agent", id: "openai:advisor" }, { kind: "agent", id: "claude-code:orchestrator" }], content: { type: "text", text: "status?" } } })).statusCode).toBe(201);
     await waitFor(async () => (await s!.app.inject({ method: "GET", url: msgUrl, headers: b.headers() })).json().data.length, (n) => n >= 4);
 
     // The owner switches the advisor to Claude in Agent Studio: the team shows it, and the next message uses it.
@@ -114,7 +114,7 @@ describe("Agent Studio", () => {
     const p = await createProject(s.app, b, "alpha");
     const sess = await openSession(s.app, b, p.id, "Chat");
     const msgUrl = `/api/projects/${p.id}/sessions/${sess.id}/messages`;
-    expect((await s.app.inject({ method: "POST", url: msgUrl, headers: b.headers(), payload: { kind: "chat", content: { type: "text", text: "review it" } } })).statusCode).toBe(201);
+    expect((await s.app.inject({ method: "POST", url: msgUrl, headers: b.headers(), payload: { kind: "chat", recipients: [{ kind: "agent", id: "openai:advisor" }, { kind: "agent", id: "claude-code:orchestrator" }], content: { type: "text", text: "review it" } } })).statusCode).toBe(201);
     await waitFor(async () => (await s!.app.inject({ method: "GET", url: msgUrl, headers: b.headers() })).json().data.length, (n) => n >= 4);
     expect(Object.keys(runs[0]!.agents ?? {})).toEqual(["worker-reviewer"]);
     expect(runs[0]!.agents!["worker-reviewer"]).toMatchObject({ description: "Reviewer: Checks pull requests", model: "claude-sonnet-5-5" });
@@ -139,7 +139,7 @@ describe("Agent Studio", () => {
     const p = await createProject(s.app, b, "alpha");
     const sess = await openSession(s.app, b, p.id, "Chat");
     const msgUrl = `/api/projects/${p.id}/sessions/${sess.id}/messages`;
-    const send = (text: string) => s!.app.inject({ method: "POST", url: msgUrl, headers: b.headers(), payload: { kind: "chat", content: { type: "text", text } } });
+    const send = (text: string) => s!.app.inject({ method: "POST", url: msgUrl, headers: b.headers(), payload: { kind: "chat", recipients: [{ kind: "agent", id: "openai:advisor" }, { kind: "agent", id: "claude-code:orchestrator" }], content: { type: "text", text } } });
 
     await s.ctx.writePause.set(true, { kind: "owner", id: "modar" }, "drill");
     const refused = await send("status?");

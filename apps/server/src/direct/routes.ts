@@ -1,0 +1,125 @@
+import type { ProjectId } from "@aicommander/contracts";
+import type { FastifyInstance, FastifyRequest } from "fastify";
+import { z } from "zod";
+import type { AppContext } from "../app";
+import { SSE_HEADERS } from "../events/sse";
+import { HttpError } from "../http/errors";
+import type { DirectService } from "./service";
+import { TmuxSource } from "./tmux";
+
+const Attach = z.strictObject({
+  source: z.string().min(1).max(40),
+  session: z.string().min(1).max(64),
+  cols: z.number().int().min(10).max(1000),
+  rows: z.number().int().min(2).max(500),
+  readOnly: z.boolean().default(false),
+  projectId: z.string().max(80).nullable().default(null),
+});
+const Input = z.strictObject({
+  data: z.string().min(1).max(64 * 1024),
+  /** Set when `data` is a message typed in the composer: it is kept verbatim in the direct log. */
+  message: z.string().max(64 * 1024).optional(),
+});
+const Resize = z.strictObject({ cols: z.number().int().min(10).max(1000), rows: z.number().int().min(2).max(500) });
+const Start = z.strictObject({ accountId: z.string().max(80).nullable().default(null), title: z.string().max(120).optional() });
+const Sources = z.strictObject({ sources: z.array(TmuxSource).max(20) });
+
+/**
+ * Direct mode routes. Owner only (admin scope): a terminal is the owner typing into a native
+ * session, never a service token. State changes go through the usual cookie + CSRF + Origin checks.
+ */
+export function registerDirect(app: FastifyInstance, ctx: AppContext, direct: DirectService): void {
+  const owner = (req: FastifyRequest) => {
+    const p = ctx.requireScope(req, "admin");
+    if (p.actor.kind !== "owner") throw new HttpError(403, "forbidden", "terminals are for the owner only");
+    return p;
+  };
+  const project = async (req: FastifyRequest): Promise<ProjectId> => {
+    const pid = (req.params as { pid: string }).pid as ProjectId;
+    if (!(await ctx.store.getProject(pid))) throw new HttpError(404, "not_found", "no such project");
+    return pid;
+  };
+  const audit = (req: FastifyRequest, type: "direct.attached" | "direct.session_started" | "direct.session_ended", detail: string, projectId?: string | null) =>
+    ctx.security
+      .record({ type, outcome: "succeeded", actor: req.principal!.actor, ip: req.ip, ...(projectId ? { projectId: projectId as ProjectId } : {}), detail: detail.slice(0, 300) })
+      .catch((err: unknown) => req.log.error({ err }, "security log write failed"));
+
+  app.get("/api/direct/projects/:pid", async (req) => {
+    owner(req);
+    return direct.view(await project(req));
+  });
+
+  app.post("/api/direct/projects/:pid/sessions", async (req, reply) => {
+    owner(req);
+    const pid = await project(req);
+    const body = Start.parse(req.body ?? {});
+    const rec = await direct.start(pid, body);
+    await audit(req, "direct.session_started", `${rec.title} (${rec.name}) in ${rec.workdir}`, pid);
+    return reply.status(201).send(rec);
+  });
+
+  app.delete("/api/direct/sessions/:id", async (req, reply) => {
+    owner(req);
+    const id = (req.params as { id: string }).id;
+    await direct.end(id);
+    await audit(req, "direct.session_ended", id);
+    return reply.status(204).send();
+  });
+
+  app.get("/api/direct/sources", async (req) => {
+    owner(req);
+    return { sources: direct.listSources() };
+  });
+
+  app.put("/api/direct/sources", async (req) => {
+    owner(req);
+    const body = Sources.parse(req.body);
+    await direct.setSources(body.sources);
+    return { sources: direct.listSources() };
+  });
+
+  app.post("/api/direct/attach", async (req, reply) => {
+    owner(req);
+    const body = Attach.parse(req.body);
+    const r = await direct.attach(body);
+    await audit(req, "direct.attached", `${r.target} (${r.readOnly ? "watch only" : "typing"})`, body.projectId);
+    return reply.status(201).send(r);
+  });
+
+  app.get("/api/direct/attach/:id/stream", async (req, reply) => {
+    owner(req);
+    const b = direct.bridge((req.params as { id: string }).id);
+    const token = req.loginToken;
+    reply.hijack();
+    try {
+      b.stream(reply.raw, SSE_HEADERS, ctx.sseHeartbeatMs, () => !!token && !!ctx.sessions.peek(token));
+    } catch (e) {
+      reply.raw.writeHead(409, { "content-type": "application/json" });
+      reply.raw.end(JSON.stringify({ error: { code: "conflict", message: e instanceof Error ? e.message : "conflict", retryable: false } }));
+    }
+  });
+
+  app.post("/api/direct/attach/:id/input", async (req, reply) => {
+    owner(req);
+    const b = direct.bridge((req.params as { id: string }).id);
+    const body = Input.parse(req.body);
+    b.input(body.data);
+    if (body.message !== undefined) await direct.record(b, body.message).catch((err: unknown) => req.log.error({ err }, "direct log write failed"));
+    return reply.status(204).send();
+  });
+
+  app.post("/api/direct/attach/:id/resize", async (req, reply) => {
+    owner(req);
+    const body = Resize.parse(req.body);
+    direct.bridge((req.params as { id: string }).id).resize(body.cols, body.rows);
+    return reply.status(204).send();
+  });
+
+  app.delete("/api/direct/attach/:id", async (req, reply) => {
+    owner(req);
+    direct.bridge((req.params as { id: string }).id).close();
+    return reply.status(204).send();
+  });
+
+  app.addHook("preClose", async () => direct.closeAll());
+}
