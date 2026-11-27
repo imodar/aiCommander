@@ -213,7 +213,7 @@ export function CodeOnServer({ projectId, refreshKey = 0 }: { projectId: string;
           )}
           {st.canClone && via === "ssh" && (
             <p className="font-label text-label-sm text-on-surface-variant">
-              The server clones with its own key. On the server, run <span className="font-mono" dir="ltr">ssh-keygen -t ed25519</span> once, then add <span className="font-mono" dir="ltr">~/.ssh/id_ed25519.pub</span> as a deploy key on the repository in GitHub (Settings, Deploy keys; allow write access if tasks should push their branches from there).
+              The server clones with its own key. On the server, run <span className="font-mono" dir="ltr">ssh-keygen -t ed25519</span> once, then add <span className="font-mono" dir="ltr">~/.ssh/id_ed25519.pub</span> as a deploy key on the repository in GitHub (Settings, Deploy keys; allow write access if tasks should push their branches from there). On its first clone the server learns github.com's host key and refuses a changed one afterwards.
             </p>
           )}
           <div className="flex flex-wrap items-center gap-gutter-sm">

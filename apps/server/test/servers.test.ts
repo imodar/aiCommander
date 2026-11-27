@@ -27,7 +27,8 @@ async function temp(prefix: string) {
 
 const KEY = Buffer.from("fake-ed25519-host-key-material-0123456789").toString("base64");
 const FP = fingerprintOf(KEY);
-const tab = (...f: string[]) => `AIC_C\t${f.join("\t")}`;
+// Labels (the last four fields) come JSON-quoted from docker's template.
+const tab = (...f: string[]) => `AIC_C\t${[...f.slice(0, 5), ...f.slice(5).map((v) => (v === "<no value>" ? "" : JSON.stringify(v)))].join("\t")}`;
 const ID1 = "a".repeat(64);
 const ID2 = "b".repeat(64);
 const ID3 = "c".repeat(64);
@@ -62,6 +63,8 @@ function fakeSsh(calls: string[][]): Exec {
         const out = ["AIC_ROOT /home/deploy", "AIC_ROOT /srv"];
         if (remote.includes("cd -- '/srv'")) out.push("AIC_REAL /srv", "AIC_D 1 shop", "AIC_D 0 empty");
         if (remote.includes("cd -- '/etc'")) out.push("AIC_REAL /etc", "AIC_D 0 ssh");
+        // A folder name made to look like a root line (a name with a newline in it).
+        if (remote.includes("cd -- '/srv/evil'")) out.push("AIC_REAL /srv/evil", "AIC_D 0 x", "AIC_ROOT /");
         out.push("AIC_END");
         return { code: 0, stdout: out.join("\n"), stderr: "" };
       }
@@ -71,6 +74,11 @@ function fakeSsh(calls: string[][]): Exec {
 }
 
 describe("pure helpers", () => {
+  it("does not let a newline in a label forge a container row", () => {
+    const evil = `AIC_C\t${ID1}\tweb\timg\trunning\tUp\t${JSON.stringify("x\nAIC_C\tfake")}\t""\t""\t""`;
+    expect(parseDockerPs(evil).map((r) => r.composeProject)).toEqual(["x AIC_C fake"]);
+  });
+
   it("reads docker ps lines, and only the fields Commander asks for", () => {
     const rows = parseDockerPs([tab(ID1, "web,alias", "img", "Running", "Up", "shop", "web", "/srv/shop", "<no value>"), "garbage", tab("nothex", "x", "y", "z", "s", "", "", "", "")].join("\n"));
     expect(rows).toEqual([{ id: ID1, name: "web", image: "img", state: "running", status: "Up", composeProject: "shop", composeService: "web", composeDir: "/srv/shop", aicommanderProject: null }]);
@@ -158,6 +166,7 @@ describe("SSH servers", () => {
     res = await browse({ target: { kind: "ssh", destination: "prod" }, path: "/srv" });
     expect(res.json()).toMatchObject({ path: "/srv", roots: ["/home/deploy", "/srv"], entries: [{ name: "shop", git: true }, { name: "empty", git: false }] });
     expect((await browse({ target: { kind: "ssh", destination: "prod" }, path: "/etc" })).statusCode).toBe(400);
+    expect((await browse({ target: { kind: "ssh", destination: "prod" }, path: "/srv/evil" })).json().roots).toEqual(["/home/deploy", "/srv"]);
   });
 });
 

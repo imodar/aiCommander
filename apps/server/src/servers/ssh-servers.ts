@@ -67,10 +67,10 @@ const DOCKER_FORMAT = [
   "{{.Image}}",
   "{{.State}}",
   "{{.Status}}",
-  '{{.Label "com.docker.compose.project"}}',
-  '{{.Label "com.docker.compose.service"}}',
-  '{{.Label "com.docker.compose.project.working_dir"}}',
-  '{{.Label "aicommander.project"}}',
+  '{{json (.Label "com.docker.compose.project")}}',
+  '{{json (.Label "com.docker.compose.service")}}',
+  '{{json (.Label "com.docker.compose.project.working_dir")}}',
+  '{{json (.Label "aicommander.project")}}',
 ].join("\t");
 
 export function parseDockerPs(out: string): DockerRow[] {
@@ -79,7 +79,16 @@ export function parseDockerPs(out: string): DockerRow[] {
     if (!line.startsWith("AIC_C\t")) continue;
     const f = line.slice(6).split("\t");
     if (f.length < 9 || !/^[a-f0-9]{12,64}$/.test(f[0]!)) continue;
-    const opt = (v: string | undefined, max = 200) => (v && v !== "<no value>" ? plain(v, max) || null : null);
+    // Label values come JSON-quoted, so a newline in one cannot start a forged row.
+    const opt = (v: string | undefined, max = 200) => {
+      let t: unknown = null;
+      try {
+        t = v ? JSON.parse(v) : null;
+      } catch {
+        t = null;
+      }
+      return typeof t === "string" && t ? plain(t, max) || null : null;
+    };
     rows.push({
       id: f[0]!,
       name: plain(f[1]!.split(",")[0]!, 256),
@@ -200,7 +209,8 @@ export class SshServers {
     if (!key) throw new HttpError(409, "conflict", "the server's host key no longer has the fingerprint you checked: scan again and compare");
     await mkdir(this.sshDir, { recursive: true, mode: 0o700 });
     const file = path.join(this.sshDir, "known_hosts");
-    await appendFile(file, `${key.line}\n`, { mode: 0o600 });
+    const before = await readFile(file, "utf8").catch(() => "");
+    await appendFile(file, `${before && !before.endsWith("\n") ? "\n" : ""}${key.line}\n`, { mode: 0o600 });
     await chmod(file, 0o600).catch(() => undefined);
   }
 
@@ -267,9 +277,10 @@ export class SshServers {
   async containers(t: SshTarget): Promise<{ ok: true; rows: DockerRow[] } | { ok: false; reason: string }> {
     const remote = `if ! command -v docker >/dev/null 2>&1; then echo AIC_NODOCKER; exit 0; fi; docker ps -a --no-trunc --format ${shellQuote(`AIC_C\t${DOCKER_FORMAT}`)} 2>/dev/null || echo AIC_DENIED; echo AIC_END`;
     const r = await this.run(t, remote, 30_000, 512 * 1024);
-    if (r.stdout.includes("AIC_NODOCKER")) return { ok: false, reason: "Docker is not installed on this server." };
-    if (r.stdout.includes("AIC_DENIED")) return { ok: false, reason: "This login cannot read Docker there (add it to the docker group)." };
-    if (!r.stdout.includes("AIC_END")) return { ok: false, reason: why(r, "could not connect") };
+    const lines = r.stdout.split("\n");
+    if (lines.includes("AIC_NODOCKER")) return { ok: false, reason: "Docker is not installed on this server." };
+    if (lines.includes("AIC_DENIED")) return { ok: false, reason: "This login cannot read Docker there (add it to the docker group)." };
+    if (!lines.includes("AIC_END")) return { ok: false, reason: why(r, "could not connect") };
     return { ok: true, rows: parseDockerPs(r.stdout) };
   }
 }

@@ -227,7 +227,7 @@ export class WorkspaceService {
    * named in the script). A local folder, or the folder it would be made in, must be inside the
    * allowed folders. Used to look at the folder and to clone into it.
    */
-  async locationShell(projectId: ProjectId, script: string, timeoutMs = 60_000): Promise<{ code: number | null; stdout: string; stderr: string; error?: string }> {
+  async locationShell(projectId: ProjectId, script: string, timeoutMs = 60_000, maxStdout = 16_000): Promise<{ code: number | null; stdout: string; stderr: string; error?: string }> {
     const w = await this.get(projectId);
     if (!w || w.location.kind === "none") return { code: null, stdout: "", stderr: "", error: "no work location is set for this project" };
     const env = claudeCliEnv();
@@ -235,9 +235,9 @@ export class WorkspaceService {
       const here = await this.localFolder(w.location.path);
       const parent = here.ok ? here : await this.localFolder(path.dirname(w.location.path));
       if (!parent.ok) return { code: null, stdout: "", stderr: "", error: parent.reason };
-      return this.exec("sh", ["-c", script], { cwd: parent.real, env: { ...env, ...sshEnv(env) }, timeoutMs });
+      return this.exec("sh", ["-c", script], { cwd: parent.real, env: { ...env, ...sshEnv(env) }, timeoutMs, maxStdout });
     }
-    return this.exec("ssh", sshArgs(w.location, script), { env: sshEnv(env), timeoutMs });
+    return this.exec("ssh", sshArgs(w.location, script), { env: sshEnv(env), timeoutMs, maxStdout });
   }
 
   /** Checks that the work location can really be used, step by step. Reads nothing from it and changes nothing. */

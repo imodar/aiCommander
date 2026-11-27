@@ -88,22 +88,24 @@ export class FolderBrowser {
         `printf 'AIC_REAL %s\\n' "$(pwd -P)"`,
         `[ -e .git ] && echo AIC_ISGIT`,
         `[ -z "$(ls -A 2>/dev/null | head -c 1)" ] && echo AIC_EMPTY`,
-        `for d in *; do [ -d "$d" ] && [ ! -L "$d" ] || continue; g=0; [ -e "$d/.git" ] && g=1; printf 'AIC_D %s %s\\n' "$g" "$d"; done | head -n ${MAX_ENTRIES + 1}`,
+        `for d in *; do case $d in *[[:cntrl:]]*) continue;; esac; [ -d "$d" ] && [ ! -L "$d" ] || continue; g=0; [ -e "$d/.git" ] && g=1; printf 'AIC_D %s %s\\n' "$g" "$d"; done | head -n ${MAX_ENTRIES + 1}`,
       );
     }
     lines.push("echo AIC_END");
     const r = await this.ssh.run(t, lines.join("\n"), 30_000, 256 * 1024);
-    if (!r.stdout.includes("AIC_END") && !r.stdout.includes("AIC_NODIR")) {
+    const out = r.stdout.split("\n");
+    if (!out.includes("AIC_END") && !out.includes("AIC_NODIR")) {
       const why = (r.error ?? r.stderr).replace(/[\x00-\x1f\x7f]+/g, " ").trim().slice(0, 300);
       throw new HttpError(502, "unavailable", `could not reach the server: ${why || "ssh failed"}. Add the server on the Servers page first (it trusts its host key and shows this machine's public key).`);
     }
-    const out = r.stdout.split("\n");
-    const roots = [...new Set(out.filter((l) => l.startsWith("AIC_ROOT /")).map((l) => l.slice(9)))];
+    // Roots are printed first; nothing after the first line about the folder itself can add one.
+    const firstOther = out.findIndex((l) => !l.startsWith("AIC_ROOT "));
+    const roots = [...new Set(out.slice(0, firstOther < 0 ? out.length : firstOther).filter((l) => l.startsWith("AIC_ROOT /")).map((l) => l.slice(9)))];
     if (!p) return { path: null, parent: null, roots, isGit: false, empty: false, entries: [], truncated: false };
-    if (r.stdout.includes("AIC_NODIR")) throw new HttpError(404, "not_found", "that folder does not exist on the server");
+    if (out.includes("AIC_NODIR")) throw new HttpError(404, "not_found", "that folder does not exist on the server");
     const real = out.find((l) => l.startsWith("AIC_REAL /"))?.slice(9) ?? null;
     if (!real || !rootOf(roots, real)) throw new HttpError(400, "invalid_input", `that folder is outside the folders allowed for browsing (${this.remoteRoots.join(", ")})`);
-    const all = out.filter((l) => /^AIC_D [01] /.test(l)).map((l) => ({ name: l.slice(8), git: l[6] === "1" }));
+    const all = out.filter((l) => /^AIC_D [01] /.test(l)).map((l) => ({ name: l.slice(8), git: l[6] === "1" })).filter((e) => !/[\x00-\x1f\x7f]/.test(e.name));
     const entries = all.filter((e) => e.name && !e.name.startsWith(".") && !e.name.includes("/")).slice(0, MAX_ENTRIES);
     return { path: real, parent: parentWithin(roots, real), roots, isGit: out.includes("AIC_ISGIT"), empty: out.includes("AIC_EMPTY"), entries, truncated: all.length > MAX_ENTRIES };
   }
