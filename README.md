@@ -27,6 +27,7 @@ Defaults are the safe ones: localhost only, the orchestrator is read-only, GitHu
 - `packages/relay`: advisor ↔ orchestrator relay on the owner's own Claude Code and Codex sign-ins, steering hand-over, work locations ([docs/RELAY.md](docs/RELAY.md)).
 - `packages/hostbridge`, `packages/monitoring`: read-only server and Docker monitoring through a restricted host bridge ([docs/MONITORING.md](docs/MONITORING.md)).
 - `packages/mcp`: authenticated, read-only MCP endpoint for an external ChatGPT ([docs/MCP.md](docs/MCP.md)).
+- `deploy/host/`: install, update and requirements-check scripts for a VPS with systemd and HTTPS ([docs/DEPLOY-SERVER.md](docs/DEPLOY-SERVER.md)).
 - `deploy/`: Docker Compose setup with a separate advisor user ([docs/DEPLOY.md](docs/DEPLOY.md)); day-to-day operation is in [docs/OPERATIONS.md](docs/OPERATIONS.md).
 
 ## Run it locally
