@@ -136,6 +136,7 @@ export class DirectService {
   private sources: TmuxSource[] = [];
   private sessions: DirectSession[] = [];
   private readonly bridges = new Map<string, Bridge>();
+  private readonly starting = new Map<string, Promise<void>>();
   private readonly bin: TmuxBinaries;
   private readonly python: string;
   private readonly spawnFn: typeof spawn;
@@ -325,7 +326,16 @@ export class DirectService {
     if (input.source === COMMANDER_SOURCE_ID) {
       const rec = this.sessions.find((s) => s.name === input.session);
       if (!rec) throw new HttpError(404, "not_found", "no such Commander session");
-      await this.ensureRunning(rec);
+      // One start at a time per session: two tabs opening a stopped session must not both launch it.
+      const prev = this.starting.get(rec.name) ?? Promise.resolve();
+      const run = prev.catch(() => {}).then(() => this.ensureRunning(rec));
+      this.starting.set(rec.name, run);
+      try {
+        await run;
+      } finally {
+        if (this.starting.get(rec.name) === run) this.starting.delete(rec.name);
+      }
+      if (this.bridges.size >= this.maxBridges) throw new HttpError(429, "unavailable", "too many open terminals; close one first", true);
     }
     const paused = this.deps.paused();
     const readOnly = input.readOnly || paused;
@@ -339,6 +349,11 @@ export class DirectService {
     const bridge = new Bridge(id, target, readOnly, input.projectId, proc, () => this.bridges.delete(id));
     this.bridges.set(id, bridge);
     return { id, readOnly, target, ...(paused && !input.readOnly ? { note: "AI actions are paused, so this terminal is watch-only." } : {}) };
+  }
+
+  /** Typing stops as soon as AI actions are paused, also in terminals opened before the pause. */
+  checkInput(): void {
+    if (this.deps.paused()) throw new HttpError(423, "unavailable", "AI actions are paused (Backup & Recovery): terminals are watch-only until they are resumed.", true);
   }
 
   bridge(id: string): Bridge {
@@ -379,6 +394,10 @@ export class Bridge {
     private readonly onGone: () => void,
   ) {
     proc.stdout?.on("data", (d: Buffer) => this.out(d));
+    // A helper that already exited makes writes fail with EPIPE: never let that reach the process.
+    const ignore = () => {};
+    proc.stdin?.on("error", ignore);
+    (proc.stdio[3] as NodeJS.WritableStream | null | undefined)?.on?.("error", ignore);
     proc.stderr?.on("data", (d: Buffer) => {
       this.stderr = (this.stderr + d.toString("utf8")).slice(-2000);
     });
@@ -389,7 +408,9 @@ export class Bridge {
     proc.on("close", (code) => this.finish(code));
     // Nobody opened the stream: do not leave an attached client behind.
     this.waitTimer = setTimeout(() => {
-      if (!this.res) this.close();
+      if (this.res) return;
+      if (this.exited) this.onGone();
+      else this.close();
     }, STREAM_WAIT_MS);
     this.waitTimer.unref?.();
   }
@@ -397,6 +418,8 @@ export class Bridge {
   private out(d: Buffer): void {
     if (this.res) {
       this.res.write(`data: ${d.toString("base64")}\n\n`);
+      // A browser that stopped reading: detach rather than buffer without limit (it reconnects).
+      if (this.res.writableLength > 8 * MAX_BUFFER) this.close();
       return;
     }
     this.pending.push(d);
@@ -407,9 +430,14 @@ export class Bridge {
   private finish(code: number | null): void {
     if (this.exited) return;
     this.exited = { code };
+    if (!this.res) {
+      // Exited before anyone opened the stream (tmux attach failed at once): keep it until the
+      // stream is opened, so the browser sees why, or until the wait timer runs out.
+      return;
+    }
     clearTimeout(this.waitTimer);
     this.onGone();
-    if (this.res && !this.res.writableEnded) {
+    if (!this.res.writableEnded) {
       this.res.write(`event: exit\ndata: ${JSON.stringify({ code, detail: this.stderr.trim().slice(-500) })}\n\n`);
       this.res.end();
     }
@@ -426,7 +454,7 @@ export class Bridge {
     this.pending = [];
     this.pendingBytes = 0;
     if (this.exited) {
-      this.res = null;
+      this.onGone();
       res.write(`event: exit\ndata: ${JSON.stringify({ code: this.exited.code, detail: this.stderr.trim().slice(-500) })}\n\n`);
       res.end();
       return;
@@ -449,6 +477,7 @@ export class Bridge {
   }
 
   resize(cols: number, rows: number): void {
+    if (this.exited || this.closing) return;
     const ctl = this.proc.stdio[3] as NodeJS.WritableStream | null | undefined;
     ctl?.write(`R ${clamp(rows, 2, 500)} ${clamp(cols, 10, 1000)}\n`);
   }

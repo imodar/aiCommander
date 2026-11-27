@@ -74,6 +74,8 @@ export function DirectTerminal({
   const [error, setError] = useState<string | null>(null);
   const [text, setText] = useState("");
   const retries = useRef(0);
+  const retryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const liveSince = useRef(0);
   const closedByUser = useRef(false);
 
   const flush = useCallback(async () => {
@@ -104,6 +106,8 @@ export function DirectTerminal({
   );
 
   const disconnect = useCallback(() => {
+    if (retryTimer.current) clearTimeout(retryTimer.current);
+    retryTimer.current = null;
     const b = bridge.current;
     bridge.current = null;
     if (b) {
@@ -127,7 +131,7 @@ export function DirectTerminal({
       const es = new EventSource(directApi.streamUrl(r.id));
       bridge.current = { id: r.id, es };
       es.addEventListener("ready", () => {
-        retries.current = 0;
+        liveSince.current = Date.now();
         setStatus("live");
       });
       es.onmessage = (ev) => t.write(decode(ev.data as string));
@@ -144,9 +148,12 @@ export function DirectTerminal({
         bridge.current = null;
         setStatus("disconnected");
         // The session itself keeps running in tmux: open it again a few times by ourselves.
+        // The retry budget refills only after a connection that stayed up, so a stream that keeps
+        // failing right after it opens does not attach again and again.
+        if (Date.now() - liveSince.current > 10_000) retries.current = 0;
         if (!closedByUser.current && retries.current < 3) {
           retries.current++;
-          setTimeout(() => void connect(), 1000 * retries.current);
+          retryTimer.current = setTimeout(() => void connect(), 1000 * retries.current);
         }
       };
     } catch (e) {

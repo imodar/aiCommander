@@ -103,6 +103,7 @@ export function registerDirect(app: FastifyInstance, ctx: AppContext, direct: Di
     owner(req);
     const b = direct.bridge((req.params as { id: string }).id);
     const body = Input.parse(req.body);
+    direct.checkInput();
     b.input(body.data);
     if (body.message !== undefined) await direct.record(b, body.message).catch((err: unknown) => req.log.error({ err }, "direct log write failed"));
     return reply.status(204).send();

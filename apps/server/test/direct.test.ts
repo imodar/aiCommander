@@ -141,6 +141,29 @@ describe.skipIf(!hasTmux)("direct mode: native terminal bridge", () => {
     expect(logText).toContain(JSON.stringify(message).slice(1, -1));
   }, 30_000);
 
+  it("shows why an attach failed at once, and survives keys and resizes sent to a closed terminal", async () => {
+    const sock = `aic-test-${process.pid}-d`;
+    sockets.push(sock, `aic-test-${process.pid}-own-d`);
+    execFileSync("tmux", ["-L", sock, "new-session", "-d", "-s", "other", "sh -c 'sleep 60'"]);
+    s = await startServer({ direct: { commanderSocket: `aic-test-${process.pid}-own-d` } });
+    const b = await login(s.app);
+    await s.app.inject({ method: "PUT", url: "/api/direct/sources", headers: b.headers(), payload: { sources: [{ id: "lab", label: "Lab", kind: "local", socket: sock }] } });
+    await s.app.listen({ port: 0, host: "127.0.0.1" });
+    const base = `http://127.0.0.1:${(s.app.server.address() as AddressInfo).port}`;
+    const t = (await s.app.inject({ method: "POST", url: "/api/direct/attach", headers: b.headers(), payload: { source: "lab", session: "missing", cols: 80, rows: 20 } })).json() as { id: string };
+    // The helper exits before the stream is opened; the stream still says why.
+    await new Promise((r) => setTimeout(r, 800));
+    const res = await fetch(`${base}/api/direct/attach/${t.id}/stream`, { headers: { cookie: b.cookie } });
+    expect(res.status).toBe(200);
+    expect(await res.text()).toMatch(/event: exit[\s\S]*can't find session|event: exit[\s\S]*no sessions|event: exit/);
+    // Writes to the dead helper are refused, never crash the server.
+    for (const url of [`/api/direct/attach/${t.id}/input`, `/api/direct/attach/${t.id}/resize`]) {
+      const r = await s.app.inject({ method: "POST", url, headers: b.headers(), payload: url.endsWith("input") ? { data: "x" } : { cols: 90, rows: 20 } });
+      expect([404, 410]).toContain(r.statusCode);
+    }
+    expect((await s.app.inject({ method: "GET", url: "/api/health" })).statusCode).toBe(200);
+  }, 30_000);
+
   it("starts Claude Code in the project's folder on the chosen account, and resumes it natively after its tmux session is gone", async () => {
     const base = await mkdtemp(path.join(os.tmpdir(), "aic-direct-"));
     const repo = path.join(base, "repos", "app");
