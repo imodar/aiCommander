@@ -65,7 +65,7 @@ Set these through the deployment's secret store. Never put them in the repositor
 | `CODEX_ADVISOR_ISOLATION` | yes (Codex) | How the Codex advisor's host reads are contained: `runner` (the advisor runner, set in the Docker image), `dedicated-user` (Commander runs as an OS user made for it) or `accept-host-reads` (the owner accepts that it can read this user's files). Unset or unknown: the Codex advisor reports "not configured" and does not run |
 | `CLAUDE_ADVISOR_PATH` | no | Same for the Claude advisor; wins over `CLAUDE_PATH` |
 | `CODEX_ADVISOR_MODEL` | no | Defaults to the CLI's configured model |
-| `COMMANDER_ADVISOR` | no | `codex` (default), `claude` or `openai` |
+| `COMMANDER_ADVISOR` | no | Smoke script only (`packages/relay/scripts/smoke.ts`): `codex` (default) or `openai`. The server uses `AICOMMANDER_ADVISOR` (below) |
 | `CLAUDE_ADVISOR_WORKDIR` | no | Working directory for the Claude advisor process (it has no tools); defaults to `CLAUDE_ORCHESTRATOR_WORKDIR` |
 | `CLAUDE_ADVISOR_MODEL` | no | Defaults to the CLI's own model |
 | `OPENAI_API_KEY` | only for `openai` | OpenAI Platform key (project-scoped, with a spend limit) |
@@ -90,7 +90,7 @@ Set `AICOMMANDER_ADVISOR=claude` (the owner's Claude Code login, for Claude-only
 Default path, no API keys (the owner's signed-in Codex and Claude Code CLIs):
 
 ```sh
-CODEX_ADVISOR_WORKDIR=~/code/aiCommander CODEX_PATH="$(command -v codex)" \
+CODEX_ADVISOR_WORKDIR=~/code/aiCommander CODEX_PATH="$(command -v codex)" CODEX_ADVISOR_ISOLATION=accept-host-reads \
 CLAUDE_ORCHESTRATOR_WORKDIR=~/code/aiCommander CLAUDE_PATH="$(command -v claude)" \
 npx tsx packages/relay/scripts/smoke.ts ~/.local/share/aicommander-smoke
 ```

@@ -31,7 +31,7 @@ Open `http://127.0.0.1:8787` and sign in. Behind a Docker Hub rate limit, build 
 
 - **Advisor (Codex or Claude):** sign in once, inside the advisor container, with the CLI's own device sign-in:
   `docker compose -f deploy/compose.yaml exec advisor codex login --device-auth`
-  or `... exec advisor claude` and then `/login`. The sign-in stays in `advisor-home`. Set `COMMANDER_ADVISOR=codex` or `claude` in `commander.env` to turn the relay on.
+  or `... exec advisor claude` and then `/login`. The sign-in stays in `advisor-home`. Set `AICOMMANDER_ADVISOR=codex` or `claude` in `commander.env` to turn the relay on.
 - **Orchestrator and other CLI accounts:** add them on the Accounts & Keys page. Each gets a private profile under `/secrets/profiles`.
 - **API keys** for the advisor (Accounts page, assigned to the advisor role) are passed to the runner per run, as the provider key variables only. Profile paths (`CODEX_HOME`, `CLAUDE_CONFIG_DIR`) are never passed, so a CLI sign-in account on the Accounts page does not apply to the advisor container. The advisor uses its own sign-in above.
 
