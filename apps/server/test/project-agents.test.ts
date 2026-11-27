@@ -18,8 +18,8 @@ describe("agent file frontmatter", () => {
   it("reads name, description, model and tools, and falls back to the file name and first line", () => {
     const md = "---\nname: code-reviewer\ndescription: >\n  Reviews PRs\n  for bugs.\nmodel: sonnet\ntools:\n  - Read\n  - Grep\n---\n\nYou review code.\n";
     expect(parseFrontmatter(md)).toMatchObject({ name: "code-reviewer", description: "Reviews PRs for bugs.", model: "sonnet", tools: ["Read", "Grep"] });
-    expect(readAgentFile(".claude/agents/x.md", "---\nname: \"a\"\ntools: Read, Bash\n---\n# Plans the sprint\n")).toEqual({ name: "a", description: "Plans the sprint", model: null, tools: ["Read", "Bash"], prompt: "# Plans the sprint" });
-    expect(readAgentFile(".claude/agents/writer.md", "Writes docs.\n")).toEqual({ name: "writer", description: "Writes docs.", model: null, tools: [], prompt: "Writes docs." });
+    expect(readAgentFile(".claude/agents/x.md", "---\nname: \"a\"\ntools: Read, Bash\n---\n# Plans the sprint\n")).toEqual({ name: "a", description: "Plans the sprint", model: null, tools: ["Read", "Bash"], skills: [], effort: null, prompt: "# Plans the sprint" });
+    expect(readAgentFile(".claude/agents/writer.md", "Writes docs.\n")).toEqual({ name: "writer", description: "Writes docs.", model: null, tools: [], skills: [], effort: null, prompt: "Writes docs." });
     expect(readAgentFile("a.md", "---\ntools: [Read, \"Glob\"]\n---\n").tools).toEqual(["Read", "Glob"]);
     const key = projectAgentKey("p_1", ".claude/agents/x.md", "Very Long Agent Name That Keeps Going On");
     expect(key).toMatch(/^[a-z][a-z0-9-]{0,39}$/);

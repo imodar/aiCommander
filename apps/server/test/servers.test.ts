@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -7,6 +7,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import { hintsFor } from "../src/servers/containers";
 import { fingerprintOf, parseDockerPs } from "../src/servers/ssh-servers";
 import { isRepoRemote } from "../src/workspace/code";
+import { cleanRelPath } from "../src/workspace/discover";
+import { readAgentFile } from "../src/agents/project-agents";
 import { defaultExec, type Exec } from "../src/workspace/service";
 import { createProject, login, startServer, type TestServer } from "./helpers";
 
@@ -250,5 +252,85 @@ describe("project code on its server", () => {
     st = (await s.app.inject({ method: "GET", url, headers: b.headers() })).json();
     expect(st).toMatchObject({ canPull: false, git: { changes: 1 } });
     expect((await s.app.inject({ method: "POST", url, headers: b.headers(), payload: { action: "pull" } })).statusCode).toBe(409);
+  });
+});
+
+describe("what is already in the project's folder", () => {
+  it("reads Agent(...) tools, skills and effort from an agent file", () => {
+    const f = readAgentFile(".claude/agents/orchestrator.md", "---\nname: orchestrator\ntools: Agent(architect, reviewer), Read, Grep\nmodel: opus\neffort: high\nskills:\n  - work-loop\n  - handoff\n---\nYou plan.\n");
+    expect(f).toMatchObject({ name: "orchestrator", tools: ["Agent(architect, reviewer)", "Read", "Grep"], skills: ["work-loop", "handoff"], effort: "high", model: "opus" });
+  });
+
+  it("accepts only plain relative steering paths", () => {
+    expect(cleanRelPath(".claude/agents/a.md")).toBe(".claude/agents/a.md");
+    for (const bad of ["/etc/CLAUDE.md", "../CLAUDE.md", ".claude/../x/CLAUDE.md", ".claude/settings.json", ".env", "a//CLAUDE.md", ".claude/agents/a\nb.md", ".claude/worktrees/x/CLAUDE.md"]) expect(cleanRelPath(bad)).toBeNull();
+  });
+
+  it("scans the folder read-only, says what stays there, and imports the chosen files", async () => {
+    const base = await temp("aic-disc-");
+    const root = path.join(base, "work");
+    const folder = path.join(root, "intranet");
+    const put = async (rel: string, text: string) => {
+      await mkdir(path.dirname(path.join(folder, rel)), { recursive: true });
+      await writeFile(path.join(folder, rel), text);
+    };
+    await put("CLAUDE.md", "# Rules\nNever push to main.\n");
+    await put(".claude/agents/orchestrator.md", "---\nname: orchestrator\ntools: Agent(architect, reviewer), Read\nskills:\n  - work-loop\n---\nYou plan.\n");
+    await put(".claude/agents/team/reviewer.md", "---\nname: reviewer\n---\nYou review.\n");
+    await put(".claude/skills/work-loop/SKILL.md", "---\nname: work-loop\n---\nLoop.\n");
+    await put(".claude/loop.md", "loop notes\n");
+    await put(".claude/settings.json", '{"hooks":{}}');
+    await put(".claude/settings.local.json", '{"env":{"SECRET":"x"}}');
+    await put(".claude/hooks/bash_guard.py", "print(1)\n");
+    await put(".claude/worktrees/tl-a/CLAUDE.md", "a worktree's copy\n");
+    await put("node_modules/pkg/CLAUDE.md", "dependency\n");
+    await put("archive/old/CLAUDE.md", "old rules\n");
+    await put("docs/constitution/v1.md", "law\n");
+    await put(".plan/config.yaml", "max: 4\n");
+    await put(".doc/STATUS.md", "status\n");
+    await put(".env", "TOKEN=abc\n");
+    await symlink("/etc/hostname", path.join(folder, ".claude/agents/link.md"));
+    const git = (...a: string[]) => run("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...a], { cwd: folder });
+    await git("init", "-q", "-b", "main");
+    await git("add", "-A");
+    await git("commit", "-q", "-m", "one");
+    await git("branch", "record/ops");
+    const before = (await git("status", "--porcelain", "--ignored")).stdout;
+
+    s = await startServer({ config: { workspaceRoots: [root] } });
+    const b = await login(s.app);
+    const p = await createProject(s.app, b, "intranet");
+    await s.app.inject({ method: "PUT", url: `/api/projects/${p.id}/workspace`, headers: b.headers(), payload: { location: { kind: "local", path: folder } } });
+
+    const scan = (await s.app.inject({ method: "GET", url: `/api/projects/${p.id}/workspace/discover`, headers: b.headers() })).json();
+    expect(scan.state).toBe("ok");
+    const paths = scan.found.map((f: { path: string }) => f.path);
+    expect(paths).toEqual(expect.arrayContaining(["CLAUDE.md", ".claude/agents/orchestrator.md", ".claude/agents/team/reviewer.md", ".claude/skills/work-loop/SKILL.md", ".claude/loop.md", "archive/old/CLAUDE.md"]));
+    expect(paths.join(" ")).not.toMatch(/worktrees|node_modules|link\.md|\.env/);
+    expect(scan.found.find((f: { path: string }) => f.path === "archive/old/CLAUDE.md").suggested).toBe(false);
+    expect(scan.found.find((f: { path: string }) => f.path === ".claude/agents/team/reviewer.md")).toMatchObject({ kind: "agent", suggested: true, imported: false });
+    expect(scan.stays.map((x: { path: string }) => x.path)).toEqual(expect.arrayContaining(["docs/", ".plan/", ".doc/", "archive/", ".claude/settings.json", ".claude/settings.local.json", ".claude/hooks/", ".plan/config.yaml"]));
+    expect(scan.worktrees).toEqual(["tl-a"]);
+    expect(scan.git).toMatchObject({ branch: "main", records: ["record/ops"], otherOwner: false });
+    expect(scan.git.local).toEqual(expect.arrayContaining(["main", "record/ops"]));
+
+    // Paths that are not steering files are refused before anything runs.
+    for (const bad of [[".env"], ["../x/CLAUDE.md"], [".claude/settings.local.json"]]) {
+      expect((await s.app.inject({ method: "POST", url: `/api/projects/${p.id}/workspace/discover/import`, headers: b.headers(), payload: { paths: bad } })).statusCode).toBe(400);
+    }
+    const chosen = scan.found.filter((f: { suggested: boolean }) => f.suggested).map((f: { path: string }) => f.path);
+    const res = await s.app.inject({ method: "POST", url: `/api/projects/${p.id}/workspace/discover/import`, headers: b.headers(), payload: { paths: [...chosen, ".claude/agents/link.md"] } });
+    expect(res.statusCode).toBe(201);
+    expect(res.json()).toMatchObject({ documents: chosen.length, agents: 2, skipped: [{ path: ".claude/agents/link.md", reason: "not_regular_file" }] });
+    expect(res.json().commit).toMatch(/^[0-9a-f]{40}$/);
+
+    const agents = (await s.app.inject({ method: "GET", url: `/api/projects/${p.id}/agents`, headers: b.headers() })).json().data;
+    const orch = agents.agents.find((a: { name: string }) => a.name === "orchestrator");
+    expect(orch).toMatchObject({ tools: ["Agent(architect, reviewer)", "Read"], skills: ["work-loop"], path: ".claude/agents/orchestrator.md" });
+    const again = (await s.app.inject({ method: "GET", url: `/api/projects/${p.id}/workspace/discover`, headers: b.headers() })).json();
+    expect(again.lastImport.documents).toBe(chosen.length);
+    expect(again.found.find((f: { path: string }) => f.path === "CLAUDE.md").imported).toBe(true);
+    // Nothing in the folder changed.
+    expect((await git("status", "--porcelain", "--ignored")).stdout).toBe(before);
   });
 });

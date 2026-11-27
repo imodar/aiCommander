@@ -41,6 +41,7 @@ import { ProjectCode } from "./workspace/code";
 import { FolderBrowser } from "./servers/browse";
 import { ProjectContainers } from "./servers/containers";
 import { registerServers } from "./servers/routes";
+import { ProjectDiscovery } from "./workspace/discover";
 import { SshServers } from "./servers/ssh-servers";
 import type { InfraMonitor } from "@aicommander/monitoring";
 import { defaultExec, type Exec, WorkspaceService } from "./workspace/service";
@@ -496,6 +497,7 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
       return project ? repoOfProject(project) : null;
     }),
     containers: projectContainers,
+    discovery: new ProjectDiscovery(workspace, ctx.brain),
   });
   return { app, ctx };
 }

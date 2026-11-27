@@ -1,18 +1,20 @@
-import type { Project } from "@aicommander/contracts";
-import { useState, type FormEvent } from "react";
+import type { Project, ProjectTeamView } from "@aicommander/contracts";
+import { useEffect, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import { ApiRequestError } from "../api/client";
 import { api } from "../api/endpoints";
 import { Badge, Button, Card, Icon, PageHeader } from "../components/ui";
 import { AgentsChoice } from "../components/Team";
 import { ProjectGitHubCard } from "../components/ProjectGitHubCard";
-import { CodeOnServer, ProjectContainers, WhereThingsLive } from "../components/ProjectServers";
+import { CodeOnServer, FolderDiscovery, ProjectContainers, WhereThingsLive } from "../components/ProjectServers";
 import { WorkLocation } from "./ProjectSetup";
 import { slugify } from "./Projects";
 
 /*
  * Create / import project wizard. Every step calls the real backend:
- * POST /api/projects, POST /brain/import, GET /brain.
+ * POST /api/projects, the GitHub choice, the work location (then a read-only scan of
+ * the folder, whose agent files can be imported in one click), the agents choice,
+ * containers. A local instruction folder (advanced) is imported at the end.
  * Nothing advances on a guess; a failed step stays on screen with its error.
  */
 
@@ -24,9 +26,9 @@ interface BrainSummary {
 type Step = "details" | "agents" | "github" | "code" | "containers" | "import" | "review" | "done";
 const STEPS: { id: Step; label: string }[] = [
   { id: "details", label: "Project details" },
-  { id: "agents", label: "Agents" },
   { id: "github", label: "GitHub" },
   { id: "code", label: "Server & folder" },
+  { id: "agents", label: "Agents" },
   { id: "containers", label: "Containers" },
   { id: "import", label: "Import instructions" },
   { id: "review", label: "Review" },
@@ -66,11 +68,11 @@ export function ImportWizard() {
         <Details
           onCreated={(p) => {
             setProject(p);
-            setStep("agents");
+            setStep("github");
           }}
         />
       )}
-      {step === "agents" && project && <AgentsStep project={project} onNext={() => setStep("github")} />}
+      {step === "agents" && project && <AgentsStep project={project} onNext={() => setStep("containers")} />}
       {step === "github" && project && (
         <StepShell
           intro={<>Pick the GitHub account Commander uses for <strong>{project.name}</strong>, then its repository. Commander stores only this choice; the code stays on GitHub. Accounts are added on the Accounts page.</>}
@@ -81,15 +83,16 @@ export function ImportWizard() {
       )}
       {step === "code" && project && (
         <StepShell
-          intro={<>Choose where the code lives: the project's server and a folder on it (use Browse). Then get the code there with git: <strong>Clone</strong> the first time, <strong>Pull</strong> later to update. Commander does not copy or arrange the server's files.</>}
-          onNext={() => setStep("containers")}
+          intro={<>Choose where the code lives: the project's server and a folder on it (use Browse). Then get the code there with git: <strong>Clone</strong> the first time, <strong>Pull</strong> later to update. If the folder already has a project, Commander lists its agent files and you import them in one click. Commander does not copy or arrange the server's files.</>}
+          onNext={() => setStep("agents")}
         >
           <WorkLocation projectId={project.id} onSaved={() => setCodeKey((k) => k + 1)} />
           <CodeOnServer projectId={project.id} refreshKey={codeKey} />
+          <FolderDiscovery projectId={project.id} refreshKey={codeKey} />
         </StepShell>
       )}
       {step === "containers" && project && (
-        <StepShell intro={<>Which Docker containers belong to this project? Suggestions come first, with the reason. Link a whole Compose stack or single containers; you can change this any time on Project setup.</>} onNext={() => setStep("import")}>
+        <StepShell intro={<>Which Docker containers belong to this project? Suggestions come first, with the reason. Link a whole Compose stack or single containers; you can change this any time on Project setup.</>} onNext={() => setStep(project.sourceRefs.length > 0 ? "import" : "done")}>
           <ProjectContainers projectId={project.id} />
         </StepShell>
       )}
@@ -203,10 +206,18 @@ function StepShell({ intro, onNext, children }: { intro: React.ReactNode; onNext
   );
 }
 
-/** With or without agents: "with" attaches the central agents. A later import that finds the project's own asks again. */
+/**
+ * Which agents work on the project. When the folder's files brought agents of their own, the
+ * choice is central or the project's own (never both). Otherwise with or without Commander's
+ * central agents, central first when there are any.
+ */
 function AgentsStep({ project, onNext }: { project: Project; onNext: () => void }) {
+  const [team, setTeam] = useState<ProjectTeamView | null>(null);
   const [busy, setBusy] = useState<"central" | "none" | null>(null);
   const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    api.team(project.id).then((r) => setTeam(r.data ?? null), () => setTeam(null));
+  }, [project.id]);
   async function pick(mode: "central" | "none") {
     setBusy(mode);
     setError(null);
@@ -219,13 +230,27 @@ function AgentsStep({ project, onNext }: { project: Project; onNext: () => void 
       setBusy(null);
     }
   }
+  const own = team?.agents.projectAgentsFound ?? 0;
+  const central = team?.agents.centralAgents ?? 0;
+  if (own > 0) {
+    return (
+      <div className="flex flex-col gap-gutter-md">
+        <AgentsChoice projectId={project.id} />
+        <div className="flex justify-end">
+          <Button variant="primary" onClick={onNext}>Continue <Icon name="arrow_forward" className="flip-rtl" /></Button>
+        </div>
+      </div>
+    );
+  }
   return (
     <Card className="p-gutter-lg flex flex-col gap-gutter-md">
       <p className="font-body text-body-md">Should agents work on <strong>{project.name}</strong>?</p>
       <div className="grid grid-cols-1 md:grid-cols-2 gap-gutter-sm">
         <button type="button" disabled={busy !== null} onClick={() => void pick("central")} className="press text-start rounded-2xl p-gutter-md border border-primary bg-primary-container text-on-primary-container flex flex-col gap-gutter-xs disabled:opacity-60">
-          <span className="font-title text-title-sm">With the central agents</span>
-          <span className="font-body text-body-sm">The agents in Commander's central library (and your team members) work on this project. If its files bring agents of their own, you will be asked which set to use.</span>
+          <span className="font-title text-title-sm flex items-center gap-gutter-xs">With the central agents {central > 0 && <Badge tone="primary">Recommended</Badge>}</span>
+          <span className="font-body text-body-sm">
+            {central > 0 ? `The ${central} agent${central === 1 ? "" : "s"} in Commander's central library (and your team members) work on this project.` : "Commander's central library has no agents yet; add them on Agent Studio and they work here."} If the project's files bring agents of their own later, you will be asked which set to use.
+          </span>
         </button>
         <button type="button" disabled={busy !== null} onClick={() => void pick("none")} className="press text-start rounded-2xl p-gutter-md border border-outline-variant bg-surface hover:bg-surface-container flex flex-col gap-gutter-xs disabled:opacity-60">
           <span className="font-title text-title-sm">Without agents</span>

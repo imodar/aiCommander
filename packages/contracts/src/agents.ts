@@ -95,6 +95,10 @@ export const ProjectAgent = z.strictObject({
   /** `model:` from the file's frontmatter, as written (e.g. "sonnet", "inherit"). */
   declaredModel: z.string().max(120).nullable(),
   tools: z.array(z.string().max(120)).max(64),
+  /** `skills:` from the frontmatter: the project's own skills this agent loads. */
+  skills: z.array(z.string().max(120)).max(64).optional(),
+  /** `effort:` from the frontmatter, as written. */
+  effort: z.string().max(40).optional(),
   runtime: z.strictObject({ providerId: z.string(), model: z.string().nullable(), source: z.enum(["assignment", "file", "none"]) }),
   /** Name the orchestrator delegates to. */
   subagent: z.string(),

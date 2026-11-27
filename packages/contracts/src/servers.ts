@@ -109,6 +109,8 @@ export const CodeStatus = z.strictObject({
       head: z.string().nullable(),
       /** Changed or untracked files. */
       changes: z.int(),
+      /** The folder belongs to another user than the ssh login: git reads it, but will not pull for this login. */
+      otherOwner: z.boolean().optional(),
     })
     .nullable(),
   /** What the owner can do now. */
@@ -184,3 +186,56 @@ export const ProjectContainersView = z.strictObject({
   updatedAt: Timestamp.nullable(),
 });
 export type ProjectContainersView = z.infer<typeof ProjectContainersView>;
+
+// ---- what is already in the project's folder ------------------------------------
+
+/**
+ * A read-only look at the project's folder on its server: the agent files Commander can
+ * import, and what stays there (docs, records, settings, hooks, worktrees, branches).
+ */
+export const WorkspaceDiscovery = z.strictObject({
+  state: z.enum(["no-location", "unreachable", "missing", "ok"]),
+  detail: z.string(),
+  /** Steering files Commander can copy in (CLAUDE.md, AGENTS.md, .claude agents, skills, rules, commands, notes). */
+  found: z.array(
+    z.strictObject({
+      path: z.string(),
+      kind: z.enum(["root-instructions", "agent", "rule", "skill", "command", "other"]),
+      bytes: z.int().min(0),
+      /** Offered ticked: the project's own top-level CLAUDE.md/AGENTS.md and its .claude files. Nested or archived copies are offered unticked. */
+      suggested: z.boolean(),
+      /** In the last import, at the same size. */
+      imported: z.boolean(),
+    }),
+  ),
+  /** Files that stay on the server, with what they are. Never copied. */
+  stays: z.array(z.strictObject({ path: z.string(), what: z.string(), files: z.int().min(0).nullable() })),
+  worktrees: z.array(z.string()),
+  git: z
+    .strictObject({
+      branch: z.string().nullable(),
+      head: z.string().nullable(),
+      local: z.array(z.string()),
+      remote: z.array(z.string()),
+      /** record/* branches (local or on origin): the project's own records, kept on GitHub. */
+      records: z.array(z.string()),
+      /** The folder belongs to another user than the ssh login (git calls it "dubious ownership"). */
+      otherOwner: z.boolean(),
+    })
+    .nullable(),
+  truncated: z.boolean(),
+  lastImport: z.strictObject({ at: Timestamp, documents: z.int(), commit: z.string().nullable() }).nullable(),
+});
+export type WorkspaceDiscovery = z.infer<typeof WorkspaceDiscovery>;
+
+export const ImportFromWorkspaceRequest = z.strictObject({ paths: z.array(z.string().min(1).max(1024)).min(1).max(1000) });
+export type ImportFromWorkspaceRequest = z.input<typeof ImportFromWorkspaceRequest>;
+
+export const ImportFromWorkspaceResult = z.strictObject({
+  documents: z.int(),
+  agents: z.int(),
+  skipped: z.array(z.strictObject({ path: z.string(), reason: z.string() })),
+  redactions: z.int(),
+  commit: z.string().nullable(),
+});
+export type ImportFromWorkspaceResult = z.infer<typeof ImportFromWorkspaceResult>;

@@ -1,9 +1,10 @@
-import { AddSshServerRequest, BrowseRequest, CodeActionRequest, HostKeyScanRequest, ProjectId, ServerId, SetContainerLinks } from "@aicommander/contracts";
+import { AddSshServerRequest, BrowseRequest, CodeActionRequest, HostKeyScanRequest, ImportFromWorkspaceRequest, ProjectId, ServerId, SetContainerLinks } from "@aicommander/contracts";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { AppContext } from "../app";
 import { canAccessProject } from "../auth/principals";
 import { HttpError } from "../http/errors";
 import type { ProjectCode } from "../workspace/code";
+import type { ProjectDiscovery } from "../workspace/discover";
 import type { FolderBrowser } from "./browse";
 import type { ProjectContainers } from "./containers";
 import type { SshServers } from "./ssh-servers";
@@ -22,9 +23,11 @@ import type { SshServers } from "./ssh-servers";
  * POST   /api/projects/:pid/workspace/code   clone (first time) or pull --ff-only
  * GET    /api/projects/:pid/containers       containers on every server, with links and suggestions
  * PUT    /api/projects/:pid/containers       set the project's links
+ * GET    /api/projects/:pid/workspace/discover         what is in the folder: steering files to import, and what stays there
+ * POST   /api/projects/:pid/workspace/discover/import  copy the chosen steering files into Commander (nothing is written there)
  */
-export function registerServers(app: FastifyInstance, ctx: AppContext, deps: { ssh: SshServers; browser: FolderBrowser; code: ProjectCode; containers: ProjectContainers }): void {
-  const { ssh, browser, code, containers } = deps;
+export function registerServers(app: FastifyInstance, ctx: AppContext, deps: { ssh: SshServers; browser: FolderBrowser; code: ProjectCode; containers: ProjectContainers; discovery: ProjectDiscovery }): void {
+  const { ssh, browser, code, containers, discovery } = deps;
   const project = async (req: FastifyRequest) => {
     const pid = ProjectId.safeParse((req.params as { pid?: string }).pid);
     if (!pid.success) throw new HttpError(400, "invalid_input", "invalid project id");
@@ -122,5 +125,28 @@ export function registerServers(app: FastifyInstance, ctx: AppContext, deps: { s
     const v = await containers.set(pr.id, body.data.links, p.actor.displayName ?? p.actor.id);
     await ctx.security.record({ type: "containers.linked", outcome: "succeeded", actor: p.actor, ip: req.ip, projectId: pr.id, detail: body.data.links.map((l) => `${l.source} ${l.kind} ${l.name}`).join(", ").slice(0, 500) || "no links" });
     return v;
+  });
+
+  app.get("/api/projects/:pid/workspace/discover", async (req) => {
+    ctx.requireScope(req, "admin");
+    return discovery.scan((await project(req)).id);
+  });
+
+  app.post("/api/projects/:pid/workspace/discover/import", async (req, reply) => {
+    const p = ctx.requireScope(req, "admin");
+    const body = ImportFromWorkspaceRequest.safeParse(req.body);
+    if (!body.success) throw bad("paths: the files to import (1 to 1000), as listed by the scan");
+    const pr = await project(req);
+    if (pr.status === "archived") throw new HttpError(409, "conflict", "project is archived");
+    try {
+      const r = await discovery.import(pr, body.data.paths, p.actor);
+      await ctx.security.record({ type: "brain.imported", outcome: "succeeded", actor: p.actor, ip: req.ip, projectId: pr.id, detail: `from the work location: ${r.documents} document(s) (${r.agents} agent(s)), ${r.skipped.length} skipped, ${r.redactions} redaction(s)${r.commit ? `, commit ${r.commit.slice(0, 12)}` : ""}` });
+      ctx.bus.notify(pr.id);
+      return reply.status(201).send(r);
+    } catch (e) {
+      const why = e instanceof Error ? e.message : "unknown error";
+      await ctx.security.record({ type: "brain.imported", outcome: "failed", actor: p.actor, ip: req.ip, projectId: pr.id, detail: `from the work location: ${why}`.slice(0, 500) }).catch(() => undefined);
+      throw e;
+    }
   });
 }

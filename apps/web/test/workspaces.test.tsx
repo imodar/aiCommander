@@ -131,12 +131,14 @@ describe("Import wizard", () => {
     await user.click(screen.getByText(/Advanced: import instructions/));
     await user.type(screen.getByLabelText(/Folder with CLAUDE.md on this machine/), "/srv/alpha");
     await user.click(screen.getByRole("button", { name: /Create project/ }));
-    await user.click(await screen.findByRole("button", { name: /With the central agents/ }));
-    // GitHub, server and folder, containers: each can be skipped and set later.
-    for (const step of ["Pick the GitHub account", "Choose where the code lives", "Which Docker containers belong"]) {
+    // GitHub, server and folder, then agents, then containers: each can be skipped and set later.
+    for (const step of ["Pick the GitHub account", "Choose where the code lives"]) {
       expect(await screen.findByText(new RegExp(step))).toBeTruthy();
       await user.click(screen.getByRole("button", { name: "Skip for now" }));
     }
+    await user.click(await screen.findByRole("button", { name: /With the central agents/ }));
+    expect(await screen.findByText(/Which Docker containers belong/)).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Skip for now" }));
     await user.click(await screen.findByRole("button", { name: "Import instructions" }));
     expect(await screen.findByText(/Imported 1 document, skipped 1, 2 secret values redacted/)).toBeTruthy();
     expect(calls.find((c) => c.path === "/api/projects" && c.method === "POST")?.body).toMatchObject({ slug: "alpha", sourceRefs: [{ kind: "workspace", uri: "/srv/alpha", readOnly: true }] });
@@ -157,15 +159,54 @@ describe("Import wizard", () => {
     await user.click(screen.getByText(/Advanced: import instructions/));
     await user.type(screen.getByLabelText(/Folder with CLAUDE.md on this machine/), "/srv/alpha");
     await user.click(screen.getByRole("button", { name: /Create project/ }));
-    await user.click(await screen.findByRole("button", { name: /With the central agents/ }));
-    // GitHub, server and folder, containers: each can be skipped and set later.
-    for (const step of ["Pick the GitHub account", "Choose where the code lives", "Which Docker containers belong"]) {
+    // GitHub, server and folder, then agents, then containers: each can be skipped and set later.
+    for (const step of ["Pick the GitHub account", "Choose where the code lives"]) {
       expect(await screen.findByText(new RegExp(step))).toBeTruthy();
       await user.click(screen.getByRole("button", { name: "Skip for now" }));
     }
+    await user.click(await screen.findByRole("button", { name: /With the central agents/ }));
+    expect(await screen.findByText(/Which Docker containers belong/)).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Skip for now" }));
     await user.click(await screen.findByRole("button", { name: "Import instructions" }));
     expect(await screen.findByText(/Import failed: Source is outside the import roots/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Retry import" })).toBeTruthy();
+  });
+});
+
+describe("Import wizard: what is already in the folder", () => {
+  it("lists the folder's agent files, imports the ticked ones, then asks which agents to use", async () => {
+    let imported = false;
+    const found = [
+      { path: "CLAUDE.md", kind: "root-instructions", bytes: 900, suggested: true, imported: false },
+      { path: ".claude/agents/orchestrator.md", kind: "agent", bytes: 3000, suggested: true, imported: false },
+      { path: ".claude/agents/team/reviewer.md", kind: "agent", bytes: 2000, suggested: true, imported: false },
+      { path: "archive/CLAUDE.md", kind: "root-instructions", bytes: 400, suggested: false, imported: false },
+    ];
+    const discovery = { state: "ok", detail: "Found 4 steering file(s), 2 of them agent(s).", found, stays: [{ path: ".claude/hooks/", what: "Hooks", files: 5 }, { path: "docs/", what: "Project documents", files: 120 }], worktrees: ["tl-a"], git: { branch: "main", head: "a".repeat(40), local: ["main"], remote: ["origin/main", "origin/record/ops"], records: ["record/ops"], otherOwner: false }, truncated: false, lastImport: null };
+    const team = (own: number) => obs({ agents: { mode: null, effective: "central", projectAgentsFound: own, centralAgents: 3, needsChoice: own > 0 }, members: [] });
+    handler = (c) => {
+      if (c.path === "/api/projects" && c.method === "POST") return json(201, project);
+      if (c.path.endsWith("/workspace/discover") && c.method === "GET") return json(200, discovery);
+      if (c.path.endsWith("/workspace/discover/import")) {
+        imported = true;
+        return json(201, { documents: 3, agents: 2, skipped: [], redactions: 0, commit: "a".repeat(40) });
+      }
+      if (c.path.endsWith("/team") && c.method === "GET") return json(200, team(imported ? 2 : 0));
+      return undefined;
+    };
+    const user = userEvent.setup();
+    renderAt("/import");
+    await user.type(await screen.findByLabelText("Name"), "Alpha");
+    await user.click(screen.getByRole("button", { name: /Create project/ }));
+    await user.click(await screen.findByRole("button", { name: "Skip for now" }));
+    expect(await screen.findByText(/Found 4 steering file/)).toBeTruthy();
+    expect(screen.getByText(/keep this project's access read-only/)).toBeTruthy();
+    // The archived copy is listed but not ticked.
+    await user.click(screen.getByRole("button", { name: "Import 3 files" }));
+    expect(await screen.findByText(/Imported 3 files \(2 agents\)/)).toBeTruthy();
+    expect(calls.find((c) => c.path.endsWith("/workspace/discover/import"))?.body).toEqual({ paths: ["CLAUDE.md", ".claude/agents/orchestrator.md", ".claude/agents/team/reviewer.md"] });
+    await user.click(screen.getByRole("button", { name: /Continue/ }));
+    expect(await screen.findByText(/The project's files define 2 agents/)).toBeTruthy();
   });
 });
 

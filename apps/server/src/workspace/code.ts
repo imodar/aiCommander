@@ -49,7 +49,9 @@ export class ProjectCode {
       `if [ ! -e "$p" ]; then echo AIC_MISSING; d=$(dirname -- "$p"); if [ -d "$d" ] && [ -w "$d" ]; then echo AIC_PARENT_OK; fi; exit 0; fi`,
       `cd -- "$p" 2>/dev/null || { echo AIC_NOTDIR; exit 0; }`,
       `if [ -z "$(ls -A 2>/dev/null | head -c 1)" ]; then echo AIC_EMPTY; [ -w . ] && echo AIC_WRITABLE; exit 0; fi`,
-      `G="git -c core.fsmonitor=false"; if $G rev-parse --is-inside-work-tree >/dev/null 2>&1; then echo AIC_GIT; echo "AIC_CHANGES $($G status --porcelain 2>/dev/null | grep -v '^?? .aicommander-work/' | wc -l)"; echo "AIC_BRANCH $($G symbolic-ref -q --short HEAD 2>/dev/null)"; echo "AIC_HEAD $($G rev-parse -q --verify HEAD 2>/dev/null)"; echo "AIC_ORIGIN $($G config --get remote.origin.url 2>/dev/null | head -n 1)"; else echo AIC_OTHER; fi`,
+      `R=$(pwd -P); if git -c core.fsmonitor=false rev-parse --git-dir 2>&1 >/dev/null | grep -q 'dubious ownership'; then echo AIC_FOREIGN; fi`,
+      // Reading only: safe.directory lets a checkout owned by another user be looked at (no command it runs reads repository-set programs).
+      `G="git -c core.fsmonitor=false -c safe.directory=$R -c safe.directory=$PWD"; if $G rev-parse --is-inside-work-tree >/dev/null 2>&1; then echo AIC_GIT; echo "AIC_CHANGES $($G status --porcelain 2>/dev/null | grep -v '^?? .aicommander-work/' | wc -l)"; echo "AIC_BRANCH $($G symbolic-ref -q --short HEAD 2>/dev/null)"; echo "AIC_HEAD $($G rev-parse -q --verify HEAD 2>/dev/null)"; echo "AIC_ORIGIN $($G config --get remote.origin.url 2>/dev/null | head -n 1)"; else echo AIC_OTHER; fi`,
     ].join("\n");
     const r = await this.workspace.locationShell(projectId, script, 30_000);
     const out = r.stdout;
@@ -82,16 +84,19 @@ export class ProjectCode {
       const head = mark(out, "AIC_HEAD") || null;
       const changes = Number(mark(out, "AIC_CHANGES") ?? 0) || 0;
       const matchesRepo = hasRepo ? isRepoRemote(origin, repo!) : null;
-      const canPull = matchesRepo !== false && Boolean(origin) && Boolean(branch) && changes === 0;
+      const foreign = has("AIC_FOREIGN");
+      const canPull = !foreign && matchesRepo !== false && Boolean(origin) && Boolean(branch) && changes === 0;
       const detail =
-        matchesRepo === false
+        foreign
+          ? `This checkout belongs to another user than the ssh login Commander uses, so git will not pull into it for this login. Commander can still read it (status, agent files). To pull from Commander, use the login that owns the folder.`
+          : matchesRepo === false
           ? `This checkout's origin is ${origin ?? "not set"}, not ${repo}. Commander will not pull into it.`
           : !branch
             ? "The checkout is not on a branch (detached HEAD)."
             : changes > 0
               ? `A checkout of ${branch} with ${changes} uncommitted change(s): Pull is offered only on a clean checkout.`
               : `A clean checkout on ${branch}${head ? ` at ${head.slice(0, 7)}` : ""}. Pull brings it up to date with GitHub (fast-forward only).`;
-      return { repo, state: "git", detail, git: { origin, matchesRepo, branch, head, changes }, canClone: false, canPull };
+      return { repo, state: "git", detail, git: { origin, matchesRepo, branch, head, changes, ...(foreign ? { otherOwner: true } : {}) }, canClone: false, canPull };
     }
     return { ...base, state: "unreachable", detail: plain(r.error ?? r.stderr, 300) || "Could not look at the folder." };
   }
