@@ -237,9 +237,9 @@ describe("Accounts & Keys", () => {
     const user = userEvent.setup();
     renderAt("/accounts");
     await user.click(await screen.findByRole("button", { name: /Sign in/ }));
-    const link = await screen.findByRole("link", { name: "claude.ai" });
+    const link = await screen.findByRole("link", { name: "Open claude.ai" });
     expect(link.getAttribute("href")).toBe("https://claude.ai/oauth/authorize?x=1");
-    await user.type(screen.getByLabelText(/paste it here/), "the-code-123");
+    await user.type(screen.getByLabelText(/paste it here/i), "the-code-123");
     await user.click(screen.getByRole("button", { name: "Send code" }));
     await waitFor(() => expect(calls.find((c) => c.path.endsWith("/login/code"))?.body).toEqual({ code: "the-code-123" }));
   });

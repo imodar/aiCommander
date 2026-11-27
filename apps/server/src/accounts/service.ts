@@ -33,6 +33,7 @@ import type { SecretVault } from "./vault";
 const STORE_PATH = ["settings", "accounts.json"];
 const Stored = z.array(AccountSchema);
 const LOGIN_TIMEOUT_MS = 15 * 60_000;
+const PROXY_ENV = ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE"] as const;
 const SIGN_IN_HOSTS = new Set(["claude.ai", "claude.com", "console.anthropic.com", "platform.claude.com", "auth.openai.com", "chatgpt.com"]);
 
 /** Which provider each account kind serves. */
@@ -59,7 +60,7 @@ export function parseLoginOutput(text: string): { url?: string; userCode?: strin
   let url: string | undefined;
   for (const m of clean.matchAll(/https:\/\/[^\s"'<>]+/g)) {
     try {
-      const u = new URL(m[0]);
+      const u = new URL(m[0].replace(/[).,;\]]+$/, ""));
       if (SIGN_IN_HOSTS.has(u.hostname) && u.username === "" && u.password === "") {
         url = u.toString().slice(0, 2000);
         break;
@@ -70,6 +71,15 @@ export function parseLoginOutput(text: string): { url?: string; userCode?: strin
   }
   const code = /\b([A-Z0-9]{4,5}-[A-Z0-9]{4,5})\b/.exec(clean)?.[1];
   return { ...(url ? { url } : {}), ...(code ? { userCode: code } : {}), acceptsCode: /paste (the )?code/i.test(clean) };
+}
+
+/** The CLI's own reason when a sign-in fails, without URLs or codes (shown to the owner). */
+export function loginFailureReason(text: string): string | undefined {
+  const lines = stripAnsi(text).split(/\r?\n|> /).map((l) => l.trim()).filter(Boolean);
+  const hit = [...lines].reverse().find((l) => /couldn'?t log in|error|failed|denied|expired|invalid|not accepted/i.test(l));
+  if (!hit) return undefined;
+  const clean = hit.replace(/https?:\/\/\S+/g, "").replace(/\b[A-Za-z0-9_-]{24,}\b/g, "…").replace(/^(error|couldn'?t log in)\s*:\s*/i, "").trim();
+  return clean ? clean.slice(0, 240) : undefined;
 }
 
 interface Running {
@@ -255,6 +265,8 @@ export class AccountsService {
   /** Environment for running a CLI as this account: its private profile, nothing inherited that could carry a credential. */
   private async cliEnv(a: Account): Promise<NodeJS.ProcessEnv> {
     const env: NodeJS.ProcessEnv = { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "", LANG: "C.UTF-8", NO_COLOR: "1", BROWSER: "/bin/false" };
+    // A server that reaches the internet through a proxy needs these for the sign-in too.
+    for (const k of PROXY_ENV) if (process.env[k]) env[k] = process.env[k];
     if (a.profile === "isolated") {
       const dir = await this.requireVault().profileDir(a.id);
       if (a.kind === "claude-cli") env.CLAUDE_CONFIG_DIR = dir;
@@ -369,7 +381,7 @@ export class AccountsService {
       if (code === 0) {
         this.finish(id, "succeeded", "signed in");
         void this.check(id).catch(() => {});
-      } else this.finish(id, "failed", `sign-in ended (exit ${code ?? "signal"})`);
+      } else this.finish(id, "failed", loginFailureReason(r.out) ?? `sign-in ended (exit ${code ?? "signal"})`);
     });
     return flow;
   }

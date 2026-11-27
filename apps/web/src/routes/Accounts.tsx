@@ -1,5 +1,6 @@
 import type { Account, AccountKind, LoginFlow } from "@aicommander/contracts";
 import { useEffect, useState, type FormEvent } from "react";
+import { Link } from "react-router-dom";
 import { ApiRequestError } from "../api/client";
 import { api } from "../api/endpoints";
 import { Badge, Button, Card, ErrorState, Icon, Loading, PageHeader, StateBox, type Tone } from "../components/ui";
@@ -70,7 +71,11 @@ function LoginPanel({ account, onDone }: { account: Account; onDone: () => void 
         <div className="flex flex-wrap gap-gutter-xs">
           <Button variant="primary" onClick={() => void start()}><Icon name="link" /> Sign in</Button>
           {flow?.state === "failed" && <span className="font-body text-body-sm text-error self-center">{flow.detail}</span>}
-          {flow?.state === "succeeded" && <span className="font-body text-body-sm text-on-surface-variant self-center">Signed in.</span>}
+          {flow?.state === "succeeded" && (
+            <span className="font-body text-body-sm text-on-surface-variant self-center">
+              Signed in. Next: <Link className="text-primary hover:underline" to="/agents">Agent Studio</Link>, and choose this account for the advisor or the orchestrator.
+            </span>
+          )}
         </div>
       )}
       {active && (
@@ -78,8 +83,9 @@ function LoginPanel({ account, onDone }: { account: Account; onDone: () => void 
           {!flow.url && !flow.userCode && <Loading label="Starting the official sign-in…" />}
           {flow.url && (
             <p className="font-body text-body-sm">
-              1. Open the official sign-in page:{" "}
-              <a className="text-primary hover:underline break-all" href={flow.url} target="_blank" rel="noopener noreferrer">{new URL(flow.url).hostname}</a>
+              1.{" "}
+              <a className="text-primary hover:underline break-all font-medium" href={flow.url} target="_blank" rel="noopener noreferrer">Open {new URL(flow.url).hostname}</a>
+              {account.kind === "claude-cli" && <> and sign in with the Claude account this entry is for. Press Authorize.</>}
             </p>
           )}
           {flow.userCode && (
@@ -90,8 +96,12 @@ function LoginPanel({ account, onDone }: { account: Account; onDone: () => void 
           {flow.acceptsCode && (
             <form className="flex flex-wrap items-end gap-gutter-xs" onSubmit={(e) => void send(e)}>
               <label className="flex flex-col gap-gutter-xs grow">
-                <span className="font-label text-label-sm text-on-surface-variant">2. If the page shows a code after you sign in, paste it here</span>
-                <input className={input} value={code} onChange={(e) => setCode(e.target.value)} autoComplete="off" spellCheck={false} />
+                <span className="font-label text-label-sm text-on-surface-variant">
+                  {account.kind === "claude-cli"
+                    ? "2. The page then shows an Authentication Code. Copy all of it, paste it here and press Send code (within a few minutes)."
+                    : "2. If the page shows a code after you sign in, paste it here"}
+                </span>
+                <input className={input} value={code} onChange={(e) => setCode(e.target.value)} autoComplete="off" spellCheck={false} placeholder="Authentication Code" />
               </label>
               <Button type="submit" disabled={code.trim().length < 4}>Send code</Button>
             </form>
