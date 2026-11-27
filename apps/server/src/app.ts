@@ -410,6 +410,17 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
   registerOwnerEvents(app, ctx);
   registerAccountRoutes(app, ctx);
   registerMcpServerRoutes(app, ctx);
+  // Every agent is told which repository and which place this project works on.
+  steering.facts = async (pid) => {
+    const project = await store.getProject(pid);
+    if (!project) return [];
+    const out: string[] = [];
+    const gh = await ctx.githubBindings.view(project).catch(() => null);
+    if (gh?.effective) out.push(`GitHub repository: ${gh.effective.repo}`);
+    const ws = await workspace.view(pid).catch(() => null);
+    if (ws && ws.effective.source === "project") out.push(`Work location: ${ws.effective.summary} (${ws.effective.access === "write" ? "work mode: edits and the allowed commands" : "read-only"})`);
+    return out;
+  };
   registerSteering(app, ctx);
   registerWorkspace(app, ctx);
   return { app, ctx };

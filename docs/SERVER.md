@@ -39,6 +39,8 @@ Local http development: add `AICOMMANDER_INSECURE_DEV_COOKIES=1` and use `http:/
 | `AICOMMANDER_RUNTIMES_FILE` | none | JSON runtime overrides (below); not group/world writable |
 | `AICOMMANDER_SECRETS_DIR` | none (Accounts and MCP servers read-only) | Encrypted secret store for the Accounts & Keys page and MCP servers. A chmod 700 folder owned by the server user, **outside** the data root; `master.key` is created in it on first start. Back it up separately from the data root |
 | `AICOMMANDER_GITHUB_WRITES` | `0` | `1` enables merge, comment and open PR, each only after the owner approves it (below) |
+| `AICOMMANDER_WORKSPACE_ROOTS` | none | Colon-separated absolute folders a project's local work location may be under (the import roots also count) |
+| `AICOMMANDER_ORCHESTRATOR_WRITES` | `0` | `1` allows work mode: the orchestrator may edit files and run the owner's listed commands in a project's work location, for projects the owner switched to work mode (RELAY.md) |
 | `AICOMMANDER_BREAK_LOCK_TOKEN` | none | Set for one start to break a writer lock left by a writer that is certainly gone; the refusal message prints the token (STORAGE.md) |
 | `AICOMMANDER_ALLOW_NON_LOOPBACK_BIND` | `0` | Commander is localhost-only for now; `1` only inside a container whose port is published on 127.0.0.1 |
 
@@ -195,9 +197,25 @@ What one process serves:
 - `/mcp`, `/authorize`, `/token`, `/register`, `/revoke`, `/oauth/consent`, `/.well-known/oauth-*`: the MCP app from `packages/mcp`, handed the raw request (it does its own auth and body parsing). Its consent page sends a signed-out browser to `/login?return=<path>`. ChatGPT cannot reach a localhost URL; see docs/MCP.md for tunnels.
 - `POST /api/projects/:pid/sessions/:sid/status {to, reason?}` (owner only): paused keeps conversation and stops new dispatch; archived refuses new conversation and dispatch (rules in `packages/contracts/src/policy.ts`).
 
+### Project steering and work location
+
+| Route | Scope | What |
+|---|---|---|
+| `GET /api/projects/:pid/steering` | read | The project's steering documents and what the agents receive right now (documents, characters, fingerprint) |
+| `GET /api/projects/:pid/steering/:docId` | read | One document `{meta, markdown}` |
+| `POST /api/projects/:pid/steering` | owner | New document `{title, kind, markdown?, shareWithAgents?}` |
+| `PUT /api/projects/:pid/steering/:docId` | owner | Edit; `ifUpdatedAt` refuses to overwrite a newer version (409) |
+| `DELETE /api/projects/:pid/steering/:docId` | owner | Remove (the two built-in documents stay) |
+| `GET /api/projects/:pid/workspace` | read | The work location setting, where the orchestrator runs right now, whether work mode is allowed on this server, and the allowed local folders |
+| `PUT /api/projects/:pid/workspace` | owner | `{location: {kind: "none"} \| {kind: "local", path} \| {kind: "ssh", destination, port?, path, claudePath?}, access: "read" \| "write", allowedCommands: []}` |
+| `POST /api/projects/:pid/workspace/test` | owner | Checks the location step by step (connection, folder, git checkout, `claude --version`). Changes nothing |
+
+Steering files live in the data root, so backups include them. Steering edits and work location changes are recorded in the security log (`steering.changed`, `workspace.changed`). Workers in Agent Studio take an optional `instructions` field on `POST`/`PATCH /api/agents`.
+
 For Docker Compose on one host (advisor in its own container, secrets volume), see docs/DEPLOY.md.
 
 ## Not built yet
 
-- Audit stream for sign-ins and imports (currently structured log lines only).
-- Cleanup of superseded brain snapshots (old content-addressed files are kept).
+- A per-change approval step for the orchestrator's edits: work mode is the owner's standing permission for one project, with an explicit command list (RELAY.md).
+- Attaching to an orchestrator session that is already running elsewhere: Commander starts its own Claude Code session in the project's work location and says so.
+- Streaming the orchestrator's tool events to the UI while it works (the result and the delegations are recorded when the run ends).

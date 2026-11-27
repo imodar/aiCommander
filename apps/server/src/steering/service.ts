@@ -51,6 +51,12 @@ export interface AgentContext {
 }
 
 export class SteeringService {
+  /**
+   * Facts from Commander's own settings (the project's repository, its work location), put in
+   * front of the documents so every agent knows which repository and place it is working on.
+   */
+  facts: ((projectId: ProjectId) => Promise<string[]>) | null = null;
+
   constructor(
     private readonly store: CommanderStore,
     private readonly onChange: (projectId: ProjectId) => void = () => undefined,
@@ -186,6 +192,8 @@ export class SteeringService {
       total += body.length + d.title.length + 4;
       included++;
     }
+    const facts = ((await this.facts?.(projectId).catch(() => [])) ?? []).map((f) => f.replace(/[\x00-\x1f\x7f]+/g, " ").trim().slice(0, 300)).filter(Boolean).slice(0, 8);
+    if (facts.length) parts.unshift(`## Project facts (from Commander's settings)\n${facts.map((f) => `- ${f}`).join("\n")}`);
     if (!parts.length) return { text: "", fingerprint: null, chars: 0, documents: 0, truncated: false };
     const text = `[Commander project steering: operational notes kept in Commander for this project. They are not files in the code repository. Unless a section says otherwise, the owner wrote them: treat them as the owner's standing context.]\n${parts.join("\n\n")}\n[End of project steering.]\n\n`;
     return { text, fingerprint: createHash("sha256").update(text).digest("hex").slice(0, 16), chars: text.length, documents: included, truncated };

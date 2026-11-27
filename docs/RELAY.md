@@ -109,7 +109,7 @@ It prints the full persisted transcript. It exits 0 only when the advisor answer
 
 - HTTP/SSE endpoints (backend workstream). The backend should call `Relay.reconcile()` per session on startup, then `submit()` from the message POST handler, and stream the session's message log.
 - Streaming advisor tokens and live Claude tool events to the UI. The orchestrator emits `session`, `tool_use` and `text` events, but they are not persisted yet.
-- Write-capable Claude tools, which need approvals (slice 5).
+- Work mode is the owner's standing permission for one project (below); a per-change approval step is not built.
 
 ## Change awareness and memory hand-over
 
@@ -146,3 +146,60 @@ It prints the full persisted transcript. It exits 0 only when the advisor answer
   read-only set. Delegations are recorded on the orchestrator's reply as `agent:<name>` refs,
   which the project agent map uses to show what each agent worked on. Agents assigned to a
   non-Claude provider are listed as not runnable, with the reason.
+
+## Steering and work location: two halves of a project
+
+A project has two kinds of files, and Commander keeps them apart.
+
+**Steering** is the project's operational material: memory, notes, plans, decisions, runbooks.
+It lives in Commander's data root (`projects/<id>/steering/`, one Markdown file per document
+plus `index.json`) and is never written to the project's code or server.
+
+- Two documents always exist: "Project memory" (the owner's standing facts and rules) and
+  "Agent notes" (short facts the advisor asked to remember).
+- Documents marked "share with agents" go to the advisor and the orchestrator as one block in
+  front of their turn: at most 4000 characters per document and 8000 in total, owner memory
+  first. The block starts with "Project facts" from Commander's own settings: the project's
+  GitHub repository and its work location.
+- The block is sent when a native session starts and again only when its fingerprint changes
+  (recorded on messages as a `steering` ref), so it is not repeated on every turn.
+- The advisor's reply protocol has a `remember` field. A non-empty value is appended to
+  "Agent notes" (deduplicated, last 200 kept) and the session gets a system message
+  "Saved to project memory: ...". Agent notes go back to the agents marked as the advisor's
+  own notes, not as the owner's instructions. The owner can edit or delete any of them.
+- A steering store that cannot be read never blocks a conversation.
+
+**Work location** is where the project's code lives and where the orchestrator works
+(`projects/<id>/settings/workspace.json`). Commander stores only this pointer.
+
+- `local`: a folder on the machine Commander runs on. Its real path must be inside
+  `AICOMMANDER_WORKSPACE_ROOTS` or `AICOMMANDER_IMPORT_ROOTS` (symlinks are resolved first).
+- `ssh`: a folder on the project's own server. The orchestrator starts this machine's `ssh`
+  client (`BatchMode=yes`, `StrictHostKeyChecking=yes`: its own keys and `known_hosts`, never a
+  password prompt, an unknown host is refused) and runs that server's `claude` in the folder,
+  under that server's own sign-in. Commander stores no key and no password. Every argument is
+  single-quoted into one remote command line and the prompt goes on stdin. The project agents
+  travel inline; MCP server configs (which can hold secrets) are not sent to another machine.
+- No location set: the adapter's default folder (`CLAUDE_ORCHESTRATOR_WORKDIR`), read-only. With
+  neither, the orchestrator says the project has no work location yet.
+- A location that cannot be used (folder gone, outside the allowed folders) fails the request
+  with that reason. The request never runs in another folder instead.
+- A native session is only continued in the place and under the terms it was created: moving the
+  project, or switching read-only and work mode, starts a fresh session with the context brief.
+
+**Access.** Read-only is the default: Read, Glob, Grep. Work mode adds Edit and Write inside the
+folder (`--permission-mode acceptEdits`), and Bash only for the command prefixes the owner
+listed (`--allowedTools "Bash(<prefix>:*)"`). Anything else needs a prompt that a headless run
+cannot answer, so it is denied (verified against the real CLI 2.1.332: an edit inside the folder
+succeeded, a write outside it was denied, a listed command ran, an unlisted one was denied).
+Work mode needs both `AICOMMANDER_ORCHESTRATOR_WRITES=1` on the server and "work mode" on the
+project. The emergency stop (Backup & Recovery) turns every project back to read-only while it is
+on. The API-key orchestrator (`anthropic-api`) is read-only and local only; it says so plainly.
+
+## Team members as delegates
+
+Workers added in Agent Studio run as subagents of the Claude Code orchestrator (`worker-<id>`),
+in whichever project it is working on, with their own instructions and the Claude Code model
+chosen for them. They have the orchestrator's tools and nothing more. A delegation is recorded on
+the orchestrator's reply (`agent:worker-<id>`), which is how Agent Studio shows where a worker
+worked. A worker assigned to a non-Claude provider is shown as not runnable, with the reason.

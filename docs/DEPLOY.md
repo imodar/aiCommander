@@ -50,6 +50,14 @@ Stop Commander before a file-level copy of `commander-data`, so the writer lock 
 
 Merge, comment and open PR are off until `AICOMMANDER_GITHUB_WRITES=1` is set in `commander.env` and the GitHub token on the Accounts page has write access. Each write still needs the owner's approval in the Approval Center and is checked again against GitHub when it runs (docs/SERVER.md).
 
+## Project work locations
+
+Each project points at where its code lives (Project setup page): a folder on this host, or a folder on the project's own server over SSH. Steering files (memory, notes, plans) stay in `commander-data`.
+
+- Local folders must be under `AICOMMANDER_WORKSPACE_ROOTS`. In Compose, mount the checkouts into the `commander` service and list the mount point there.
+- For a server over SSH, the user Commander runs as needs an SSH key that the server accepts and the server's host key in its `known_hosts` (connect once by hand as that user: `ssh deploy@server true`). Commander uses batch mode with strict host keys: it never types a password and refuses an unknown host. Claude Code must be installed and signed in on that server.
+- Work mode (edits and the owner's listed commands) stays off until `AICOMMANDER_ORCHESTRATOR_WRITES=1` is set and the owner switches a project to work mode.
+
 ## Restarts and the writer lock
 
 A normal `docker compose stop`, `restart` or `down` sends SIGTERM, and Commander releases the store's writer lock (20 s grace period). After a host reboot, the lock is taken over automatically. After `docker kill` or an OOM kill, Commander cannot prove the old writer is gone and refuses to start. The message names the holder and its lock token. When you are sure no other Commander uses the volume, start once with the token:

@@ -163,6 +163,9 @@ describe("project work location", () => {
     expect(res.statusCode).toBe(200);
     expect(res.json()).toMatchObject({ workspace: { location: { kind: "local", path: repo }, access: "read", allowedCommands: [], updatedBy: "Modar" }, effective: { source: "project", access: "read" } });
 
+    // The agents are told where this project works, from Commander's settings.
+    expect((await s.ctx.steering.agentContext(p.id as never)).text).toContain(`## Project facts (from Commander's settings)\n- Work location: Folder on this machine: ${repo} (read-only)`);
+
     // Work mode is refused while the server switch is off, and the refusal is on record.
     expect((await s.app.inject({ method: "PUT", url, headers: b.headers(), payload: { location: { kind: "local", path: repo }, access: "write", allowedCommands: ["npm test"] } })).statusCode).toBe(409);
     expect((await s.app.inject({ method: "PUT", url, headers: b.headers(), payload: { location: { kind: "local", path: repo }, allowedCommands: ["rm -rf /; x"] } })).statusCode).toBe(400);
