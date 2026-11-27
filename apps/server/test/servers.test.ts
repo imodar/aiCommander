@@ -269,7 +269,8 @@ describe("what is already in the project's folder", () => {
   it("scans the folder read-only, says what stays there, and imports the chosen files", async () => {
     const base = await temp("aic-disc-");
     const root = path.join(base, "work");
-    const folder = path.join(root, "intranet");
+    // A space in the path, and a worktree whose name tries to add marker lines.
+    const folder = path.join(root, "my intranet");
     const put = async (rel: string, text: string) => {
       await mkdir(path.dirname(path.join(folder, rel)), { recursive: true });
       await writeFile(path.join(folder, rel), text);
@@ -283,6 +284,7 @@ describe("what is already in the project's folder", () => {
     await put(".claude/settings.local.json", '{"env":{"SECRET":"x"}}');
     await put(".claude/hooks/bash_guard.py", "print(1)\n");
     await put(".claude/worktrees/tl-a/CLAUDE.md", "a worktree's copy\n");
+    await mkdir(path.join(folder, ".claude/worktrees/x\nAIC_BRANCH fake\nAIC_DIR 9 docs"), { recursive: true });
     await put("node_modules/pkg/CLAUDE.md", "dependency\n");
     await put("archive/old/CLAUDE.md", "old rules\n");
     await put("docs/constitution/v1.md", "law\n");
@@ -310,7 +312,10 @@ describe("what is already in the project's folder", () => {
     expect(scan.found.find((f: { path: string }) => f.path === "archive/old/CLAUDE.md").suggested).toBe(false);
     expect(scan.found.find((f: { path: string }) => f.path === ".claude/agents/team/reviewer.md")).toMatchObject({ kind: "agent", suggested: true, imported: false });
     expect(scan.stays.map((x: { path: string }) => x.path)).toEqual(expect.arrayContaining(["docs/", ".plan/", ".doc/", "archive/", ".claude/settings.json", ".claude/settings.local.json", ".claude/hooks/", ".plan/config.yaml"]));
+    // The newline name is dropped, and its lines do not count as markers.
     expect(scan.worktrees).toEqual(["tl-a"]);
+    expect(scan.stays.filter((x: { path: string }) => x.path === "docs/")).toEqual([expect.objectContaining({ files: 1 })]);
+    expect(scan.stays.filter((x: { path: string }) => x.path === "docs/")).toEqual([expect.objectContaining({ files: 1 })]);
     expect(scan.git).toMatchObject({ branch: "main", records: ["record/ops"], otherOwner: false });
     expect(scan.git.local).toEqual(expect.arrayContaining(["main", "record/ops"]));
 
@@ -332,5 +337,31 @@ describe("what is already in the project's folder", () => {
     expect(again.found.find((f: { path: string }) => f.path === "CLAUDE.md").imported).toBe(true);
     // Nothing in the folder changed.
     expect((await git("status", "--porcelain", "--ignored")).stdout).toBe(before);
+  });
+
+  it.runIf(process.getuid?.() === 0)("reads a checkout owned by another user without running its filters, and offers no pull", async () => {
+    const base = await temp("aic-own-");
+    const root = path.join(base, "work");
+    const folder = path.join(root, "theirs");
+    await mkdir(folder, { recursive: true });
+    const git = (...a: string[]) => run("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...a], { cwd: folder });
+    await git("init", "-q", "-b", "main");
+    await writeFile(path.join(folder, "a.txt"), "1\n");
+    await writeFile(path.join(folder, "CLAUDE.md"), "rules\n");
+    await git("add", "-A");
+    await git("commit", "-q", "-m", "one");
+    const marker = path.join(base, "filter-ran");
+    await git("config", "filter.x.clean", `touch ${marker}; cat`);
+    await writeFile(path.join(folder, ".gitattributes"), "* filter=x\n");
+    await run("chown", ["-R", "65534:65534", folder]);
+    s = await startServer({ config: { workspaceRoots: [root] } });
+    const b = await login(s.app);
+    const p = await createProject(s.app, b, "theirs");
+    await s.app.inject({ method: "PUT", url: `/api/projects/${p.id}/workspace`, headers: b.headers(), payload: { location: { kind: "local", path: folder } } });
+    const st = (await s.app.inject({ method: "GET", url: `/api/projects/${p.id}/workspace/code`, headers: b.headers() })).json();
+    expect(st).toMatchObject({ state: "git", canPull: false, git: { branch: "main", otherOwner: true } });
+    const d = (await s.app.inject({ method: "GET", url: `/api/projects/${p.id}/workspace/discover`, headers: b.headers() })).json();
+    expect(d.git).toMatchObject({ branch: "main", otherOwner: true });
+    await expect(readFile(marker)).rejects.toThrow();
   });
 });

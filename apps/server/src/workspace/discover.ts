@@ -48,12 +48,16 @@ const CTRL = /[\x00-\x1f\x7f]/;
 const SHA = /^[0-9a-f]{40,64}$/;
 type SkipReason = "symlink" | "too_large" | "not_utf8" | "not_regular_file" | "limit_reached" | "unreadable";
 
-function gitPrelude(): string {
+/**
+ * g: git for read-only plumbing (rev-parse, symbolic-ref, for-each-ref), allowed on a folder owned
+ * by another user. Never used for status or anything that may run filters or write the index.
+ */
+export function gitPrelude(): string {
   return [
     `R=$(pwd -P)`,
-    `G="git -c core.fsmonitor=false -c safe.directory=$R -c safe.directory=$PWD"`,
+    `g() { LC_ALL=C git --no-optional-locks -c core.fsmonitor=false -c "safe.directory=$R" -c "safe.directory=$PWD" "$@"; }`,
     // Whether git alone would refuse this folder: then the login is not its owner.
-    `if git -c core.fsmonitor=false rev-parse --git-dir 2>&1 >/dev/null | grep -q 'dubious ownership'; then echo AIC_FOREIGN; fi`,
+    `if LC_ALL=C git -c core.fsmonitor=false rev-parse --git-dir 2>&1 >/dev/null | grep -q 'dubious ownership'; then echo AIC_FOREIGN; fi`,
   ].join("\n");
 }
 
@@ -88,16 +92,17 @@ export class ProjectDiscovery {
       `cd -- ${shellQuote(w.location.path)} 2>/dev/null || { echo AIC_MISSING; exit 0; }`,
       `echo AIC_OK`,
       gitPrelude(),
-      // Names and sizes of Markdown that can be steering files, NUL-separated so a file name cannot pose as a marker.
-      `echo AIC_FILES`,
-      `find . -maxdepth 10 \\( -type d \\( ${prune} -o -path ./.claude/worktrees -o -path '*/.claude/worktrees' -o \\( -name '.?*' ! -name .claude \\) \\) \\) -prune -o -type f -name '*.md' \\( -name CLAUDE.md -o -name AGENTS.md -o -path '*/.claude/*' \\) -printf '%s %P\\0' 2>/dev/null | head -z -n ${MAX_LIST + 1}`,
-      `printf 'AIC_ENDFILES\\0\\n'`,
       ...STAY_DIRS.map(([d]) => `[ -d ${shellQuote(d)} ] && [ ! -L ${shellQuote(d)} ] && echo "AIC_DIR $(find ${shellQuote(d)} -type f 2>/dev/null | head -n 100000 | wc -l) ${d}"`),
       ...STAY_FILES.map(([f]) => `[ -f ${shellQuote(f)} ] && echo "AIC_CFG $(wc -c < ${shellQuote(f)}) ${f}"`),
       `[ -d .claude/hooks ] && echo "AIC_HOOKS $(find .claude/hooks -type f ! -path '*/__pycache__/*' 2>/dev/null | wc -l)"`,
-      `[ -d .claude/worktrees ] && find .claude/worktrees -mindepth 1 -maxdepth 1 -type d -printf 'AIC_WT %f\\n' 2>/dev/null | head -n 300`,
-      `if $G rev-parse --is-inside-work-tree >/dev/null 2>&1; then echo AIC_GIT; echo "AIC_BRANCH $($G symbolic-ref -q --short HEAD 2>/dev/null)"; echo "AIC_HEAD $($G rev-parse -q --verify HEAD 2>/dev/null)"; $G for-each-ref --format='AIC_REF %(refname)' refs/heads refs/remotes 2>/dev/null | head -n 3000; fi`,
+      // Ref names cannot hold a newline, so these lines cannot be forged.
+      `if g rev-parse --is-inside-work-tree >/dev/null 2>&1; then echo AIC_GIT; echo "AIC_BRANCH $(g symbolic-ref -q --short HEAD 2>/dev/null)"; echo "AIC_HEAD $(g rev-parse -q --verify HEAD 2>/dev/null)"; g for-each-ref --format='AIC_REF %(refname)' refs/heads refs/remotes 2>/dev/null | head -n 3000; fi`,
       `echo AIC_END`,
+      // After AIC_END only NUL-separated names, which may hold newlines: file records ("<size> <path>"), then
+      // AIC_WTS and the worktree folder names. No file record starts with a letter, so none can pose as AIC_WTS.
+      `find . -maxdepth 10 \\( -type d \\( ${prune} -o -path ./.claude/worktrees -o -path '*/.claude/worktrees' -o \\( -name '.?*' ! -name .claude \\) \\) \\) -prune -o -type f -name '*.md' \\( -name CLAUDE.md -o -name AGENTS.md -o -path '*/.claude/*' \\) -printf '%s %P\\0' 2>/dev/null | head -z -n ${MAX_LIST + 1}`,
+      `printf 'AIC_WTS\\0'`,
+      `[ -d .claude/worktrees ] && find .claude/worktrees -mindepth 1 -maxdepth 1 -type d -printf '%f\\0' 2>/dev/null | head -z -n 300`,
     ].join("\n");
     const r = await this.workspace.locationShell(projectId, script, 60_000, 2 * 1024 * 1024);
     const out = r.stdout;
@@ -105,12 +110,14 @@ export class ProjectDiscovery {
     if (first === "AIC_MISSING") return { ...empty, state: "missing", detail: "The folder does not exist yet: clone the code into it first." };
     if (first !== "AIC_OK") return { ...empty, state: "unreachable", detail: plain(r.error ?? r.stderr) || "Could not look at the folder." };
 
-    // The NUL-separated file list sits between AIC_FILES\n and AIC_ENDFILES\0.
-    const fStart = out.indexOf("\nAIC_FILES\n");
-    const fEnd = fStart < 0 ? -1 : out.indexOf("AIC_ENDFILES\0", fStart);
-    if (fStart < 0 || fEnd < 0) return { ...empty, state: "unreachable", detail: "The folder could not be listed completely." };
-    const records = out.slice(fStart + "\nAIC_FILES\n".length, fEnd).split("\0").filter(Boolean);
-    const lines = (out.slice(0, fStart) + "\n" + out.slice(fEnd + "AIC_ENDFILES\0".length)).split("\n").map((l) => l.trim());
+    // Marker lines up to AIC_END; after it, NUL-separated file records, AIC_WTS, worktree names.
+    const endAt = out.indexOf("\nAIC_END\n");
+    if (endAt < 0) return { ...empty, state: "unreachable", detail: "The folder could not be listed completely." };
+    const lines = out.slice(0, endAt).split("\n").map((l) => l.trim());
+    const tail = out.slice(endAt + "\nAIC_END\n".length).split("\0");
+    const wtAt = tail.indexOf("AIC_WTS");
+    const records = (wtAt < 0 ? tail : tail.slice(0, wtAt)).filter(Boolean);
+    const worktrees = wtAt < 0 ? [] : tail.slice(wtAt + 1).filter((n) => n && !CTRL.test(n)).slice(0, 300);
     const byMark = (m: string) => lines.filter((l) => l.startsWith(`${m} `)).map((l) => l.slice(m.length + 1));
     const one = (m: string) => byMark(m)[0]?.trim() || null;
 
@@ -140,7 +147,6 @@ export class ProjectDiscovery {
     }
     const hooks = one("AIC_HOOKS");
     if (hooks !== null) stays.push({ path: ".claude/hooks/", what: "Hooks: scripts Claude Code runs in this folder (guards on writes, shell and reads). They keep working there; Commander never runs or copies them.", files: Number(hooks) || 0 });
-    const worktrees = byMark("AIC_WT").filter((n) => !CTRL.test(n)).slice(0, 300);
 
     let git: WorkspaceDiscovery["git"] = null;
     if (lines.includes("AIC_GIT")) {
@@ -151,7 +157,7 @@ export class ProjectDiscovery {
       const headSha = one("AIC_HEAD");
       git = { branch: one("AIC_BRANCH"), head: headSha && SHA.test(headSha) ? headSha : null, local: local.slice(0, 500), remote: remote.slice(0, 500), records: recordBranches.slice(0, 200), otherOwner: lines.includes("AIC_FOREIGN") };
     }
-    const truncated = records.length > MAX_LIST || !lines.includes("AIC_END");
+    const truncated = records.length > MAX_LIST || wtAt < 0;
     const agents = found.filter((f) => f.kind === "agent").length;
     const detail = found.length
       ? `Found ${found.length} steering file(s)${agents ? `, ${agents} of them agent(s)` : ""}. Pick what to copy into Commander; everything else stays on the server.`
@@ -178,7 +184,7 @@ export class ProjectDiscovery {
       `  s=$(wc -c < "$p"); if [ "$s" -gt ${IMPORT_LIMITS.maxFileBytes} ]; then echo AIC_BIG; continue; fi`,
       `  echo AIC_BEGIN; base64 < "$p"; echo AIC_STOP`,
       `done`,
-      `if $G rev-parse --is-inside-work-tree >/dev/null 2>&1; then echo "AIC_BRANCH $($G symbolic-ref -q --short HEAD 2>/dev/null)"; echo "AIC_HEAD $($G rev-parse -q --verify HEAD 2>/dev/null)"; fi`,
+      `if g rev-parse --is-inside-work-tree >/dev/null 2>&1; then echo "AIC_BRANCH $(g symbolic-ref -q --short HEAD 2>/dev/null)"; echo "AIC_HEAD $(g rev-parse -q --verify HEAD 2>/dev/null)"; fi`,
       `echo AIC_END`,
     ].join("\n");
     const r = await this.workspace.locationShell(project.id, script, 5 * 60_000, Math.ceil(IMPORT_LIMITS.maxTotalBytes * 1.4) + 64 * 1024);
