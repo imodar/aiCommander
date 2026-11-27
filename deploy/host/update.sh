@@ -64,7 +64,7 @@ if [ "$SNAPSHOT" = 1 ] && [ "${free_kb:-0}" -lt "$need_kb" ]; then
 fi
 [ "$SNAPSHOT" = 0 ] && say "no snapshot (--no-snapshot): a failed update cannot restore data from just before it"
 write_system_files
-[ "$PROXY" = "caddy" ] && write_caddyfile
+write_proxy_config
 
 snap=""
 rolled_back=0

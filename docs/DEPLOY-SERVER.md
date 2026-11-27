@@ -1,6 +1,6 @@
 # Deploying Commander on your own server (systemd, no Docker)
 
-For one VPS (Ubuntu 24.04 LTS recommended, Debian 12 works) with a domain such as
+For one VPS (Ubuntu 24.04 LTS recommended, Debian 12 works, or AlmaLinux 8/9 with cPanel/WHM) with a domain such as
 `ai.modar.cc`. Three scripts in `deploy/host/` do everything:
 
 | Script | When | Does |
@@ -61,7 +61,7 @@ git clone -c core.sshCommand="ssh -i /root/.ssh/aicommander_deploy -o Identities
 bash /opt/aicommander/src/deploy/host/install.sh --domain ai.modar.cc --owner modar --setup-firewall
 
 # 4. Sign the advisor in (prints a link: open it, sign in, paste the code back).
-sudo -u aicadvisor -H claude auth login --claudeai
+sudo -u aicadvisor -H "$(command -v claude)" auth login --claudeai
 
 # 5. Check again: everything green.
 bash /opt/aicommander/src/deploy/host/check.sh
@@ -77,6 +77,27 @@ Then open `https://ai.modar.cc`, sign in as the owner, and add accounts in the U
 Options: `--advisor codex|off`, `--email you@example.com` (Let's Encrypt notices), `--proxy none`
 (you run your own HTTPS proxy; see `deploy/host/nginx.conf.example`). A server reachable only over
 VPN can set `TLS_MODE="internal"` in `/etc/aicommander/deploy.conf` (Caddy's own CA instead of Let's Encrypt).
+
+## On a cPanel / WHM server (AlmaLinux, CloudLinux)
+
+The same scripts work as root on a cPanel server. They detect cPanel and use `--proxy cpanel`:
+no Caddy, because Apache (or LiteSpeed) already holds 80/443. Instead they write an include
+for the domain's own vhost (`/etc/apache2/conf.d/userdata/{ssl,std}/2_4/<cpanel user>/<domain>/aicommander.conf`)
+that proxies to 127.0.0.1:8787, and AutoSSL keeps the certificate. Node 22 comes from the
+`nodejs:22` dnf module. The code, data and services stay outside every cPanel account
+(`/opt/aicommander`, `/var/lib/aicommander`), so a cPanel account change or deletion does not touch them.
+
+Before `install.sh`:
+
+1. In cPanel (any account), **Domains > Create A New Domain**: `ai.modar.cc` (the document root is
+   only used for AutoSSL checks). Point its DNS A record at the server.
+2. **SSL/TLS Status > Run AutoSSL**, until `ai.modar.cc` has a valid certificate.
+3. Get a root shell: WHM > **Terminal**, or `su -` over SSH.
+
+Then follow "First deploy" above, without `--setup-firewall` (manage the firewall in WHM: CSF or
+firewalld; port 8787 is never reachable from outside because Commander binds to 127.0.0.1).
+The check also verifies that Apache has `mod_proxy_http`, `mod_headers` and `mod_rewrite`
+(WHM > EasyApache 4) and that SELinux, if enforcing, lets Apache connect to Commander.
 
 ## Every update
 

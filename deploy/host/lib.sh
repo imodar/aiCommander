@@ -14,16 +14,22 @@ SVC_USER="aicommander"
 ADV_USER="aicadvisor"
 SOCK_GROUP="aicsock"
 PORT="8787"
-PROXY="caddy"                        # caddy | none
+PROXY=""                             # caddy | cpanel | none (empty: cpanel on a cPanel server, else caddy)
 TLS_MODE="acme"                      # acme (Let's Encrypt, needs public DNS) | internal (Caddy's own CA, for VPN/LAN only)
 ADVISOR="claude"                     # claude | codex | off
 CLAUDE_CODE_VERSION="2.1.332"
 CODEX_VERSION="0.172.0"
 NODE_MIN="22.12.0"
 MIN_FREE_MB=2048
+# sudo on RHEL-family systems drops /usr/local/bin, where npm puts claude and codex.
+PATH="/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin:$PATH"
 umask 022   # releases and system files must be readable by the service users
 # shellcheck disable=SC1090
 [ -r "$DEPLOY_CONF" ] && . "$DEPLOY_CONF"
+
+if [ -z "$PROXY" ]; then if [ -d /usr/local/cpanel ]; then PROXY="cpanel"; else PROXY="caddy"; fi; fi
+if command -v apt-get >/dev/null 2>&1; then PKG="apt"; elif command -v dnf >/dev/null 2>&1; then PKG="dnf"; else PKG=""; fi
+NOLOGIN="$(command -v nologin 2>/dev/null || echo /usr/sbin/nologin)"
 
 SRC_DIR="$APP_ROOT/src"
 RELEASES_DIR="$APP_ROOT/releases"
@@ -290,4 +296,71 @@ CADDY
   mv -f "$f.new" "$f"
   systemctl enable caddy >/dev/null 2>&1 || true
   systemctl reload caddy 2>/dev/null || systemctl restart caddy
+}
+
+# ---------------------------------------------------------------------------
+# cPanel / WHM servers: Apache (or LiteSpeed) already owns 80 and 443 and AutoSSL holds the
+# certificate, so Commander is put behind the domain's own vhost with a userdata include.
+
+cpanel_owner() { # the cPanel user that owns $DOMAIN, or nothing
+  local o=""
+  [ -x /scripts/whoowns ] && o="$(/scripts/whoowns "$DOMAIN" 2>/dev/null | head -n1)"
+  [ -z "$o" ] && [ -r /etc/userdomains ] && o="$(awk -F': ' -v d="$DOMAIN" '$1==d {print $2}' /etc/userdomains | head -n1)"
+  echo "$o"
+}
+cpanel_include_dir() { echo "/etc/apache2/conf.d/userdata/$1/2_4/$2/$DOMAIN"; } # ssl|std owner
+
+write_cpanel_include() {
+  [ "$PROXY" = "cpanel" ] || return 0
+  [ -d /usr/local/cpanel ] || die "--proxy cpanel needs a cPanel/WHM server"
+  local owner d marker="# Managed by aiCommander deploy/host (install.sh / update.sh rewrite this file)."
+  owner="$(cpanel_owner)"
+  [ -n "$owner" ] || die "$DOMAIN is not a domain on this cPanel server yet. In cPanel: Domains > Create A New Domain > $DOMAIN (any document root), wait for AutoSSL (SSL/TLS Status > Run AutoSSL), then run install.sh again."
+  d="$(cpanel_include_dir ssl "$owner")"; mkdir -p "$d"
+  cat > "$d/aicommander.conf" <<CONF
+$marker
+# Proxies https://$DOMAIN to Commander on 127.0.0.1:$PORT. AutoSSL keeps the certificate;
+# /.well-known stays on the document root so AutoSSL can renew it.
+<IfModule proxy_http_module>
+	ProxyRequests Off
+	ProxyPreserveHost On
+	<IfModule headers_module>
+		RequestHeader set X-Forwarded-Proto "https"
+	</IfModule>
+	ProxyPass /.well-known/ !
+	# Live updates are server-sent events: flush at once, allow long reads.
+	ProxyPass / http://127.0.0.1:$PORT/ flushpackets=on timeout=3600 keepalive=On
+	ProxyPassReverse / http://127.0.0.1:$PORT/
+</IfModule>
+<IfModule headers_module>
+	Header always set Strict-Transport-Security "max-age=31536000"
+	Header always set X-Content-Type-Options "nosniff"
+	Header always set X-Frame-Options "DENY"
+	Header always set Referrer-Policy "no-referrer"
+</IfModule>
+CONF
+  d="$(cpanel_include_dir std "$owner")"; mkdir -p "$d"
+  cat > "$d/aicommander.conf" <<CONF
+$marker
+# Plain http only redirects to https (AutoSSL checks under /.well-known stay reachable).
+<IfModule rewrite_module>
+	RewriteEngine On
+	RewriteCond %{REQUEST_URI} !^/\.well-known/
+	RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [R=301,L]
+</IfModule>
+CONF
+  chmod 644 "$(cpanel_include_dir ssl "$owner")/aicommander.conf" "$(cpanel_include_dir std "$owner")/aicommander.conf"
+  if [ -x /scripts/ensure_vhost_includes ]; then /scripts/ensure_vhost_includes --user="$owner" >/dev/null 2>&1 || true; fi
+  /scripts/rebuildhttpdconf >/dev/null 2>&1 || true
+  local out
+  out="$(apachectl -t 2>&1)" || { echo "$out" >&2; die "Apache rejects the configuration (above). The include is in $(cpanel_include_dir ssl "$owner")"; }
+  /scripts/restartsrv_httpd >/dev/null 2>&1 || apachectl graceful
+}
+
+write_proxy_config() {
+  case "$PROXY" in
+    caddy) write_caddyfile ;;
+    cpanel) write_cpanel_include ;;
+    none) : ;;
+  esac
 }

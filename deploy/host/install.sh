@@ -8,8 +8,9 @@
 #   --owner NAME         owner login name (default: modar); the password is asked for
 #   --email ADDRESS      e-mail for Let's Encrypt notices (optional)
 #   --advisor KIND       claude (default) | codex | off
-#   --proxy KIND         caddy (default) | none (you run your own HTTPS proxy, see nginx.conf.example)
-#   --setup-firewall     enable ufw with only SSH, 80 and 443 open
+#   --proxy KIND         caddy (default) | cpanel (default on cPanel/WHM: Apache + AutoSSL in front)
+#                        | none (you run your own HTTPS proxy, see nginx.conf.example)
+#   --setup-firewall     enable ufw/firewalld with only SSH, 80 and 443 open (not on cPanel: use its firewall)
 #   --reset-password     ask for a new owner password and restart
 #   --password-stdin     read the owner password from stdin instead of asking (for automation)
 #
@@ -38,7 +39,9 @@ while [ $# -gt 0 ]; do
 done
 need_root
 case "$ADVISOR" in claude|codex|off) ;; *) die "--advisor must be claude, codex or off" ;; esac
-case "$PROXY" in caddy|none) ;; *) die "--proxy must be caddy or none" ;; esac
+case "$PROXY" in caddy|cpanel|none) ;; *) die "--proxy must be caddy, cpanel or none" ;; esac
+[ -n "$PKG" ] || die "no apt-get or dnf: use Ubuntu/Debian or AlmaLinux/Rocky/CloudLinux"
+if [ "$SETUP_FW" = 1 ] && [ -d /usr/local/cpanel ]; then die "on cPanel, manage the firewall in WHM (CSF / firewalld); 8787 stays on localhost anyway. Re-run without --setup-firewall"; fi
 [ -n "$DOMAIN" ] || die "give the address: --domain ai.modar.cc"
 echo "$DOMAIN" | grep -qE '^[A-Za-z0-9.-]+\.[A-Za-z]{2,}$' || die "--domain must be a host name like ai.modar.cc"
 echo "$OWNER" | grep -qE '^[A-Za-z0-9._-]{1,64}$' || die "--owner may use letters, digits, . _ - only"
@@ -65,17 +68,29 @@ fi
 if [ "$RESET_PW" = 1 ] && [ -L "$CURRENT" ] && [ -r "$ENV_FILE" ]; then
   : # fall through to the password step only
 else
-  say "installing system packages"
-  export DEBIAN_FRONTEND=noninteractive
-  apt-get update -qq
-  apt-get install -y -qq ca-certificates curl git gnupg iproute2 util-linux tar >/dev/null
+  say "installing system packages ($PKG)"
+  if [ "$PKG" = "apt" ]; then
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update -qq
+    apt-get install -y -qq ca-certificates curl git gnupg iproute2 util-linux tar >/dev/null
+  else
+    dnf install -y -q ca-certificates curl git tar iproute util-linux shadow-utils >/dev/null
+  fi
   if ! command -v node >/dev/null || ! version_ge "$NODE_MIN" "$(node -p 'process.versions.node')"; then
-    say "installing Node.js 22 (NodeSource)"
-    install -d -m 755 /etc/apt/keyrings
-    curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key | gpg --dearmor --yes -o /etc/apt/keyrings/nodesource.gpg
-    echo "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_22.x nodistro main" > /etc/apt/sources.list.d/nodesource.list
-    apt-get update -qq && apt-get install -y -qq nodejs >/dev/null
-    version_ge "$NODE_MIN" "$(node -p 'process.versions.node')" || die "Node.js $(node -v) is still older than $NODE_MIN"
+    say "installing Node.js 22"
+    if [ "$PKG" = "apt" ]; then
+      install -d -m 755 /etc/apt/keyrings
+      curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key | gpg --dearmor --yes -o /etc/apt/keyrings/nodesource.gpg
+      echo "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_22.x nodistro main" > /etc/apt/sources.list.d/nodesource.list
+      apt-get update -qq && apt-get install -y -qq nodejs >/dev/null
+    else
+      # AlmaLinux / Rocky / RHEL 8 and 9 ship Node 22 as a module stream.
+      { dnf module reset -y -q nodejs && dnf module install -y -q nodejs:22/common; } >/dev/null 2>&1 \
+        || dnf install -y -q nodejs >/dev/null
+    fi
+    hash -r
+    version_ge "$NODE_MIN" "$(node -p 'process.versions.node')" || die "Node.js $(node -v 2>/dev/null) is older than $NODE_MIN; install Node 22 (https://nodejs.org/en/download) and run again"
+    command -v npm >/dev/null || { [ "$PKG" = "dnf" ] && dnf install -y -q npm >/dev/null; }
   fi
   if [ -z "$(claude_bin)" ]; then
     say "installing Claude Code CLI $CLAUDE_CODE_VERSION"
@@ -87,26 +102,36 @@ else
   fi
   if [ "$PROXY" = "caddy" ] && ! command -v caddy >/dev/null; then
     say "installing Caddy (HTTPS with automatic Let's Encrypt certificates)"
-    apt-get install -y -qq caddy >/dev/null || die "apt could not install caddy; see https://caddyserver.com/docs/install#debian-ubuntu-raspbian"
+    if [ "$PKG" = "apt" ]; then apt-get install -y -qq caddy >/dev/null; else dnf install -y -q epel-release >/dev/null 2>&1 || true; dnf install -y -q caddy >/dev/null; fi \
+      || die "could not install caddy; see https://caddyserver.com/docs/install"
   fi
   if [ "$SETUP_FW" = 1 ]; then
-    apt-get install -y -qq ufw >/dev/null
-    # Every port sshd (or its socket unit) listens on, plus what sshd -T says; 22 if none found.
-    ssh_ports="$( { ss -Hltnp 2>/dev/null | awk '/"sshd"/ {n=split($4,a,":"); print a[n]}'; systemctl show ssh.socket -p Listen --value 2>/dev/null | grep -oE '[0-9]+ \(Stream\)' | grep -oE '^[0-9]+'; sshd -T 2>/dev/null | awk '/^port / {print $2}'; } | sort -un | tr '\n' ' ' || true)"
-    [ -n "${ssh_ports// /}" ] || ssh_ports=22
-    say "firewall: allowing SSH ($ssh_ports), 80 and 443 only"
-    for p in $ssh_ports; do ufw allow "$p/tcp" >/dev/null; done
-    ufw allow 80/tcp >/dev/null
-    ufw allow 443/tcp >/dev/null
-    ufw default deny incoming >/dev/null
-    ufw default allow outgoing >/dev/null
-    ufw --force enable >/dev/null
+    if [ "$PKG" = "apt" ]; then
+      apt-get install -y -qq ufw >/dev/null
+      # Every port sshd (or its socket unit) listens on, plus what sshd -T says; 22 if none found.
+      ssh_ports="$( { ss -Hltnp 2>/dev/null | awk '/"sshd"/ {n=split($4,a,":"); print a[n]}'; systemctl show ssh.socket -p Listen --value 2>/dev/null | grep -oE '[0-9]+ \(Stream\)' | grep -oE '^[0-9]+'; sshd -T 2>/dev/null | awk '/^port / {print $2}'; } | sort -un | tr '\n' ' ' || true)"
+      [ -n "${ssh_ports// /}" ] || ssh_ports=22
+      say "firewall: allowing SSH ($ssh_ports), 80 and 443 only"
+      for p in $ssh_ports; do ufw allow "$p/tcp" >/dev/null; done
+      ufw allow 80/tcp >/dev/null
+      ufw allow 443/tcp >/dev/null
+      ufw default deny incoming >/dev/null
+      ufw default allow outgoing >/dev/null
+      ufw --force enable >/dev/null
+    else
+      dnf install -y -q firewalld >/dev/null && systemctl enable --now firewalld >/dev/null
+      ssh_ports="$( { ss -Hltnp 2>/dev/null | awk '/"sshd"/ {n=split($4,a,":"); print a[n]}'; sshd -T 2>/dev/null | awk '/^port / {print $2}'; } | sort -un | tr '\n' ' ' || true)"
+      [ -n "${ssh_ports// /}" ] || ssh_ports=22
+      say "firewall: allowing SSH ($ssh_ports), 80 and 443 only"
+      for p in $ssh_ports; do firewall-cmd -q --permanent --add-port="$p/tcp"; done
+      firewall-cmd -q --permanent --add-service=http --add-service=https && firewall-cmd -q --reload
+    fi
   fi
 
   say "creating users and folders"
   getent group "$SOCK_GROUP" >/dev/null || groupadd --system "$SOCK_GROUP"
-  id "$SVC_USER" >/dev/null 2>&1 || useradd --system --user-group --home-dir "$STATE_DIR" --shell /usr/sbin/nologin "$SVC_USER"
-  id "$ADV_USER" >/dev/null 2>&1 || useradd --system --user-group --home-dir "$ADV_HOME" --shell /usr/sbin/nologin "$ADV_USER"
+  id "$SVC_USER" >/dev/null 2>&1 || useradd --system --user-group --home-dir "$STATE_DIR" --shell "$NOLOGIN" "$SVC_USER"
+  id "$ADV_USER" >/dev/null 2>&1 || useradd --system --user-group --home-dir "$ADV_HOME" --shell "$NOLOGIN" "$ADV_USER"
   usermod -aG "$SOCK_GROUP" "$SVC_USER"
   install -d -m 700 -o "$SVC_USER" -g "$SVC_USER" "$STATE_DIR" "$DATA_DIR" "$SECRETS_DIR" \
     "$STATE_DIR/orchestrator-work" "$STATE_DIR/advisor-cwd" "$STATE_DIR/workspaces"
@@ -194,7 +219,7 @@ elif [ "$RESET_PW" = 1 ]; then
   say "owner password changed"
 fi
 set_key AICOMMANDER_ALLOWED_ORIGINS "https://$DOMAIN"
-[ "$PROXY" = "caddy" ] && set_key AICOMMANDER_TRUST_PROXY 1
+[ "$PROXY" != "none" ] && set_key AICOMMANDER_TRUST_PROXY 1
 set_key AICOMMANDER_ADVISOR "$ADVISOR"
 sed -i '/^[[:space:]]*AICOMMANDER_INSECURE_DEV_COOKIES=/d; /^[[:space:]]*AICOMMANDER_HOST=/d; /^[[:space:]]*AICOMMANDER_ALLOW_NON_LOOPBACK_BIND=/d' "$ENV_FILE"
 chown "root:$SVC_USER" "$ENV_FILE" && chmod 640 "$ENV_FILE"
@@ -204,8 +229,8 @@ systemctl enable "$UNIT_ADV" "$UNIT_SVC" >/dev/null 2>&1
 systemctl restart "$UNIT_ADV"
 systemctl restart "$UNIT_SVC"
 wait_healthy 60 || { journalctl -u "$UNIT_SVC" -n 40 --no-pager || true; die "Commander did not become healthy (log above)"; }
-write_caddyfile
-if [ "$PROXY" = "caddy" ]; then
+write_proxy_config
+if [ "$PROXY" != "none" ]; then
   say "waiting for the HTTPS certificate for $DOMAIN"
   k=""; [ "$TLS_MODE" = "internal" ] && k="-k"
   for _ in $(seq 1 45); do curl -fsS $k --noproxy '*' --max-time 5 "https://$DOMAIN/api/health" >/dev/null 2>&1 && break; sleep 2; done

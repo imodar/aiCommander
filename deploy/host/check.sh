@@ -46,8 +46,9 @@ if [ -r /etc/os-release ]; then
   . /etc/os-release
   case "${ID:-}:${VERSION_ID:-}" in
     ubuntu:22.04|ubuntu:24.04|ubuntu:2[4-9].*|debian:12|debian:13) ok "OS: ${PRETTY_NAME:-$ID}" ;;
+    almalinux:8*|almalinux:9*|rocky:8*|rocky:9*|cloudlinux:8*|cloudlinux:9*|rhel:8*|rhel:9*) ok "OS: ${PRETTY_NAME:-$ID}" ;;
     ubuntu:*|debian:*) warn "OS: ${PRETTY_NAME:-$ID} is older than tested (Ubuntu 22.04/24.04, Debian 12)" "use Ubuntu 24.04 LTS if anything below fails" ;;
-    *) fail "OS: ${PRETTY_NAME:-unknown} is not Ubuntu or Debian" "these scripts use apt and systemd; use Ubuntu 24.04 LTS" ;;
+    *) fail "OS: ${PRETTY_NAME:-unknown} is not supported" "use Ubuntu 24.04 LTS, Debian 12 or AlmaLinux 8/9" ;;
   esac
 else
   fail "no /etc/os-release: cannot tell the OS" "use Ubuntu 24.04 LTS"
@@ -68,8 +69,8 @@ for d in "$APP_ROOT" "$STATE_DIR"; do
   p="$d"; while [ ! -e "$p" ]; do p="$(dirname "$p")"; done
   free_mb=$(df -Pm "$p" | awk 'NR==2 {print $4}')
   if [ "${free_mb:-0}" -ge "$MIN_FREE_MB" ]; then ok "disk: ${free_mb} MB free for $d"
-  elif [ "${free_mb:-0}" -ge 700 ]; then warn "disk: only ${free_mb} MB free for $d" "free space: journalctl --vacuum-size=200M; apt-get clean; remove old releases in $RELEASES_DIR"
-  else fail "disk: ${free_mb} MB free for $d (need ${MIN_FREE_MB} MB)" "free space or grow the disk: journalctl --vacuum-size=200M; apt-get clean"; fi
+  elif [ "${free_mb:-0}" -ge 700 ]; then warn "disk: only ${free_mb} MB free for $d" "free space: journalctl --vacuum-size=200M; $( [ "$PKG" = dnf ] && echo "dnf clean all" || echo "apt-get clean"); remove old releases in $RELEASES_DIR"
+  else fail "disk: ${free_mb} MB free for $d (need ${MIN_FREE_MB} MB)" "free space or grow the disk: journalctl --vacuum-size=200M; $( [ "$PKG" = dnf ] && echo "dnf clean all" || echo "apt-get clean")"; fi
 done
 if command -v timedatectl >/dev/null && [ "$(timedatectl show -p NTPSynchronized --value 2>/dev/null)" = "yes" ]; then ok "clock is synchronised"
 else warn "clock sync not confirmed (sign-ins and HTTPS need a correct clock)" "timedatectl set-ntp true"; fi
@@ -77,7 +78,7 @@ else warn "clock sync not confirmed (sign-ins and HTTPS need a correct clock)" "
 section "Tools"
 for t in curl git ss runuser flock tar; do
   if command -v "$t" >/dev/null; then ok "$t"; else
-    if installed; then fail "$t is missing" "apt-get install -y curl git iproute2 util-linux tar"; else warn "$t is missing (install.sh installs it)"; fi
+    if installed; then fail "$t is missing" "$( [ "$PKG" = dnf ] && echo "dnf install -y curl git iproute util-linux tar" || echo "apt-get install -y curl git iproute2 util-linux tar")"; else warn "$t is missing (install.sh installs it)"; fi
   fi
 done
 if command -v node >/dev/null; then
@@ -86,7 +87,7 @@ if command -v node >/dev/null; then
   else
     if installed; then fail "Node.js $nv is older than $NODE_MIN" "sudo bash $HERE/install.sh (installs Node 22 from NodeSource)"; else warn "Node.js $nv is older than $NODE_MIN (install.sh installs Node 22)"; fi
   fi
-  command -v npm >/dev/null && ok "npm $(npm -v 2>/dev/null)" || fail "npm is missing" "apt-get install -y nodejs (NodeSource) or reinstall Node 22"
+  command -v npm >/dev/null && ok "npm $(npm -v 2>/dev/null)" || fail "npm is missing" "install npm for Node 22 ($( [ "$PKG" = dnf ] && echo "dnf install -y npm" || echo "apt-get install -y nodejs"))"
 else
   if installed; then fail "Node.js is missing" "sudo bash $HERE/install.sh"; else warn "Node.js is missing (install.sh installs Node 22)"; fi
 fi
@@ -111,7 +112,7 @@ probe https://api.github.com "GitHub API"
 probe https://api.anthropic.com "Anthropic API"
 probe https://claude.ai "Claude sign-in"
 probe https://registry.npmjs.org "npm registry"
-if ! command -v node >/dev/null || ! version_ge "$NODE_MIN" "$(node -p 'process.versions.node' 2>/dev/null || echo 0)"; then probe https://deb.nodesource.com "NodeSource (Node 22)"; fi
+if ! command -v node >/dev/null || ! version_ge "$NODE_MIN" "$(node -p 'process.versions.node' 2>/dev/null || echo 0)"; then [ "$PKG" = "apt" ] && probe https://deb.nodesource.com "NodeSource (Node 22)"; fi
 if [ -d "$SRC_DIR/.git" ]; then
   if timeout 25 git -C "$SRC_DIR" ls-remote --exit-code origin "refs/heads/$BRANCH" >/dev/null 2>&1; then ok "git can read $BRANCH from $(git -C "$SRC_DIR" remote get-url origin)"
   else fail "git cannot read $BRANCH from origin ($(git -C "$SRC_DIR" remote get-url origin 2>/dev/null))" "the deploy key must be added on GitHub (repo Settings > Deploy keys); test: git -C $SRC_DIR ls-remote origin"; fi
@@ -130,6 +131,14 @@ else
   elif echo "$l" | grep -qE '(0\.0\.0\.0|\[::\]|\*):'"$PORT"; then fail "port $PORT listens on all addresses" "AICOMMANDER_HOST must be 127.0.0.1 in $ENV_FILE"
   elif echo "$l" | grep -q '"node"'; then ok "Commander listens on 127.0.0.1:$PORT only"
   else fail "port $PORT is held by another program: $l" "stop it, or change PORT= in $DEPLOY_CONF and re-run install.sh"; fi
+fi
+if [ "$PROXY" = "cpanel" ]; then
+  for p in 80 443; do
+    l="$(listener "$p")"
+    if echo "$l" | grep -qE '"(httpd|apache2|litespeed|lshttpd|nginx)"'; then ok "port $p: the cPanel web server"
+    elif [ -z "$l" ]; then fail "nothing listens on port $p" "WHM > Restart Services > HTTP Server (Apache)"
+    else warn "port $p is held by $(echo "$l" | grep -o '"[^"]*"' | head -n1)"; fi
+  done
 fi
 if [ "$PROXY" = "caddy" ]; then
   for p in 80 443; do
@@ -155,7 +164,13 @@ else
     else warn "$DOMAIN -> $ips, but this server's addresses are: ${mine:-none}" "fine behind provider NAT; otherwise fix the A record"; fi
   fi
 fi
-if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q '^Status: active'; then
+if [ -x /usr/sbin/csf ] && csf -l >/dev/null 2>&1; then
+  ok "CSF firewall is active"
+  grep -qE "^TCP_IN *= *\"([^\"]*,)?$PORT(,|\")" /etc/csf/csf.conf 2>/dev/null && fail "CSF opens port $PORT to the outside" "remove $PORT from TCP_IN in /etc/csf/csf.conf, then csf -r"
+elif systemctl is-active --quiet firewalld 2>/dev/null; then
+  ok "firewalld is active"
+  firewall-cmd --list-ports 2>/dev/null | grep -qw "$PORT/tcp" && fail "firewalld opens port $PORT" "firewall-cmd --permanent --remove-port=$PORT/tcp && firewall-cmd --reload"
+elif command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q '^Status: active'; then
   ok "ufw firewall is active"
   rules="$(ufw status 2>/dev/null)"
   echo "$rules" | grep -qE "^$PORT(/tcp)?[[:space:]].*ALLOW" && fail "ufw allows port $PORT from outside" "ufw delete allow $PORT/tcp (only 80 and 443 should be open, plus SSH)"
@@ -163,7 +178,8 @@ if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q '^Status: activ
     for p in 80 443; do echo "$rules" | grep -qE "^($p(/tcp)?|.*(Caddy|WWW Full|Nginx Full|Apache Full))[[:space:]].*ALLOW" || fail "ufw does not allow port $p" "ufw allow $p/tcp"; done
   fi
 else
-  warn "no active host firewall (ufw)" "sudo bash $HERE/install.sh --setup-firewall (opens SSH, 80, 443 only), and open the same in the provider's panel"
+  if [ -d /usr/local/cpanel ]; then warn "no active host firewall" "WHM > ConfigServer Security & Firewall (or firewalld): allow only SSH, 80, 443 and the cPanel ports you use"
+  else warn "no active host firewall (ufw/firewalld)" "sudo bash $HERE/install.sh --domain ${DOMAIN:-ai.example.com} --setup-firewall (opens SSH, 80, 443 only), and open the same in the provider's panel"; fi
 fi
 
 section "Users and permissions"
@@ -175,7 +191,7 @@ else
     [ "$(id -u "$u")" -ne 0 ] || fail "user $u has uid 0" "recreate it as a normal system user"
     if id -nG "$u" | tr ' ' '\n' | grep -qxE 'sudo|wheel|admin|adm|root|docker|lxd'; then fail "user $u is in a privileged group ($(id -nG "$u"))" "gpasswd -d $u <group>"; else ok "user $u has no sudo/docker groups"; fi
     sh="$(getent passwd "$u" | cut -d: -f7)"
-    case "$sh" in */nologin|*/false) ok "user $u cannot log in ($sh)" ;; *) warn "user $u has login shell $sh" "usermod -s /usr/sbin/nologin $u" ;; esac
+    case "$sh" in */nologin|*/false) ok "user $u cannot log in ($sh)" ;; *) warn "user $u has login shell $sh" "usermod -s $NOLOGIN $u" ;; esac
   done
   if id "$SVC_USER" >/dev/null 2>&1 && id "$ADV_USER" >/dev/null 2>&1; then
     [ "$SVC_USER" != "$ADV_USER" ] && ok "advisor runs as its own user ($ADV_USER), apart from Commander ($SVC_USER)" || fail "advisor and Commander share one user" "set ADV_USER to a dedicated user"
@@ -256,14 +272,27 @@ else
     if systemctl is-active --quiet caddy; then ok "caddy is running"; else fail "caddy is not running" "systemctl restart caddy; journalctl -u caddy -n 50"; fi
     caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null 2>&1 && ok "Caddyfile is valid" || fail "Caddyfile does not validate" "caddy validate --config /etc/caddy/Caddyfile"
   fi
+  if [ "$PROXY" = "cpanel" ]; then
+    owner="$(cpanel_owner)"
+    if [ -z "$owner" ]; then fail "$DOMAIN is not a domain in cPanel" "cPanel > Domains > Create A New Domain > $DOMAIN, then Run AutoSSL"
+    elif [ -f "$(cpanel_include_dir ssl "$owner")/aicommander.conf" ]; then ok "Apache include for $DOMAIN (cPanel user $owner)"
+    else fail "Apache include for $DOMAIN is missing" "sudo bash $HERE/install.sh --domain $DOMAIN"; fi
+    mods="$(apachectl -M 2>/dev/null || httpd -M 2>/dev/null || true)"
+    for m in proxy_http_module headers_module rewrite_module; do
+      echo "$mods" | grep -q "$m" && ok "Apache module $m" || fail "Apache module $m is not loaded" "WHM > EasyApache 4 > Customize > Apache Modules: enable mod_${m%_module}, then Provision"
+    done
+    if command -v getenforce >/dev/null && [ "$(getenforce 2>/dev/null)" = "Enforcing" ]; then
+      [ "$(getsebool httpd_can_network_connect 2>/dev/null | awk '{print $3}')" = "on" ] && ok "SELinux lets Apache reach Commander" || fail "SELinux blocks Apache from reaching 127.0.0.1:$PORT" "setsebool -P httpd_can_network_connect 1"
+    fi
+  fi
   if health_local; then ok "health: http://127.0.0.1:$PORT/api/health"
   elif [ "$STAGE" = "post" ]; then fail "Commander does not answer on 127.0.0.1:$PORT" "journalctl -u $UNIT_SVC -n 80 --no-pager"
   else warn "Commander does not answer yet"; fi
-  if [ "$STAGE" = "post" ] && [ -n "$DOMAIN" ] && [ "$PROXY" = "caddy" ]; then
+  if [ "$STAGE" = "post" ] && [ -n "$DOMAIN" ] && [ "$PROXY" != "none" ]; then
     k=""; [ "$TLS_MODE" = "internal" ] && k="-k"
     code="$(curl -sS $k --noproxy '*' -o /dev/null -w '%{http_code}' --max-time 20 "https://$DOMAIN/api/health" 2>/dev/null || true)"
     if [ "$code" = "200" ]; then ok "https://$DOMAIN answers with a valid certificate"
-    else fail "https://$DOMAIN does not answer (${code:-no answer}); the certificate needs DNS and ports 80/443 open" "check the A record, open 80 and 443 in the provider firewall, then: journalctl -u caddy -n 50 --no-pager"; fi
+    else fail "https://$DOMAIN does not answer (${code:-no answer}); the certificate needs DNS and ports 80/443 open" "$( [ "$PROXY" = cpanel ] && echo "check the A record, and in cPanel > SSL/TLS Status that $DOMAIN has a valid AutoSSL certificate (Run AutoSSL); Apache log: /etc/apache2/logs/error_log" || echo "check the A record, open 80 and 443 in the provider firewall, then: journalctl -u caddy -n 50 --no-pager")"; fi
   fi
 fi
 
@@ -277,7 +306,7 @@ else
   case "$ADVISOR" in
     claude)
       if signed_in "$ADV_USER" "$ADV_HOME"; then ok "advisor ($ADV_USER) is signed in to Claude"
-      else todo "advisor ($ADV_USER) is not signed in to Claude" "sudo -u $ADV_USER -H claude auth login --claudeai   (or run without an advisor: install.sh --domain $DOMAIN --advisor off)"; fi ;;
+      else todo "advisor ($ADV_USER) is not signed in to Claude" "sudo -u $ADV_USER -H $CLAUDE auth login --claudeai   (or run without an advisor: install.sh --domain $DOMAIN --advisor off)"; fi ;;
     codex)
       if as_user "$ADV_USER" "$ADV_HOME" codex login status >/dev/null 2>&1; then ok "advisor ($ADV_USER) is signed in to Codex"
       else todo "advisor ($ADV_USER) is not signed in to Codex" "sudo -u $ADV_USER -H codex login --device-auth"; fi ;;
