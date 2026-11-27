@@ -1,3 +1,4 @@
+import { writeFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -54,14 +55,22 @@ describe("CodexAdvisor", () => {
     expect(unset.state).toBe("not_configured");
     expect(unset.reason).toMatch(/CODEX_ADVISOR_ISOLATION is not set.*read every file this OS user can read/);
     expect(CodexAdvisor.fromEnv({ CODEX_ADVISOR_WORKDIR: dir, CODEX_ADVISOR_ISOLATION: "yes" }).status()).toMatchObject({ state: "not_configured", reason: expect.stringContaining("unknown value") });
-    for (const mode of ["runner", "dedicated-user", "accept-host-reads"]) {
+    for (const mode of ["dedicated-user", "accept-host-reads"]) {
       expect(CodexAdvisor.fromEnv({ CODEX_ADVISOR_WORKDIR: dir, CODEX_ADVISOR_ISOLATION: mode }).status().state).toBe("ready");
     }
-    expect(codexIsolation({ CODEX_ADVISOR_ISOLATION: " runner " })).toEqual({ mode: "runner" });
+    // "runner" is only believed when the advisor's binary is the runner's client, not the real codex.
+    const client = path.join(dir, "advisor-codex");
+    const realCodex = path.join(dir, "codex");
+    writeFileSync(client, "");
+    writeFileSync(realCodex, "");
+    expect(CodexAdvisor.fromEnv({ CODEX_ADVISOR_WORKDIR: dir, CODEX_ADVISOR_ISOLATION: "runner", CODEX_ADVISOR_PATH: client }).status().state).toBe("ready");
+    expect(CodexAdvisor.fromEnv({ CODEX_ADVISOR_WORKDIR: dir, CODEX_ADVISOR_ISOLATION: "runner", CODEX_ADVISOR_PATH: realCodex }).status()).toMatchObject({ state: "not_configured", reason: expect.stringContaining("is not the advisor runner's client") });
+    expect(CodexAdvisor.fromEnv({ CODEX_ADVISOR_WORKDIR: dir, CODEX_ADVISOR_ISOLATION: "runner", CODEX_PATH: realCodex }).status().state).toBe("not_configured");
+    expect(codexIsolation({ CODEX_ADVISOR_ISOLATION: " runner ", CODEX_ADVISOR_PATH: "/usr/local/libexec/aicommander/advisor-codex" })).toEqual({ mode: "runner" });
     // The provider switch builds it through the same gate.
     const switched = advisorFor({ providerId: "codex", model: null }, { CODEX_ADVISOR_WORKDIR: dir });
     expect(typeof switched !== "string" && switched.status()).toMatchObject({ state: "not_configured", reason: expect.stringContaining("CODEX_ADVISOR_ISOLATION") });
-    const allowed = advisorFor({ providerId: "codex", model: null }, { CODEX_ADVISOR_WORKDIR: dir, CODEX_ADVISOR_ISOLATION: "runner" });
+    const allowed = advisorFor({ providerId: "codex", model: null }, { CODEX_ADVISOR_WORKDIR: dir, CODEX_ADVISOR_ISOLATION: "dedicated-user" });
     expect(typeof allowed !== "string" && allowed.status().state).toBe("ready");
   });
 

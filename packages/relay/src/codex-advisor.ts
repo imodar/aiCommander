@@ -46,6 +46,8 @@ export interface CodexAdvisorConfig {
 }
 
 export const CODEX_ISOLATION_MODES = ["runner", "dedicated-user", "accept-host-reads"] as const;
+/** The wrapper the Docker image installs (deploy/server/advisor-codex): it only talks to the runner socket. */
+const RUNNER_CLIENT = "advisor-codex";
 export type CodexIsolation = (typeof CODEX_ISOLATION_MODES)[number];
 
 /**
@@ -54,12 +56,20 @@ export type CodexIsolation = (typeof CODEX_ISOLATION_MODES)[number];
  * operator has said how that is contained (CODEX_ADVISOR_ISOLATION):
  *   runner             it runs through the advisor runner (deploy/compose.yaml), as a separate
  *                      user in a separate container that holds nothing but its own sign-in;
- *   dedicated-user     Commander itself runs as an OS user made for it, with nothing else readable;
+ *   dedicated-user     Commander itself runs as an OS user made for it, with nothing else readable
+ *                      (the operator's word: it cannot be checked from here, and readiness says so);
  *   accept-host-reads  the owner accepts that the advisor can read this user's files.
  * Unset or anything else: the advisor reports "not configured" and says why. It never just runs.
  */
 export function codexIsolation(env: NodeJS.ProcessEnv = process.env): { mode: CodexIsolation } | { reason: string } {
   const v = (env.CODEX_ADVISOR_ISOLATION ?? "").trim();
+  if (v === "runner") {
+    // "runner" is only true when the advisor's binary is the runner's client; with the real codex
+    // behind it, the word alone would let it run on the host unnoticed.
+    const client = env.CODEX_ADVISOR_PATH ?? "";
+    if (path.basename(client) !== RUNNER_CLIENT) return { reason: `CODEX_ADVISOR_ISOLATION is runner, but CODEX_ADVISOR_PATH is not the advisor runner's client (${RUNNER_CLIENT}, see deploy/compose.yaml), so the Codex advisor would run on this host` };
+    return { mode: "runner" };
+  }
   if ((CODEX_ISOLATION_MODES as readonly string[]).includes(v)) return { mode: v as CodexIsolation };
   return {
     reason: `${v ? "CODEX_ADVISOR_ISOLATION has an unknown value" : "CODEX_ADVISOR_ISOLATION is not set"}: Codex's read-only sandbox can still read every file this OS user can read. Run it through the advisor runner (runner), run Commander as a user made for it (dedicated-user), or accept that (accept-host-reads)`,

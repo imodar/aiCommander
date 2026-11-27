@@ -62,7 +62,7 @@ Set these through the deployment's secret store. Never put them in the repositor
 | `CODEX_ADVISOR_WORKDIR` | yes (Codex) | Read-only working directory for the advisor |
 | `CODEX_PATH` | no | Owner's `codex` binary; defaults to the SDK's bundled CLI |
 | `CODEX_ADVISOR_PATH` | no | Binary for the advisor only; wins over `CODEX_PATH` (Docker sets it to the advisor runner wrapper) |
-| `CODEX_ADVISOR_ISOLATION` | yes (Codex) | How the Codex advisor's host reads are contained: `runner` (the advisor runner, set in the Docker image), `dedicated-user` (Commander runs as an OS user made for it) or `accept-host-reads` (the owner accepts that it can read this user's files). Unset or unknown: the Codex advisor reports "not configured" and does not run |
+| `CODEX_ADVISOR_ISOLATION` | yes (Codex) | How the Codex advisor's host reads are contained: `runner` (the advisor runner, set in the Docker image; only accepted when `CODEX_ADVISOR_PATH` is the runner's client `advisor-codex`), `dedicated-user` (Commander runs as an OS user made for it; taken on the operator's word and shown as such in readiness) or `accept-host-reads` (the owner accepts that it can read this user's files). Unset or unknown: the Codex advisor reports "not configured" and does not run |
 | `CLAUDE_ADVISOR_PATH` | no | Same for the Claude advisor; wins over `CLAUDE_PATH` |
 | `CODEX_ADVISOR_MODEL` | no | Defaults to the CLI's configured model |
 | `COMMANDER_ADVISOR` | no | Smoke script only (`packages/relay/scripts/smoke.ts`): `codex` (default) or `openai`. The server uses `AICOMMANDER_ADVISOR` (below) |
@@ -208,8 +208,18 @@ everything it already knows. Rules:
 - It runs under the project's access like any other request: read-only unless work mode is on.
 - Setting or clearing the id changes the session terms, so a Commander conversation that began
   under the other setting gets the context brief instead of being moved silently.
-- Close that session in the terminal first. A terminal that still has it open does not see
-  Commander's turns, and the two copies drift apart.
+- Close that session in the terminal first, and do not use it there while Commander continues it.
+  A terminal that still has it open does not see Commander's turns, and the two copies drift apart.
+- One writer at a time: every conversation of a project that continues the same session takes its
+  turn, so two requests never append to its transcript at once.
+- If the CLI answers from a different session id than the one named (a fork), the run is reported
+  as failed and nothing is bound to that session; its text is kept for the owner to read.
+- The whole earlier conversation of that session becomes context for the run, and its answers go
+  to the advisor (and so to the advisor's provider). Do not hand over a session that holds things
+  the advisor should not see.
+- The CLI finds a session by id wherever it was started (checked against 2.1.332: an id from
+  another folder was continued in this one). Commander cannot tell which folder a session came
+  from, so the owner names a session that belongs to this project.
 Verified with the real CLI 2.1.332: a session started by hand with a codeword was continued by id
 with the same session id, and it recalled the codeword; an id that does not exist gave
 "No conversation found with session ID".

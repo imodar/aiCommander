@@ -213,4 +213,34 @@ describe("Relay: project work location", () => {
     expect((await store.listMessages(projectId, sessionId)).find((m) => m.kind === "instruction")!.deliveryState).toBe("failed");
     expect(await texts("system")).toEqual([]);
   });
+
+  it("lets one request at a time into the same existing session, across the project's conversations", async () => {
+    const SID = "0f3c1a2b-1111-4222-8333-444455556666";
+    const place: { workspace: RunWorkspace; key: string } = { workspace: { kind: "local", path: "/srv/a", access: "read", allowedCommands: [], existingSession: { sessionId: SID } }, key: "local-existing-read" };
+    const second = (await store.openSession(projectId, { title: "Other chat", participants: [owner, ACTORS.advisor, ACTORS.orchestrator] }, owner)).id;
+    let inside = 0;
+    let most = 0;
+    let runs = 0;
+    const p = parties();
+    const orchestrator: Orchestrator = {
+      runtime: "claude-code",
+      status: () => ready("claude-code"),
+      async run(req: OrchestratorRequest) {
+        most = Math.max(most, ++inside);
+        runs++;
+        await new Promise((r) => setTimeout(r, 30));
+        inside--;
+        return { ok: true, text: "done", nativeSessionId: SID, toolUses: [], ...(req.resumeNativeSessionId ? {} : { continuedExisting: true }) };
+      },
+    };
+    const relay = new Relay(store, p.advisor, orchestrator, { workspaceFor: async () => place });
+    const out = await Promise.all([relay.submit(projectId, sessionId, owner, "one"), relay.submit(projectId, second, owner, "two")]);
+    expect(out.map((o) => o.status)).toEqual(["answered", "answered"]);
+    expect(runs).toBe(2);
+    expect(most).toBe(1);
+    // A failed run lets the next one in.
+    const failing: Orchestrator = { ...orchestrator, run: async () => { throw new Error("boom"); } };
+    const relay2 = new Relay(store, p.advisor, failing, { workspaceFor: async () => place });
+    await Promise.all([relay2.submit(projectId, sessionId, owner, "three"), relay2.submit(projectId, second, owner, "four")]);
+  });
 });

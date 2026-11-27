@@ -188,7 +188,7 @@ function WorkLocation({ projectId }: { projectId: string }) {
               <input dir="ltr" maxLength={64} spellCheck={false} className={`${fieldClass} font-mono`} value={sessionId} onChange={(e) => (setSessionId(e.target.value.trim()), changed())} placeholder="0f3c1a2b-1111-2222-3333-444455556666" aria-describedby="existing-session-help" />
             </Field>
             <p id="existing-session-help" className="font-label text-label-sm text-on-surface-variant">
-              Leave empty and Commander starts its own session in that folder. To hand it the orchestrator you already work with in a terminal there, paste that session's id (type <span className="font-mono" dir="ltr">/status</span> in it to see the id). Commander then continues that conversation, with everything it already knows. If the session cannot be found, the request fails; a new one is never started in its place. Close it in the terminal first: two copies open at once drift apart.
+              Leave empty and Commander starts its own session in that folder. To hand it the orchestrator you already work with in a terminal, paste that session's id (type <span className="font-mono" dir="ltr">/status</span> in it to see the id). Commander then continues that conversation in this work location, with everything it already knows, so everything said in that session becomes visible to the advisor. Use a session that belongs to this project: the id is followed wherever it was started. If the session cannot be found, the request fails; a new one is never started in its place. Close it in the terminal first: two copies open at once drift apart.
             </p>
           </div>
         )}

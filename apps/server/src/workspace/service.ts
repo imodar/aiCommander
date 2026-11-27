@@ -195,7 +195,7 @@ export class WorkspaceService {
       // Whether the session to continue exists is the CLI's own knowledge: it is found out on the first
       // request, which fails plainly (and starts nothing else) when it does not.
       if (w?.existingSession && steps.length > 0 && steps.every((s) => s.ok)) {
-        steps.push({ name: "Existing session", ok: true, detail: `${describeSession(w.existingSession).trim()} This is checked on the first request: if that session is not there, the request fails and no new session is started in its place.` });
+        steps.push({ name: "Existing session", ok: true, detail: `${describeSession(w.existingSession).trim()} This is checked on the first request: if that session cannot be continued, the request fails and no new session is started in its place.` });
       }
       return { ok: steps.length > 0 && steps.every((s) => s.ok), checkedAt: nowTimestamp(new Date(this.now())), steps };
     };

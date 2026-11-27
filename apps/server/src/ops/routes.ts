@@ -155,6 +155,7 @@ export function registerOps(app: FastifyInstance, ctx: AppContext, deps: OpsDeps
       backupRoot: recovery.opts.backupRoot,
       orchestratorWrites: ctx.config.orchestratorWrites ?? false,
       codexHostReads: process.env.CODEX_ADVISOR_ISOLATION === "accept-host-reads",
+      codexDedicatedUser: process.env.CODEX_ADVISOR_ISOLATION === "dedicated-user",
     });
     return observed([...alerts, ...ready], "filestore");
   });

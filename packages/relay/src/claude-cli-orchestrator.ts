@@ -237,8 +237,16 @@ export class ClaudeCliOrchestrator implements Orchestrator {
     if (ws.existingSession && !SESSION_ID.test(ws.existingSession.sessionId)) return fail("the existing session id set for this project is not valid");
     // Continuing the owner's existing session: a failure is reported as that, and nothing else is started.
     const continuing = !req.resumeNativeSessionId && !!ws.existingSession;
-    const mark = (r: OrchestratorResult): OrchestratorResult =>
-      !continuing ? r : r.ok && r.nativeSessionId?.toLowerCase() === ws.existingSession!.sessionId.toLowerCase() ? { ...r, continuedExisting: true } : r.ok ? r : { ...r, error: `could not continue the project's existing Claude Code session (${r.error ?? "unknown error"}); no new session was started in its place` };
+    const mark = (r: OrchestratorResult): OrchestratorResult => {
+      if (!continuing) return r;
+      if (!r.ok) return { ...r, error: `could not continue the project's existing Claude Code session (${r.error ?? "unknown error"}); no new session was started in its place` };
+      if (r.nativeSessionId?.toLowerCase() === ws.existingSession!.sessionId.toLowerCase()) return { ...r, continuedExisting: true };
+      // The CLI answered from another session than the one asked for (a fork, or an id it resolved
+      // differently). That is not the owner's session: the run does not count, and its session id is
+      // dropped so nothing binds to it. Whatever it wrote is kept as text for the owner to see.
+      const got = r.nativeSessionId && SESSION_ID.test(r.nativeSessionId) ? ` (${r.nativeSessionId.slice(0, 8)})` : "";
+      return { ...r, ok: false, nativeSessionId: null, error: `the CLI answered from a different session${got} than the project's existing one, so this is not counted as continuing it and nothing is bound to it${ws.access === "write" ? "; in work mode it may already have changed files" : ""}` };
+    };
     const tools = this.toolsFor(ws);
     const agents = this.cfg.tools.length ? subagents(req.agents, tools) : {};
     const hasAgents = Object.keys(agents).length > 0;

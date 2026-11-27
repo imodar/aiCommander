@@ -126,6 +126,8 @@ const refLabel = (m: Message, system: string) => m.resourceRefs.find((r) => r.sy
 export class Relay {
   private readonly running = new Map<SessionId, AbortController>();
   private readonly phase = new Map<SessionId, RelayPhase>();
+  /** Tail of the queue of runs per continued existing session (`<project>:<session id>`). */
+  private readonly existingSessionRuns = new Map<string, Promise<void>>();
   private readonly historyTurns: number;
   private readonly requestTimeoutMs: number;
   private readonly projectAgents: RelayOptions["projectAgents"];
@@ -364,12 +366,16 @@ export class Relay {
     const agents = (await this.projectAgents?.(projectId).catch(() => undefined)) ?? {};
     let res: OrchestratorResult;
     this.phase.set(sessionId, "orchestrator");
+    // One CLI transcript, one writer: every conversation of a project that continues the same existing
+    // session takes its turn, so two requests never append to it at once.
+    const release = place?.workspace.existingSession ? await this.existingSessionTurn(`${projectId}:${place.workspace.existingSession.sessionId}`) : undefined;
     try {
       res = await orchestrator.run({ prompt: question, resumeNativeSessionId: binding?.nativeSessionId, signal, ...(place ? { workspace: place.workspace } : {}), ...(Object.keys(agents).length ? { agents } : {}) });
     } catch (e) {
       // An adapter that throws (for example while preparing its config dir) is a failed run, not a stuck one.
       res = { ok: false, text: "", nativeSessionId: null, error: `orchestrator failed: ${e instanceof Error ? redactError(e.message) : "unknown error"}`, toolUses: [] };
     } finally {
+      release?.();
       if (this.running.has(sessionId)) this.phase.set(sessionId, "advisor");
     }
     await this.complete(projectId, op.operationId, res.ok ? "succeeded" : "failed", res.error);
@@ -408,6 +414,20 @@ export class Relay {
       if (!isStoreError(e) || e.code !== "CONFLICT" || !input.correlationId) throw e;
       return (await this.store.appendMessage(projectId, sessionId, { ...input, kind: "status" })).message;
     }
+  }
+
+  /** Waits for the previous run on the same existing session, then returns the function that lets the next one in. */
+  private async existingSessionTurn(key: string): Promise<() => void> {
+    const before = this.existingSessionRuns.get(key) ?? Promise.resolve();
+    let release!: () => void;
+    const mine = new Promise<void>((r) => (release = r));
+    const tail = before.then(() => mine);
+    this.existingSessionRuns.set(key, tail);
+    await before;
+    return () => {
+      release();
+      if (this.existingSessionRuns.get(key) === tail) this.existingSessionRuns.delete(key);
+    };
   }
 
   /** Atomic dispatch authorization: one operation intent per hop, keyed by the hop's message id. */

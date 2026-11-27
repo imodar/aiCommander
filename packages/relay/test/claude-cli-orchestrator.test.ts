@@ -365,11 +365,14 @@ describe("ClaudeCliOrchestrator: project work locations", () => {
     expect(own.continuedExisting).toBeUndefined();
     expect(g.calls[0]!.args[g.calls[0]!.args.indexOf("--resume") + 1]).toBe("cli-sess-1");
 
-    // The CLI answered from some other session: that is not claimed to be the existing one.
+    // The CLI answered from some other session (a fork): that is a failure, never a quiet new session.
+    // Its id is dropped so nothing binds to it; its text is kept.
     const h = fakeSpawn(lines("9999aaaa-1111-4222-8333-444455556666"));
     const other = await new ClaudeCliOrchestrator({ workdirOptional: true }, h.spawnFn).run({ prompt: "hi", signal: sig(), workspace: ws });
-    expect(other.ok).toBe(true);
+    expect(other).toMatchObject({ ok: false, nativeSessionId: null, text: "I remember", error: "the CLI answered from a different session (9999aaaa) than the project's existing one, so this is not counted as continuing it and nothing is bound to it" });
     expect(other.continuedExisting).toBeUndefined();
+    const forkedInWorkMode = await new ClaudeCliOrchestrator({ workdirOptional: true }, fakeSpawn(lines("9999aaaa-1111-4222-8333-444455556666")).spawnFn).run({ prompt: "hi", signal: sig(), workspace: { ...ws, access: "write" } });
+    expect(forkedInWorkMode.error).toContain("in work mode it may already have changed files");
 
     // The session is not there: the run fails and says so. One process was started, no second attempt.
     const m = fakeSpawn([], { code: 1, stderr: `No conversation found with session ID: ${SID}\n` });

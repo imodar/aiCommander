@@ -253,6 +253,8 @@ export interface ReadinessInputs {
   orchestratorWrites?: boolean;
   /** CODEX_ADVISOR_ISOLATION=accept-host-reads: the owner accepted that a Codex advisor can read this user's files. */
   codexHostReads?: boolean;
+  /** CODEX_ADVISOR_ISOLATION=dedicated-user: declared by the operator, not something Commander can check. */
+  codexDedicatedUser?: boolean;
 }
 
 const isLoopback = (host: string) => /^(127\.\d+\.\d+\.\d+|::1|localhost)$/.test(host);
@@ -285,6 +287,9 @@ export function readinessAlerts(i: ReadinessInputs): SecurityAlert[] {
   }
   if (i.codexHostReads) {
     add("codex-host-reads", local ? "info" : "warning", "A Codex advisor may read this user's files", "CODEX_ADVISOR_ISOLATION is accept-host-reads. Codex's read-only sandbox blocks writes and network, not reads, so a Codex advisor can read anything the OS user running Commander can. On a server, run it through the advisor runner or run Commander as a user made for it.");
+  }
+  if (i.codexDedicatedUser) {
+    add("codex-dedicated-user", "info", "Codex advisor isolation is declared, not checked", "CODEX_ADVISOR_ISOLATION is dedicated-user. Commander takes the operator's word that it runs as an OS user with nothing else to read; it cannot verify that.");
   }
   if (!local && i.trustProxy === false) {
     add("proxy", "warning", "Listening on another address without proxy settings", `Commander listens on ${i.host} and AICOMMANDER_TRUST_PROXY is off. Behind a reverse proxy, every client then shares one address for sign-in limits and audit. Set it to the proxy hop count.`);

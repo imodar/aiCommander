@@ -343,5 +343,7 @@ describe("production readiness checks", () => {
     // An accepted Codex host read is shown for what it is: a note on localhost, a warning on a server.
     expect(readinessAlerts({ ...base, codexHostReads: true })).toMatchObject([{ id: "ready.codex-host-reads", severity: "info" }]);
     expect(readinessAlerts({ ...base, host: "0.0.0.0", trustProxy: 1, codexHostReads: true }).find((a) => a.id === "ready.codex-host-reads")?.severity).toBe("warning");
+    // A declared isolation that cannot be checked is shown as declared.
+    expect(readinessAlerts({ ...base, codexDedicatedUser: true })).toMatchObject([{ id: "ready.codex-dedicated-user", severity: "info" }]);
   });
 });
