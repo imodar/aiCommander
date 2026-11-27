@@ -53,6 +53,7 @@ if [ "$(realpath "$REPO_ROOT")" != "$(realpath -m "$SRC_DIR")" ]; then
   say "moving the checkout to $SRC_DIR"
   mkdir -p "$APP_ROOT"
   mv "$REPO_ROOT" "$SRC_DIR"
+  chown -R root:root "$SRC_DIR"   # root runs these scripts: nobody else may edit them
   exec bash "$SRC_DIR/deploy/host/install.sh" "${ARGS[@]}"
 fi
 
@@ -90,10 +91,11 @@ else
   fi
   if [ "$SETUP_FW" = 1 ]; then
     apt-get install -y -qq ufw >/dev/null
-    ssh_port="$(sshd -T 2>/dev/null | awk '/^port / {print $2; exit}')"
-    ssh_port="${ssh_port:-22}"
-    say "firewall: allowing SSH ($ssh_port), 80 and 443 only"
-    ufw allow "$ssh_port/tcp" >/dev/null
+    # Every port sshd (or its socket unit) listens on, plus what sshd -T says; 22 if none found.
+    ssh_ports="$( { ss -Hltnp 2>/dev/null | awk '/"sshd"/ {n=split($4,a,":"); print a[n]}'; systemctl show ssh.socket -p Listen --value 2>/dev/null | grep -oE '[0-9]+ \(Stream\)' | grep -oE '^[0-9]+'; sshd -T 2>/dev/null | awk '/^port / {print $2}'; } | sort -un | tr '\n' ' ' || true)"
+    [ -n "${ssh_ports// /}" ] || ssh_ports=22
+    say "firewall: allowing SSH ($ssh_ports), 80 and 443 only"
+    for p in $ssh_ports; do ufw allow "$p/tcp" >/dev/null; done
     ufw allow 80/tcp >/dev/null
     ufw allow 443/tcp >/dev/null
     ufw default deny incoming >/dev/null
@@ -109,6 +111,7 @@ else
   install -d -m 700 -o "$SVC_USER" -g "$SVC_USER" "$STATE_DIR" "$DATA_DIR" "$SECRETS_DIR" \
     "$STATE_DIR/orchestrator-work" "$STATE_DIR/advisor-cwd" "$STATE_DIR/workspaces"
   install -d -m 700 -o "$ADV_USER" -g "$ADV_USER" "$ADV_HOME" "$ADV_HOME/work"
+  chown -R root:root "$SRC_DIR"
   install -d -m 755 "$APP_ROOT" "$RELEASES_DIR"
   install -d -m 700 "$APP_ROOT/pre-update"
   if [ -z "$(ls -A "$DATA_DIR")" ]; then say "data folder is empty: Commander starts with no projects (no demo data)"; fi

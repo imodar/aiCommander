@@ -56,6 +56,44 @@ prev="$(readlink -f "$CURRENT" 2>/dev/null || true)"
 target="$(git -C "$SRC_DIR" rev-parse HEAD)"
 dir="$(build_release "$target")" || die "the build of ${target:0:7} failed (output above). The running version was not touched."
 
+# Everything that can fail on config goes before the stop, so the running version stays up.
+need_kb=$(( $(du -sk "$DATA_DIR" "$SECRETS_DIR" 2>/dev/null | awk '{s+=$1} END {print s+0}') + 200000 ))
+free_kb=$(df -Pk "$APP_ROOT" | awk 'NR==2 {print $4}')
+if [ "$SNAPSHOT" = 1 ] && [ "${free_kb:-0}" -lt "$need_kb" ]; then
+  die "not enough disk for the snapshot (need ~$((need_kb / 1024)) MB, free $((free_kb / 1024)) MB). Free space, or run with --no-snapshot. Nothing was changed."
+fi
+[ "$SNAPSHOT" = 0 ] && say "no snapshot (--no-snapshot): a failed update cannot restore data from just before it"
+write_system_files
+[ "$PROXY" = "caddy" ] && write_caddyfile
+
+snap=""
+rolled_back=0
+rollback() { # switch back to $prev and start it
+  trap - ERR
+  [ "$rolled_back" = 1 ] && return 0
+  rolled_back=1
+  printf '%sThe update did not come up healthy. Switching back.%s\n' "$C_RED" "$C_OFF" >&2
+  journalctl -u "$UNIT_SVC" -n 15 --no-pager -o cat >&2 || true
+  if [ -n "$prev" ] && [ -d "$prev" ]; then
+    systemctl stop "$UNIT_SVC" || true
+    activate_release "$prev" || true
+    # The crash loop may have hit systemd's start limit; clear it before starting the old release.
+    systemctl reset-failed "$UNIT_SVC" 2>/dev/null || true
+    systemctl restart "$UNIT_ADV" || true
+    systemctl start "$UNIT_SVC" || true
+    if wait_healthy 60; then say "rolled back to $(basename "$prev"); Commander runs the previous version"
+    else say "the previous version does not start either: journalctl -u $UNIT_SVC -n 80"; fi
+  else
+    systemctl start "$UNIT_SVC" || true
+  fi
+  if [ -n "$snap" ] && [ -f "$snap/data.tar.gz" ]; then
+    say "data from just before the update: $snap. If the old version misreads data the new one changed, restore it:"
+    say "  systemctl stop $UNIT_SVC && mv $DATA_DIR $DATA_DIR.failed-\$(date +%s) && tar -C $STATE_DIR -xzf $snap/data.tar.gz && systemctl start $UNIT_SVC"
+  fi
+}
+# Any failure after the stop (disk full during the snapshot, a failed restart...) rolls back too.
+trap 'rollback; die "update to ${target:0:7} failed and was rolled back"' ERR
+
 say "stopping Commander"
 systemctl stop "$UNIT_SVC"
 if [ "$SNAPSHOT" = 1 ]; then
@@ -70,31 +108,15 @@ if [ "$SNAPSHOT" = 1 ]; then
 fi
 
 activate_release "$dir"
-write_system_files
-[ "$PROXY" = "caddy" ] && write_caddyfile
 systemctl restart "$UNIT_ADV"
 systemctl start "$UNIT_SVC"
 
 if ! wait_healthy 60; then
-  printf '%sThe new release did not become healthy. Switching back.%s\n' "$C_RED" "$C_OFF" >&2
-  journalctl -u "$UNIT_SVC" -n 15 --no-pager -o cat >&2 || true
-  if [ -n "$prev" ] && [ -d "$prev" ]; then
-    systemctl stop "$UNIT_SVC" || true
-    activate_release "$prev"
-    write_system_files
-    # The crash loop may have hit systemd's start limit; clear it before starting the old release.
-    systemctl reset-failed "$UNIT_SVC" 2>/dev/null || true
-    systemctl restart "$UNIT_ADV" || true
-    systemctl start "$UNIT_SVC" || true
-    if wait_healthy 60; then
-      say "rolled back to $(basename "$prev"); Commander runs the previous version"
-    else
-      say "the previous version does not start either: journalctl -u $UNIT_SVC -n 80"
-    fi
-    [ "$SNAPSHOT" = 1 ] && say "data from just before the update: $snap (restore: stop the service, move $DATA_DIR aside, tar -C $STATE_DIR -xzf $snap/data.tar.gz)"
-  fi
+  rollback
+  rm -rf "$dir"
   die "update to ${target:0:7} failed and was rolled back"
 fi
+trap - ERR
 prune_releases
 
 say "checking everything after the update"

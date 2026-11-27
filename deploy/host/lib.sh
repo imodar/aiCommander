@@ -21,6 +21,7 @@ CLAUDE_CODE_VERSION="2.1.332"
 CODEX_VERSION="0.172.0"
 NODE_MIN="22.12.0"
 MIN_FREE_MB=2048
+umask 022   # releases and system files must be readable by the service users
 # shellcheck disable=SC1090
 [ -r "$DEPLOY_CONF" ] && . "$DEPLOY_CONF"
 
@@ -82,18 +83,18 @@ build_release() {
   sha="$(git -C "$SRC_DIR" rev-parse "$1")" || return 1
   id="$(date -u +%Y%m%d-%H%M%S)-${sha:0:7}"
   dir="$RELEASES_DIR/$id"
-  mkdir -p "$dir"
+  mkdir -p "$dir" || return 1
   say "building release $id" >&2
   if ! git -C "$SRC_DIR" archive "$sha" | tar -x -C "$dir"; then rm -rf "$dir"; return 1; fi
-  if ! (cd "$dir" && npm ci --no-audit --no-fund --loglevel=error >&2 && npm run -s build:web >&2); then
+  if ! (cd "$dir" && export NODE_OPTIONS=--max-old-space-size=1536 && npm ci --no-audit --no-fund --loglevel=error >&2 && npm run -s build:web >&2); then
     rm -rf "$dir"; return 1
   fi
   if [ "${WITH_TESTS:-0}" = 1 ]; then
     say "running the checks (typecheck + tests)" >&2
     if ! (cd "$dir" && npm run -s check >&2); then rm -rf "$dir"; return 1; fi
   fi
-  echo "$sha" > "$dir/.release-sha"
-  chown -R root:root "$dir" && chmod -R go-w "$dir"
+  echo "$sha" > "$dir/.release-sha" || { rm -rf "$dir"; return 1; }
+  { chown -R root:root "$dir" && chmod -R u+rwX,go+rX,go-w "$dir"; } || { rm -rf "$dir"; return 1; }
   echo "$dir"
 }
 
@@ -265,13 +266,13 @@ $DOMAIN {
     fi
   fi
   {
-    echo "$marker (install.sh / update.sh rewrite this file)."
+    echo "$marker (install.sh / update.sh rewrite this file: edits here are lost on the next update)."
     if [ -n "${ACME_EMAIL:-}" ]; then printf '{\n\temail %s\n}\n\n' "$ACME_EMAIL"; fi
     cat <<CADDY
 $DOMAIN {
 	encode zstd gzip
 	header {
-		Strict-Transport-Security "max-age=31536000"
+$( [ "$TLS_MODE" = "internal" ] || printf '\t\tStrict-Transport-Security "max-age=31536000"' )
 		X-Content-Type-Options "nosniff"
 		X-Frame-Options "DENY"
 		Referrer-Policy "no-referrer"

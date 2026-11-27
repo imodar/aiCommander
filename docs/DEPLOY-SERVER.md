@@ -86,7 +86,12 @@ sudo bash /opt/aicommander/src/deploy/host/update.sh
 
 `--with-tests` also runs the repository's typecheck and tests on the new release before switching.
 `--force` rebuilds even when nothing changed. If the new release does not start healthy, the script
-switches back by itself and prints the snapshot taken just before, with the restore command.
+switches back by itself and prints the snapshot taken just before, with the restore command. The
+switch back does not restore data by itself: if the failed release already changed data in a way the
+previous one cannot read, run the printed restore command.
+
+`/etc/caddy/Caddyfile` is rewritten on every install and update. To serve other sites on this server,
+install with `--proxy none` and run your own proxy config instead.
 
 ## Common tasks
 

@@ -60,9 +60,10 @@ else
 fi
 mem_mb=$(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo 2>/dev/null || echo 0)
 swap_mb=$(awk '/SwapTotal/ {print int($2/1024)}' /proc/meminfo 2>/dev/null || echo 0)
-if [ "$mem_mb" -ge 1900 ]; then ok "memory: ${mem_mb} MB"
-elif [ $((mem_mb + swap_mb)) -ge 1900 ]; then warn "memory: ${mem_mb} MB RAM + ${swap_mb} MB swap (builds are slow)" "2 GB RAM or more is better"
-else fail "memory: ${mem_mb} MB RAM + ${swap_mb} MB swap is too little to build" "add swap: fallocate -l 2G /swapfile && chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile && echo '/swapfile none swap sw 0 0' >> /etc/fstab"; fi
+swapfix="fallocate -l 2G /swapfile && chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile && echo '/swapfile none swap sw 0 0' >> /etc/fstab"
+if [ $((mem_mb + swap_mb)) -lt 1900 ]; then fail "memory: ${mem_mb} MB RAM + ${swap_mb} MB swap is too little to build" "add swap: $swapfix"
+elif [ "$mem_mb" -lt 3900 ] && [ "$swap_mb" -eq 0 ]; then warn "memory: ${mem_mb} MB RAM and no swap: a build next to the running service may run out of memory" "add swap: $swapfix"
+else ok "memory: ${mem_mb} MB RAM, ${swap_mb} MB swap"; fi
 for d in "$APP_ROOT" "$STATE_DIR"; do
   p="$d"; while [ ! -e "$p" ]; do p="$(dirname "$p")"; done
   free_mb=$(df -Pm "$p" | awk 'NR==2 {print $4}')
@@ -211,6 +212,7 @@ if ! installed; then
   ok "skipped before install"
 else
   if [ -d "$SRC_DIR/.git" ]; then
+    [ "$(stat -c %U "$SRC_DIR")" = "root" ] && ok "checkout is owned by root" || fail "$SRC_DIR is owned by $(stat -c %U "$SRC_DIR"): that user could change what root runs" "chown -R root:root $SRC_DIR"
     b="$(git -C "$SRC_DIR" rev-parse --abbrev-ref HEAD 2>/dev/null)"
     [ "$b" = "$BRANCH" ] && ok "checkout $SRC_DIR is on $BRANCH" || fail "checkout $SRC_DIR is on '$b', not $BRANCH" "git -C $SRC_DIR checkout $BRANCH"
     if [ -z "$(git -C "$SRC_DIR" status --porcelain --untracked-files=no 2>/dev/null)" ]; then ok "checkout has no local edits"
