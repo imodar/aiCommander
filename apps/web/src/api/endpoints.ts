@@ -1,4 +1,16 @@
 import type {
+  AddSshServerRequest,
+  BrowseRequest,
+  BrowseResult,
+  CodeActionRequest,
+  CodeActionResult,
+  CodeStatus,
+  ContainerLink,
+  HostKeyScan,
+  ProjectContainersView,
+  SshServer,
+  SshServerCheck,
+  SshServersView,
   Account,
   AccountsView,
   CreateAccountRequest,
@@ -90,6 +102,20 @@ export const api = {
   workspace: (pid: string, signal?: AbortSignal) => getObserved<WorkspaceView>(`/api/projects/${seg(pid)}/workspace`, signal),
   setWorkspace: (pid: string, body: SetWorkspaceRequest) => put<WorkspaceView>(`/api/projects/${seg(pid)}/workspace`, body).then((r) => r.data),
   testWorkspace: (pid: string) => post<WorkspaceTestResult>(`/api/projects/${seg(pid)}/workspace/test`).then((r) => r.data),
+  /** Is the code in the work location, and clone it there (first time) or pull --ff-only. */
+  codeStatus: (pid: string, signal?: AbortSignal) => get<CodeStatus>(`/api/projects/${seg(pid)}/workspace/code`, signal),
+  codeAction: (pid: string, body: CodeActionRequest) => post<CodeActionResult>(`/api/projects/${seg(pid)}/workspace/code`, body).then((r) => r.data),
+  /** Docker containers on every known server, with this project's links and suggestions. */
+  projectContainers: (pid: string, signal?: AbortSignal) => get<ProjectContainersView>(`/api/projects/${seg(pid)}/containers`, signal),
+  setProjectContainers: (pid: string, links: ContainerLink[]) => put<ProjectContainersView>(`/api/projects/${seg(pid)}/containers`, { links }).then((r) => r.data),
+  /** Project servers over SSH (owner only). */
+  sshServers: (signal?: AbortSignal) => get<SshServersView>("/api/servers/ssh", signal),
+  createSshKey: () => post<SshServersView>("/api/servers/ssh/key").then((r) => r.data),
+  scanSshHost: (destination: string, port?: number) => post<HostKeyScan>("/api/servers/ssh/scan", { destination, ...(port ? { port } : {}) }).then((r) => r.data),
+  addSshServer: (body: AddSshServerRequest) => post<SshServer>("/api/servers/ssh", body).then((r) => r.data),
+  removeSshServer: (id: string) => del<SshServersView>(`/api/servers/ssh/${seg(id)}`).then((r) => r.data),
+  checkSshServer: (id: string) => post<SshServerCheck>(`/api/servers/ssh/${seg(id)}/check`).then((r) => r.data),
+  browse: (body: BrowseRequest) => post<BrowseResult>("/api/servers/browse", body).then((r) => r.data),
 
   /** Agent Studio (owner only): the team, where each agent works, and its recent activity. */
   agents: (signal?: AbortSignal) => getObserved<AgentView[]>("/api/agents", signal),

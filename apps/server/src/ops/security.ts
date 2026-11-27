@@ -159,6 +159,11 @@ function securityEntry(e: SecurityEvent): AuditEntry {
     "github.binding_changed": `Project GitHub repository or account changed by ${who}`,
     "monitoring.server_added": `Monitored server added by ${who}`,
     "monitoring.server_removed": `Monitored server removed by ${who}`,
+    "servers.ssh_added": `SSH server added by ${who}`,
+    "servers.ssh_removed": `SSH server removed by ${who}`,
+    "servers.ssh_key_created": `This machine's SSH key was created by ${who}`,
+    "workspace.code": `Project code cloned or pulled on its server by ${who}`,
+    "containers.linked": `Project containers linked by ${who}`,
   };
   return {
     id: e.id,

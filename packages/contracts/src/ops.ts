@@ -36,6 +36,11 @@ export const SecurityEventType = z.enum([
   "github.binding_changed",
   "monitoring.server_added",
   "monitoring.server_removed",
+  "servers.ssh_added",
+  "servers.ssh_removed",
+  "servers.ssh_key_created",
+  "workspace.code",
+  "containers.linked",
 ]);
 export type SecurityEventType = z.infer<typeof SecurityEventType>;
 

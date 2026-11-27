@@ -37,6 +37,8 @@ export interface ServerConfig {
   secretsDir: string | null;
   /** Folders a project's local work location may be under (plus the import roots). */
   workspaceRoots?: string[];
+  /** Folders the owner may browse on a project's server over SSH ("~" = that login's home). */
+  remoteBrowseRoots?: string[];
   /** Work mode: the orchestrator may edit files and run allowed commands in a project's work location. Off by default. */
   orchestratorWrites?: boolean;
   /** Approved GitHub writes (merge, comment, open PR) are allowed. Off by default. */
@@ -81,6 +83,7 @@ const Env = z.object({
   AICOMMANDER_RUNTIMES_FILE: z.string().refine(isAbsolute, "must be an absolute path").optional(),
   AICOMMANDER_GITHUB_WRITES: z.enum(["0", "1"]).default("0"),
   AICOMMANDER_WORKSPACE_ROOTS: z.string().default(""),
+  AICOMMANDER_REMOTE_BROWSE_ROOTS: z.string().default("~:/srv:/var/www:/opt"),
   AICOMMANDER_ORCHESTRATOR_WRITES: z.enum(["0", "1"]).default("0"),
   AICOMMANDER_SECRETS_DIR: z.string().refine(isAbsolute, "must be an absolute path").optional(),
   AICOMMANDER_ALLOW_NON_LOOPBACK_BIND: z.enum(["0", "1"]).default("0"),
@@ -115,6 +118,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   for (const r of importRoots) if (!isAbsolute(r)) throw new Error(`import root must be absolute: ${r}`);
   const workspaceRoots = e.AICOMMANDER_WORKSPACE_ROOTS.split(":").filter(Boolean);
   for (const r of workspaceRoots) if (!isAbsolute(r)) throw new Error(`workspace root must be absolute: ${r}`);
+  const remoteBrowseRoots = e.AICOMMANDER_REMOTE_BROWSE_ROOTS.split(":").filter(Boolean);
+  for (const r of remoteBrowseRoots) {
+    if (!(r === "~" || r.startsWith("~/") || isAbsolute(r)) || /[\x00-\x1f\x7f]/.test(r) || r.split("/").includes("..")) throw new Error(`remote browse root must be absolute or start with ~: ${r}`);
+  }
   const loopbackHost = /^(127\.0\.0\.1|::1|localhost)$/.test(e.AICOMMANDER_HOST);
   if (!loopbackHost && e.AICOMMANDER_ALLOW_NON_LOOPBACK_BIND !== "1") {
     throw new Error("Commander is localhost-only for now: AICOMMANDER_HOST must be a loopback address (set AICOMMANDER_ALLOW_NON_LOOPBACK_BIND=1 only inside a container published on 127.0.0.1)");
@@ -170,6 +177,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     maxParallelTasks: e.AICOMMANDER_MAX_PARALLEL_TASKS,
     githubWrites: e.AICOMMANDER_GITHUB_WRITES === "1",
     workspaceRoots,
+    remoteBrowseRoots,
     orchestratorWrites: e.AICOMMANDER_ORCHESTRATOR_WRITES === "1",
     allowUntrustedFilesystem: false,
   };

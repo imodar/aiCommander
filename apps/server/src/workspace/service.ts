@@ -41,18 +41,20 @@ export interface WorkspaceOptions {
   now?: () => number;
 }
 
-export type Exec = (command: string, args: string[], opts: { cwd?: string; env: Record<string, string>; timeoutMs: number }) => Promise<{ code: number | null; stdout: string; stderr: string; error?: string }>;
+export type Exec = (command: string, args: string[], opts: { cwd?: string; env: Record<string, string>; timeoutMs: number; /** stdout kept, default 4000 characters. */ maxStdout?: number }) => Promise<{ code: number | null; stdout: string; stderr: string; error?: string }>;
 
-const defaultExec: Exec = (command, args, opts) =>
+export const defaultExec: Exec = (command, args, opts) =>
   new Promise((resolve) => {
     let stdout = "";
     let stderr = "";
     let done = false;
+    const max = opts.maxStdout ?? 4000;
+    const keep = Math.max(8000, max);
     const finish = (r: { code: number | null; error?: string }) => {
       if (done) return;
       done = true;
       clearTimeout(timer);
-      resolve({ ...r, stdout: stdout.slice(0, 4000), stderr: stderr.slice(-2000) });
+      resolve({ ...r, stdout: stdout.slice(0, max), stderr: stderr.slice(-2000) });
     };
     let child: ReturnType<typeof nodeSpawn>;
     try {
@@ -65,7 +67,7 @@ const defaultExec: Exec = (command, args, opts) =>
       child.kill("SIGKILL");
       finish({ code: null, error: "timed out" });
     }, opts.timeoutMs);
-    child.stdout?.on("data", (d: Buffer) => (stdout = (stdout + d.toString()).slice(0, 8000)));
+    child.stdout?.on("data", (d: Buffer) => (stdout = (stdout + d.toString()).slice(0, keep)));
     child.stderr?.on("data", (d: Buffer) => (stderr = (stderr + d.toString()).slice(-4000)));
     child.on("error", (e) => finish({ code: null, error: e.message }));
     child.on("close", (code) => finish({ code }));
@@ -100,6 +102,16 @@ export class WorkspaceService {
   ) {
     this.now = opts.now ?? Date.now;
     this.exec = opts.exec ?? defaultExec;
+  }
+
+  /** Folders a local work location may be under. */
+  get localRoots(): string[] {
+    return this.opts.roots;
+  }
+
+  /** The real folder for a local path inside the allowed folders, or why it cannot be used. */
+  checkLocal(p: string): Promise<{ ok: true; real: string } | { ok: false; reason: string }> {
+    return this.localFolder(p);
   }
 
   get writesEnabled(): boolean {
@@ -208,6 +220,24 @@ export class WorkspaceService {
     }
     const l = w.location;
     return this.exec("ssh", sshArgs(l, `cd -- ${shellQuote(l.path)} && { ${script}\n}`), { env: sshEnv(env), timeoutMs });
+  }
+
+  /**
+   * Like `shell`, but the script starts outside the work folder, which may not exist yet (it is
+   * named in the script). A local folder, or the folder it would be made in, must be inside the
+   * allowed folders. Used to look at the folder and to clone into it.
+   */
+  async locationShell(projectId: ProjectId, script: string, timeoutMs = 60_000): Promise<{ code: number | null; stdout: string; stderr: string; error?: string }> {
+    const w = await this.get(projectId);
+    if (!w || w.location.kind === "none") return { code: null, stdout: "", stderr: "", error: "no work location is set for this project" };
+    const env = claudeCliEnv();
+    if (w.location.kind === "local") {
+      const here = await this.localFolder(w.location.path);
+      const parent = here.ok ? here : await this.localFolder(path.dirname(w.location.path));
+      if (!parent.ok) return { code: null, stdout: "", stderr: "", error: parent.reason };
+      return this.exec("sh", ["-c", script], { cwd: parent.real, env: { ...env, ...sshEnv(env) }, timeoutMs });
+    }
+    return this.exec("ssh", sshArgs(w.location, script), { env: sshEnv(env), timeoutMs });
   }
 
   /** Checks that the work location can really be used, step by step. Reads nothing from it and changes nothing. */

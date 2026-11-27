@@ -37,7 +37,13 @@ import { registerRuntimeRoutes } from "./runtimes/routes";
 import { registerSteering } from "./steering/routes";
 import { SteeringService } from "./steering/service";
 import { registerWorkspace } from "./workspace/routes";
-import { type Exec, WorkspaceService } from "./workspace/service";
+import { ProjectCode } from "./workspace/code";
+import { FolderBrowser } from "./servers/browse";
+import { ProjectContainers } from "./servers/containers";
+import { registerServers } from "./servers/routes";
+import { SshServers } from "./servers/ssh-servers";
+import type { InfraMonitor } from "@aicommander/monitoring";
+import { defaultExec, type Exec, WorkspaceService } from "./workspace/service";
 import { CentralAgents } from "./team/central-agents";
 import { registerTeam } from "./team/routes";
 import { type MemberRunner, TaskService, TeamService } from "./team/service";
@@ -73,6 +79,8 @@ export interface AppDeps {
   workspaceExec?: Exec;
   /** Overrides how a member account's task is run (tests). */
   memberRunner?: MemberRunner;
+  /** Where this machine's ssh key and known_hosts are (tests); default ~/.ssh. */
+  sshDir?: string;
 }
 
 export interface AppContext {
@@ -94,6 +102,10 @@ export interface AppContext {
   steering: SteeringService;
   /** Where each project's code lives and what the orchestrator may do there. */
   workspace: WorkspaceService;
+  /** Project servers reached over SSH. */
+  sshServers: SshServers;
+  /** The host-bridge monitor, set by main.ts once it exists (null in tests unless set). */
+  infra: InfraMonitor | null;
   /** Runs approved GitHub writes. */
   githubExec: GitHubExecutor;
   /** The GitHub client: env configuration first, else the active GitHub account. null = not connected. */
@@ -324,6 +336,7 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
     now,
     ...(deps.workspaceExec ? { exec: deps.workspaceExec } : {}),
   });
+  const sshServers = await SshServers.load(store, deps.workspaceExec ?? defaultExec, { sshDir: deps.sshDir });
   const relay = deps.advisorRuntimes
     ? new Relay(notifyingStore(store, bus), deps.advisorRuntimes.advisor, deps.advisorRuntimes.orchestrator, {
         // Whom the orchestrator may delegate to: the owner's own team members, then the project's agents
@@ -407,6 +420,8 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
     approvals,
     steering,
     workspace,
+    sshServers,
+    infra: null,
     githubExec: new GitHubExecutor(approvals, (project) => githubBindings.resolve(project), config.githubWrites),
     githubBindings,
     runtimes,
@@ -453,6 +468,8 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
   registerOwnerEvents(app, ctx);
   registerAccountRoutes(app, ctx);
   registerMcpServerRoutes(app, ctx);
+  const repoOfProject = async (project: Parameters<typeof githubBindings.view>[0]) => (await githubBindings.view(project)).effective?.repo ?? null;
+  const projectContainers = new ProjectContainers(store, workspace, sshServers, () => ctx.infra, repoOfProject, (pid) => bus.notify(pid));
   // Every agent is told which repository and which place this project works on.
   steering.facts = async (pid) => {
     const project = await store.getProject(pid);
@@ -462,10 +479,24 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
     if (gh?.effective) out.push(`GitHub repository: ${gh.effective.repo}`);
     const ws = await workspace.view(pid).catch(() => null);
     if (ws && ws.effective.source === "project") out.push(`Work location: ${ws.effective.summary} (${ws.effective.access === "write" ? "work mode: edits and the allowed commands" : "read-only"})`);
+    const linked = await projectContainers.links(pid).catch(() => null);
+    if (linked?.links.length) {
+      const name = (src: string) => (src.startsWith("ssh:") ? (sshServers.get(src.slice(4))?.displayName ?? src) : src);
+      out.push(`Docker containers of this project: ${linked.links.map((l) => `${l.kind === "stack" ? "Compose project" : "container"} ${l.name} on ${name(l.source)}`).join("; ").slice(0, 600)}`);
+    }
     return out;
   };
   registerSteering(app, ctx);
   registerWorkspace(app, ctx);
+  registerServers(app, ctx, {
+    ssh: sshServers,
+    browser: new FolderBrowser(workspace, sshServers, config.remoteBrowseRoots ?? ["~", "/srv", "/var/www", "/opt"]),
+    code: new ProjectCode(workspace, async (pid) => {
+      const project = await store.getProject(pid);
+      return project ? repoOfProject(project) : null;
+    }),
+    containers: projectContainers,
+  });
   return { app, ctx };
 }
 

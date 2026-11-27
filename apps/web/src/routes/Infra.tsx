@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../api/endpoints";
 import { ServersManager } from "../components/ServersManager";
+import { SshServersCard } from "../components/SshServersCard";
 import { Badge, Card, ErrorState, Loading, ObservedMeta, PageHeader, StateBox, type Tone } from "../components/ui";
 import { bytes, duration, num } from "../lib/format";
 import { useInfraEvents, useObserved } from "../lib/hooks";
@@ -69,7 +70,8 @@ export function Infra() {
 
   return (
     <div className="max-w-6xl mx-auto flex flex-col gap-gutter-lg">
-      <PageHeader title="Servers & Docker" subtitle="Read-only view through the host bridge. Unknown values are shown as Unknown, never as zero." />
+      <PageHeader title="Servers & Docker" subtitle="Two ways to add a server: an SSH login (simplest: work, folders, git and Docker containers), or a host bridge for live read-only metrics. Unknown values are shown as Unknown, never as zero." />
+      <SshServersCard />
       <ServersManager onChanged={reloadServers} />
       {servers.state === "loading" && <Loading />}
       {servers.state === "error" && (
