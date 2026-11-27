@@ -480,6 +480,11 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
     if (gh?.effective) out.push(`GitHub repository: ${gh.effective.repo}`);
     const ws = await workspace.view(pid).catch(() => null);
     if (ws && ws.effective.source === "project") out.push(`Work location: ${ws.effective.summary} (${ws.effective.access === "write" ? "work mode: edits and the allowed commands" : "read-only"})`);
+    // The project's own CLAUDE.md/AGENTS.md are imported for the owner to see, but the orchestrator runs with no
+    // settings sources, so Claude Code does not load them: point it at them in its own working folder.
+    const brainIndex = await ctx.brain.getIndex(pid).catch(() => null);
+    const own = (brainIndex?.documents ?? []).filter((d) => d.kind === "root-instructions" && !d.path.includes("/")).map((d) => d.path);
+    if (own.length && ws?.effective.source === "project") out.push(`The project's own instructions are in ${own.join(" and ")} at the root of the work folder. They are not loaded for you automatically: read them there before you answer about, or act on, the project's rules, agents or workflow.`);
     const linked = await projectContainers.links(pid).catch(() => null);
     if (linked?.links.length) {
       const name = (src: string) => (src.startsWith("ssh:") ? (sshServers.get(src.slice(4))?.displayName ?? src) : src);
