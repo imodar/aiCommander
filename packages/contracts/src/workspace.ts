@@ -38,7 +38,7 @@ export const WorkspaceLocation = z.discriminatedUnion("kind", [
 export type WorkspaceLocation = z.infer<typeof WorkspaceLocation>;
 
 /** A command prefix the orchestrator may run in work mode, e.g. "npm test" or "git status". */
-export const AllowedCommand = z.string().min(1).max(120).regex(/^[A-Za-z0-9][A-Za-z0-9 ._\/:=@+-]*$/, "letters, digits, spaces and . _ / : = @ + - only");
+export const AllowedCommand = z.string().min(1).max(120).regex(/^[A-Za-z0-9][A-Za-z0-9 ._\/=@+-]*$/, "letters, digits, spaces and . _ / = @ + - only");
 
 export const WorkspaceAccess = z.enum(["read", "write"]);
 export type WorkspaceAccess = z.infer<typeof WorkspaceAccess>;

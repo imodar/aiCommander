@@ -84,15 +84,35 @@ describe("per-project GitHub binding", () => {
     const a = (await req("github:org-a/app#3")).json();
     await s!.app.inject({ method: "POST", url: `/api/projects/${t.p1}/approvals/${a.id}/decision`, headers: t.b.headers(), payload: { decision: "approve", argsHash: a.argsHash } });
 
-    // Rebinding to another repo after approval: execution refuses and writes nothing.
+    // Rebinding to another repo after approval voids it: execution refuses and writes nothing.
     await t.bind(t.p1, { repo: "org-a/other", accountId: t.beta });
     t.gh.calls.length = 0;
     const refused = await s!.app.inject({ method: "POST", url: `/api/projects/${t.p1}/approvals/${a.id}/execute`, headers: t.b.headers(), payload: {} });
-    expect(refused.statusCode).toBe(400);
+    expect(refused.statusCode).toBe(409);
+    expect(refused.json().error.message).toContain("invalidated");
     expect(t.gh.calls.filter((c) => c.method !== "GET")).toEqual([]);
 
+    // Binding back does not revive it. An approval given for one identity is never used as another:
+    // the same repo under a different account voids the open ones too.
     await t.bind(t.p1, { repo: "org-a/app", accountId: t.beta });
-    const ok = (await s!.app.inject({ method: "POST", url: `/api/projects/${t.p1}/approvals/${a.id}/execute`, headers: t.b.headers(), payload: {} })).json();
+    expect((await s!.app.inject({ method: "POST", url: `/api/projects/${t.p1}/approvals/${a.id}/execute`, headers: t.b.headers(), payload: {} })).statusCode).toBe(409);
+    const approve = async () => {
+      const x = (await req("github:org-a/app#3")).json();
+      await s!.app.inject({ method: "POST", url: `/api/projects/${t.p1}/approvals/${x.id}/decision`, headers: t.b.headers(), payload: { decision: "approve", argsHash: x.argsHash } });
+      return x;
+    };
+    const forBeta = await approve();
+    await t.bind(t.p1, { repo: "org-a/app", accountId: t.alpha });
+    const asOther = await s!.app.inject({ method: "POST", url: `/api/projects/${t.p1}/approvals/${forBeta.id}/execute`, headers: t.b.headers(), payload: {} });
+    expect(asOther.statusCode).toBe(409);
+    expect(t.gh.calls.filter((c) => c.method !== "GET")).toEqual([]);
+    expect(JSON.stringify(await s!.ctx.security.all())).toContain("1 open GitHub approval(s) invalidated");
+
+    // Saving the same binding again changes nothing, so an open approval stays usable.
+    await t.bind(t.p1, { repo: "org-a/app", accountId: t.beta });
+    const fresh = await approve();
+    await t.bind(t.p1, { repo: "org-a/app", accountId: t.beta });
+    const ok = (await s!.app.inject({ method: "POST", url: `/api/projects/${t.p1}/approvals/${fresh.id}/execute`, headers: t.b.headers(), payload: {} })).json();
     expect(ok.outcome).toBe("succeeded");
     expect(ok.detail).toMatch(/as Beta/);
     expect(t.gh.calls.filter((c) => c.method === "PUT")).toEqual([{ who: "beta-bot", method: "PUT", path: "/repos/org-a/app/pulls/3/merge" }]);

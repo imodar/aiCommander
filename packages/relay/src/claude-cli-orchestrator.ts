@@ -219,6 +219,9 @@ export class ClaudeCliOrchestrator implements Orchestrator {
       try {
         // Canonical path: the CLI scopes file access to its working directory, so give it the real one.
         cwd = realpathSync(ws.path);
+        // A project's location arrives already resolved and checked against the allowed folders. If it
+        // resolves somewhere else now, something replaced it with a link in between: do not follow it.
+        if (req.workspace && cwd !== path.resolve(ws.path)) return fail("the project's work location changed while the request was starting; nothing was run");
         if (!statSync(cwd).isDirectory()) return fail("the project's work location is not a folder");
       } catch {
         return fail("the project's work location does not exist on this machine");
@@ -365,7 +368,8 @@ const KILL_GRACE_MS = 5_000;
 /** Same shapes the contracts accept; checked again here because this is where they reach a command line. */
 const SSH_DESTINATION = /^(?:[A-Za-z_][A-Za-z0-9._-]{0,63}@)?[A-Za-z0-9][A-Za-z0-9._-]{0,252}$/;
 const ABSOLUTE_PATH = /^\/[^\x00-\x1f\x7f]*$/;
-const COMMAND_PREFIX = /^[A-Za-z0-9][A-Za-z0-9 ._\/:=@+-]{0,119}$/;
+/** No ":" inside a prefix: it is the separator of the CLI's own rule syntax, `Bash(<prefix>:*)`. */
+const COMMAND_PREFIX = /^[A-Za-z0-9][A-Za-z0-9 ._\/=@+-]{0,119}$/;
 /** What ssh itself needs; the CLI's profile variables stay on this machine. */
 const SSH_ENV = ["PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "USERPROFILE", "SystemRoot"];
 /** POSIX single-quoting for the one remote command line. */

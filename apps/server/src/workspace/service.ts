@@ -222,7 +222,7 @@ export class WorkspaceService {
       ok: connected,
       detail: connected
         ? `Connected to ${l.destination} with this machine's ssh key.`
-        : plain(r.error ?? r.stderr) || "ssh could not connect. The server's key must be in known_hosts and a key must be set up for it on this machine.",
+        : plain(r.error ?? r.stderr) || "ssh could not connect, or the account's login shell there is not bash, zsh or sh. The server's key must be in known_hosts and a key must be set up for it on this machine.",
     });
     if (!connected) return done();
     const dir = out.includes("AIC_DIR_OK");

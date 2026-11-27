@@ -330,7 +330,12 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
             const c = await steering.agentContext(pid);
             return { text: c.text, fingerprint: c.fingerprint };
           },
-          remember: (pid, note, by) => steering.remember(pid, note, by),
+          remember: async (pid, note, by) => {
+            const kept = await steering.remember(pid, note, by);
+            // What an agent adds to the project memory is on the security record, not only in the chat.
+            if (kept) await audit({ type: "steering.changed", outcome: "succeeded", actor: { kind: "agent", id: by.slice(0, 60) }, projectId: pid, detail: `agent note saved: ${note.replace(/\s+/g, " ").slice(0, 300)}` });
+            return kept;
+          },
         },
       })
     : null;

@@ -180,6 +180,8 @@ export class SteeringService {
         break;
       }
       let body = ((await this.store.files.readText(DOC(projectId, d.id))) ?? "").trim();
+      // Agent notes are an agent's words: they never carry Commander's own framing marks to another agent.
+      if (d.id === "agent-notes") body = body.replace(/[\[\]]/g, (c) => (c === "[" ? "(" : ")")).replace(/^#+/gm, "");
       if (!body) continue;
       const limit = Math.min(CONTEXT_DOC_CHARS, room);
       if (body.length > limit) {
@@ -201,7 +203,9 @@ export class SteeringService {
 
   /** Appends one short fact to "Agent notes" (the advisor asked to remember it). Never throws into the relay. */
   async remember(projectId: ProjectId, note: string, by: string): Promise<boolean> {
-    const clean = note.replace(/[\x00-\x1f\x7f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, NOTE_CHARS);
+    // Square brackets and heading marks are how Commander frames its own notes to the agents: a
+    // saved note can never imitate them (for example a fake "[End of project steering.]").
+    const clean = note.replace(/[\x00-\x1f\x7f]+/g, " ").replace(/[\[\]]/g, (c) => (c === "[" ? "(" : ")")).replace(/#{2,}/g, "#").replace(/\s+/g, " ").trim().slice(0, NOTE_CHARS);
     if (!clean) return false;
     const p = await this.store.getProject(projectId);
     if (!p || p.status === "archived") return false;

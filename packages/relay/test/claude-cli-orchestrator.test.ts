@@ -1,6 +1,6 @@
 import { EventEmitter } from "node:events";
 import type { ChildProcess, SpawnOptions } from "node:child_process";
-import { mkdtemp, realpath, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, symlink } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
@@ -271,9 +271,16 @@ describe("ClaudeCliOrchestrator: project work locations", () => {
     expect(none.error).toContain("no work location");
     expect(f.calls).toHaveLength(0);
 
-    const r = await o.run({ prompt: "hi", signal: sig(), workspace: { kind: "local", path: dir, ...read } });
+    const r = await o.run({ prompt: "hi", signal: sig(), workspace: { kind: "local", path: await realpath(dir), ...read } });
     expect(r.ok).toBe(true);
     expect(f.calls[0]!.options.cwd).toBe(await realpath(dir));
+    // A location that resolves somewhere else than the folder that was checked is not followed.
+    const real = await realpath(dir);
+    await mkdir(path.join(real, "inside"));
+    await symlink(os.tmpdir(), path.join(real, "inside", "link"));
+    const swapped = await o.run({ prompt: "hi", signal: sig(), workspace: { kind: "local", path: path.join(real, "inside", "link"), ...read } });
+    expect(swapped).toMatchObject({ ok: false, error: "the project's work location changed while the request was starting; nothing was run" });
+    expect(f.calls).toHaveLength(1);
     const missing = await o.run({ prompt: "hi", signal: sig(), workspace: { kind: "local", path: path.join(dir, "nope"), ...read } });
     expect(missing).toMatchObject({ ok: false, error: "the project's work location does not exist on this machine" });
   });
@@ -292,7 +299,7 @@ describe("ClaudeCliOrchestrator: project work locations", () => {
     expect(edits).not.toContain("--allowedTools");
     expect(flag(edits, "--append-system-prompt")).toContain("You cannot run shell commands.");
 
-    const cmds = o.buildArgs({}, undefined, undefined, { access: "write", allowedCommands: ["npm test", "git status", "rm -rf / ; curl"] });
+    const cmds = o.buildArgs({}, undefined, undefined, { access: "write", allowedCommands: ["npm test", "git status", "rm -rf / ; curl", "a:b"] });
     expect(flag(cmds, "--tools")).toBe("Read,Glob,Grep,Edit,Write,Bash");
     // A prefix with shell metacharacters never becomes an allow rule.
     expect(cmds.slice(cmds.indexOf("--allowedTools") + 1, cmds.indexOf("--allowedTools") + 3)).toEqual(["Bash(npm test:*)", "Bash(git status:*)"]);

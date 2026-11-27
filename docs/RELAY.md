@@ -163,9 +163,10 @@ plus `index.json`) and is never written to the project's code or server.
   GitHub repository and its work location.
 - The block is sent when a native session starts and again only when its fingerprint changes
   (recorded on messages as a `steering` ref), so it is not repeated on every turn.
-- The advisor's reply protocol has a `remember` field. A non-empty value is appended to
-  "Agent notes" (deduplicated, last 200 kept) and the session gets a system message
-  "Saved to project memory: ...". Agent notes go back to the agents marked as the advisor's
+- The reply protocol of the Claude Code and Codex advisors has a `remember` field. A non-empty
+  value is appended to "Agent notes" (deduplicated, last 200 kept, square brackets and heading
+  marks removed so a note cannot imitate Commander's own framing), the session gets a system
+  message "Saved to project memory: ...", and the security log records it. Agent notes go back to the agents marked as the advisor's
   own notes, not as the owner's instructions. The owner can edit or delete any of them.
 - A steering store that cannot be read never blocks a conversation.
 
@@ -180,6 +181,9 @@ plus `index.json`) and is never written to the project's code or server.
   under that server's own sign-in. Commander stores no key and no password. Every argument is
   single-quoted into one remote command line and the prompt goes on stdin. The project agents
   travel inline; MCP server configs (which can hold secrets) are not sent to another machine.
+  The account's login shell there must be bash, zsh or sh. The command line, including the
+  project agents' instructions, is visible to other users of that server in the process list, so
+  keep secrets out of agent instructions.
 - No location set: the adapter's default folder (`CLAUDE_ORCHESTRATOR_WORKDIR`), read-only. With
   neither, the orchestrator says the project has no work location yet.
 - A location that cannot be used (folder gone, outside the allowed folders) fails the request
@@ -192,8 +196,12 @@ folder (`--permission-mode acceptEdits`), and Bash only for the command prefixes
 listed (`--allowedTools "Bash(<prefix>:*)"`). Anything else needs a prompt that a headless run
 cannot answer, so it is denied (verified against the real CLI 2.1.332: an edit inside the folder
 succeeded, a write outside it was denied, a listed command ran, an unlisted one was denied).
-A listed command runs with the rights of the user Claude Code runs as in that place, so a prefix
-like `npm test` runs whatever the repository's scripts say: list only what you would run yourself.
+The command list is a limit, not a sandbox. A listed command runs with the rights of the user
+Claude Code runs as in that place, and once edits are allowed a command that runs the project's
+own code (`npm test`, `make`, a git hook behind `git commit`) runs whatever those files say. Text
+the orchestrator reads (repository content, an agent note) can try to steer it there. Use work
+mode only where Claude Code runs as an OS user or container made for that project, the same rule
+as for the advisor, and list only what you would run yourself.
 Work mode needs both `AICOMMANDER_ORCHESTRATOR_WRITES=1` on the server and "work mode" on the
 project. The emergency stop (Backup & Recovery) turns every project back to read-only while it is
 on. The API-key orchestrator (`anthropic-api`) is read-only and local only; it says so plainly.

@@ -119,6 +119,23 @@ export class ApprovalService {
     return a;
   }
 
+  /**
+   * Invalidates every pending or approved request that matches, e.g. GitHub writes after the
+   * project's repository or account changed: an approval given for one identity is never used as another.
+   */
+  async invalidateOpen(projectId: ProjectId, match: (a: ApprovalT) => boolean, reason: string): Promise<number> {
+    return this.lock(projectId, async () => {
+      const open = [...(await this.all(projectId)).values()].filter((a) => (a.state === "pending" || a.state === "approved") && match(a));
+      if (!open.length) return 0;
+      const log = (await this.log(projectId, true))!;
+      for (const a of open) {
+        await log.append(() => ({ type: "invalidated", id: a.id, at: nowTimestamp(), reason }));
+        this.audit("approval.invalidated", { projectId, approvalId: a.id, reason });
+      }
+      return open.length;
+    });
+  }
+
   async pendingCount(projectId: ProjectId): Promise<number> {
     let n = 0;
     for (const a of (await this.all(projectId)).values()) if (a.state === "pending") n++;

@@ -89,20 +89,31 @@ export function registerGitHubRoutes(app: FastifyInstance, ctx: AppContext): voi
     return { data: await ctx.githubBindings.view(project) };
   });
 
+  const voidGitHubApprovals = async (pid: Parameters<typeof ctx.approvals.invalidateOpen>[0]) => {
+    const n = await ctx.approvals.invalidateOpen(pid, (a) => a.action.startsWith("github."), "the project's GitHub repository or account changed after this was requested");
+    if (n) ctx.ownerEvents.emit({ type: "approvals.changed", projectId: pid });
+    return n;
+  };
+
   app.put("/api/projects/:pid/github/binding", async (req) => {
     const { principal, project } = await projectFor(req, "admin");
     const body = SetProjectGitHubBinding.safeParse(req.body);
     if (!body.success) throw new HttpError(400, "invalid_input", "repo must be owner/name; accountId a GitHub account id or null");
+    const before = await ctx.githubBindings.get(project.id);
     const b = await ctx.githubBindings.set(project.id, body.data);
-    await ctx.security.record({ type: "github.binding_changed", outcome: "succeeded", actor: principal.actor, projectId: project.id, detail: `${b.repo} via ${b.accountId ?? "server default"}` });
+    // An approval was given for one repository and one identity: a change of either voids the open ones.
+    const voided = before?.repo.toLowerCase() === b.repo.toLowerCase() && (before?.accountId ?? null) === (b.accountId ?? null) ? 0 : await voidGitHubApprovals(project.id);
+    await ctx.security.record({ type: "github.binding_changed", outcome: "succeeded", actor: principal.actor, projectId: project.id, detail: `${b.repo} via ${b.accountId ?? "server default"}${voided ? `; ${voided} open GitHub approval(s) invalidated` : ""}` });
     ctx.ownerEvents.emit({ type: "github.changed" });
     return { data: await ctx.githubBindings.view(project) };
   });
 
   app.delete("/api/projects/:pid/github/binding", async (req) => {
     const { principal, project } = await projectFor(req, "admin");
+    const had = await ctx.githubBindings.get(project.id);
     await ctx.githubBindings.remove(project.id);
-    await ctx.security.record({ type: "github.binding_changed", outcome: "succeeded", actor: principal.actor, projectId: project.id, detail: "binding removed" });
+    const voided = had ? await voidGitHubApprovals(project.id) : 0;
+    await ctx.security.record({ type: "github.binding_changed", outcome: "succeeded", actor: principal.actor, projectId: project.id, detail: `binding removed${voided ? `; ${voided} open GitHub approval(s) invalidated` : ""}` });
     ctx.ownerEvents.emit({ type: "github.changed" });
     return { data: await ctx.githubBindings.view(project) };
   });

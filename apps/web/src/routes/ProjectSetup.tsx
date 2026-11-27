@@ -169,6 +169,12 @@ function WorkLocation({ projectId }: { projectId: string }) {
                 <textarea dir="ltr" rows={4} className={`${fieldClass} font-mono`} value={commands} onChange={(e) => (setCommands(e.target.value), changed())} placeholder={"npm test\nnpm run build\ngit status\ngit diff"} />
               </Field>
             )}
+            {write && canWrite && (
+              <p role="note" className="rounded-md bg-surface-container px-gutter-md py-gutter-sm font-body text-body-sm">
+                <span className="font-label text-label-md">This list is a limit, not a sandbox. </span>
+                Once it can edit files, a command that runs the project's own code (npm test, make, a git hook) can run anything those files say, with that user's rights. Use work mode only where Claude Code runs as a user made for this project, and list only what you would run yourself.
+              </p>
+            )}
             {write && canWrite && <p className="font-label text-label-sm text-on-surface-variant">The emergency stop in Backup &amp; Recovery turns every project back to read-only while it is on.</p>}
           </fieldset>
         )}
