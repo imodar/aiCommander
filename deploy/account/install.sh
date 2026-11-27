@@ -52,6 +52,7 @@ if [ "$RESET_PW" = 0 ]; then
 
   install_node
   install_claude
+  install_codex
 
   as_acc tee "$DEPLOY_CONF" >/dev/null <<CONF
 # Written by deploy/account/install.sh. update.sh and check.sh read it.

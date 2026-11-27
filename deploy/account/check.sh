@@ -77,6 +77,9 @@ else ok "Node.js: install.sh puts $NODE_VERSION in $TOOLS"; fi
 if [ -x "$CLAUDE" ]; then ok "Claude Code CLI: $("$CLAUDE" --version 2>/dev/null | head -n1)"
 elif installed; then fail "Claude Code CLI is missing in $TOOLS" "$INSTALL"
 else ok "Claude Code CLI: install.sh puts it in $TOOLS"; fi
+if [ -x "$CODEX" ]; then ok "Codex CLI: $("$CODEX" --version 2>/dev/null | head -n1)"
+elif installed; then warn "Codex CLI is not in $TOOLS yet" "the next update.sh installs it"
+else ok "Codex CLI: install.sh puts it in $TOOLS"; fi
 
 section "Network (outbound HTTPS)"
 probe() {
@@ -87,6 +90,8 @@ probe https://github.com "GitHub"
 probe https://api.github.com "GitHub API"
 probe https://api.anthropic.com "Anthropic API"
 probe https://claude.ai "Claude sign-in"
+code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 12 https://auth.openai.com 2>/dev/null || true)
+if [ -n "$code" ] && [ "$code" != "000" ]; then ok "Codex sign-in (OpenAI) ($code)"; else warn "Codex sign-in (OpenAI): cannot reach https://auth.openai.com" "only needed for Codex accounts: allow outbound HTTPS to auth.openai.com and chatgpt.com"; fi
 probe https://registry.npmjs.org "npm registry"
 [ -x "$NODE" ] || probe https://nodejs.org/dist/ "nodejs.org"
 if [ -d "$SRC_DIR/.git" ]; then

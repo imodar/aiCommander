@@ -48,6 +48,8 @@ if [ "${AIC_UPDATE_STAGE2:-0}" != 1 ]; then
   AIC_UPDATE_STAGE2=1 exec bash "$SRC_DIR/deploy/account/update.sh" "$@"
 fi
 
+install_claude || die "could not install the Claude Code CLI; nothing was changed"
+install_codex || die "could not install the Codex CLI; nothing was changed"
 prev="$(readlink -f "$CURRENT" 2>/dev/null || true)"
 target="$(git -C "$SRC_DIR" rev-parse HEAD)"
 dir="$(build_release "$target")" || die "the build of ${target:0:7} failed (output above). The running version was not touched."
