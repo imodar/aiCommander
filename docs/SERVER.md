@@ -60,6 +60,8 @@ Local http development: add `AICOMMANDER_INSECURE_DEV_COOKIES=1` and use `http:/
 
 ## Routes
 
+Direct mode routes (`/api/direct/...`) are listed in [DIRECT.md](DIRECT.md).
+
 All bodies are JSON. Errors are `{ "error": ApiError }` (`packages/contracts/src/observed.ts`). Reads return `Observed<T>` with `source: "filestore"`.
 
 | Method and path | Scope | Body → response |

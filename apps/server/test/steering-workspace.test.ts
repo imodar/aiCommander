@@ -120,7 +120,7 @@ describe("project steering", () => {
     await s.app.inject({ method: "PUT", url: `/api/projects/${p.id}/steering/memory`, headers: b.headers(), payload: { markdown: "Never deploy on Fridays." } });
     const sess = await openSession(s.app, b, p.id, "Chat");
     const msgUrl = `/api/projects/${p.id}/sessions/${sess.id}/messages`;
-    expect((await s.app.inject({ method: "POST", url: msgUrl, headers: b.headers(), payload: { kind: "chat", content: { type: "text", text: "can we ship?" } } })).statusCode).toBe(201);
+    expect((await s.app.inject({ method: "POST", url: msgUrl, headers: b.headers(), payload: { kind: "chat", recipients: [{ kind: "agent", id: "openai:advisor" }, { kind: "agent", id: "claude-code:orchestrator" }], content: { type: "text", text: "can we ship?" } } })).statusCode).toBe(201);
     const msgs = await waitFor(async () => (await s!.app.inject({ method: "GET", url: msgUrl, headers: b.headers() })).json().data as { kind: string; content: { text: string } }[], (m) => m.some((x) => x.kind === "system" && x.content.text.startsWith("Saved to project memory")));
     expect(seen.advisor[0]).toContain("Never deploy on Fridays.");
     expect(seen.advisor[0]!.endsWith("can we ship?")).toBe(true);
@@ -186,14 +186,14 @@ describe("project work location", () => {
 
     const sess = await openSession(s.app, b, p.id, "Chat");
     const msgUrl = `/api/projects/${p.id}/sessions/${sess.id}/messages`;
-    await s.app.inject({ method: "POST", url: msgUrl, headers: b.headers(), payload: { kind: "chat", content: { type: "text", text: "look" } } });
+    await s.app.inject({ method: "POST", url: msgUrl, headers: b.headers(), payload: { kind: "chat", recipients: [{ kind: "agent", id: "openai:advisor" }, { kind: "agent", id: "claude-code:orchestrator" }], content: { type: "text", text: "look" } } });
     await waitFor(async () => runs.length, (n) => n >= 1);
     expect(runs[0]!.workspace).toEqual({ kind: "local", path: repo, access: "read", allowedCommands: [] });
     await waitFor(async () => (await s!.app.inject({ method: "GET", url: msgUrl, headers: b.headers() })).json().data.length, (n) => n >= 4);
 
     // The folder vanished: the next request fails plainly and runs nowhere else.
     await rm(repo, { recursive: true });
-    await s.app.inject({ method: "POST", url: msgUrl, headers: b.headers(), payload: { kind: "chat", content: { type: "text", text: "again" } } });
+    await s.app.inject({ method: "POST", url: msgUrl, headers: b.headers(), payload: { kind: "chat", recipients: [{ kind: "agent", id: "openai:advisor" }, { kind: "agent", id: "claude-code:orchestrator" }], content: { type: "text", text: "again" } } });
     const msgs = await waitFor(async () => (await s!.app.inject({ method: "GET", url: msgUrl, headers: b.headers() })).json().data as { kind: string; deliveryState: string; content: { text: string } }[], (m) => m.filter((x) => x.kind === "chat").length >= 5);
     expect(runs).toHaveLength(1);
     expect(msgs.filter((m) => m.kind === "instruction").at(-1)!.deliveryState).toBe("failed");

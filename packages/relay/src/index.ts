@@ -4,5 +4,5 @@ export { CodexAdvisor, codexIsolation, CODEX_ISOLATION_MODES, type CodexIsolatio
 export { ClaudeOrchestrator, READ_ONLY_TOOLS, DEFAULT_CLAUDE_MODEL, consumeClaudeStream, type ClaudeOrchestratorConfig, type ConsumeOptions, type QueryFn } from "./claude-orchestrator";
 export { ClaudeCliOrchestrator, claudeCliEnv, shellQuote, sshArgs, sshEnv, type ClaudeCliOrchestratorConfig, type SpawnFn } from "./claude-cli-orchestrator";
 export { ClaudeCliAdvisor, type ClaudeCliAdvisorConfig } from "./claude-cli-advisor";
-export { Relay, RelayBusyError, ACTORS, fitInline, type RelayOptions, type RelayOutcome, type RelayPhase } from "./relay";
+export { Relay, RelayBusyError, ACTORS, fitInline, type RelayOptions, type RelayOutcome, type RelayPhase, type RelayMode } from "./relay";
 export { SwitchingAdvisor, SwitchingOrchestrator, advisorFor, orchestratorFor, ADVISOR_PROVIDERS, ORCHESTRATOR_PROVIDERS, assignmentLabel, runtimeNameFor, type RoleAssignment, type RuntimeExtras, type RuntimeLookup } from "./switching";

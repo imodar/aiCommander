@@ -21,6 +21,30 @@ import { Badge, Button, Card, Dot, ErrorState, Icon, Loading, ObservedMeta, Stat
 import { chatReducer, deliveryLabel, initialChat, type ChatItem } from "../lib/chat";
 import { bytes, clockTime, relativeTime } from "../lib/format";
 import { useObserved, useProjectEvents } from "../lib/hooks";
+import { DirectPanel } from "./DirectPanel";
+
+/**
+ * How the owner talks to AI in this room. Direct (default) = typing into a native Claude Code
+ * session, nothing in between. Advisor = the advisor alone. Collaboration = the advisor and the
+ * orchestrator together. Only the owner switches modes; nothing switches silently.
+ */
+type Mode = "direct" | "advisor" | "collaboration";
+const ADVISOR: ActorRef = { kind: "agent", id: "openai:advisor", displayName: "Advisor" };
+const ORCHESTRATOR: ActorRef = { kind: "agent", id: "claude-code:orchestrator", displayName: "Claude Code (local session)" };
+const MODES: { id: Mode; label: string; hint: string }[] = [
+  { id: "direct", label: "Direct", hint: "Type into a native Claude Code session. No advisor, no relay." },
+  { id: "advisor", label: "Advisor", hint: "Ask the independent advisor only. The orchestrator is not contacted." },
+  { id: "collaboration", label: "Collaboration", hint: "The advisor and the orchestrator work on your request together." },
+];
+const modeKey = (pid: string) => `aic.mode.${pid}`;
+function savedMode(pid: string): Mode {
+  try {
+    const v = localStorage.getItem(modeKey(pid));
+    return v === "advisor" || v === "collaboration" ? v : "direct";
+  } catch {
+    return "direct";
+  }
+}
 
 type Tab = "chat" | "sessions" | "context";
 
@@ -28,6 +52,16 @@ export function CommandRoom() {
   const { projectId = "", sessionId } = useParams();
   const nav = useNavigate();
   const [tab, setTab] = useState<Tab>("chat");
+  const [mode, setModeState] = useState<Mode>(() => savedMode(projectId));
+  useEffect(() => setModeState(savedMode(projectId)), [projectId]);
+  const setMode = (m: Mode) => {
+    setModeState(m);
+    try {
+      localStorage.setItem(modeKey(projectId), m);
+    } catch {
+      /* the choice just is not remembered */
+    }
+  };
   const [sessions, reloadSessions] = useObserved((s) => api.sessions(projectId, s), [projectId]);
   // Keep the last good list through a failed refresh, so a transient error does not
   // unmount the conversation (and lose the composer text or failed local sends).
@@ -67,8 +101,39 @@ export function CommandRoom() {
     { id: "context", label: "Context" },
   ];
 
+  const modeBar = (
+    <div className="flex flex-wrap items-center gap-gutter-sm m-gutter-sm lg:m-0">
+      <div role="radiogroup" aria-label="Communication mode" className="grid grid-cols-3 gap-1 p-1 rounded-full bg-surface-container-lowest">
+        {MODES.map((m) => (
+          <button
+            key={m.id}
+            role="radio"
+            type="button"
+            aria-checked={mode === m.id}
+            title={m.hint}
+            onClick={() => setMode(m.id)}
+            className={`px-gutter-md py-1.5 rounded-full font-label text-label-md ${mode === m.id ? "bg-primary text-on-primary" : "text-on-surface-variant"}`}
+          >
+            {m.label}
+          </button>
+        ))}
+      </div>
+      <span className="font-body text-body-sm text-on-surface-variant">{MODES.find((m) => m.id === mode)!.hint}</span>
+    </div>
+  );
+
+  if (mode === "direct") {
+    return (
+      <div className="-m-page-margin lg:m-0 room-h flex flex-col lg:gap-gutter-lg">
+        {modeBar}
+        <DirectPanel projectId={projectId} />
+      </div>
+    );
+  }
+
   return (
     <div className="-m-page-margin lg:m-0 room-h flex flex-col lg:gap-gutter-lg">
+      {modeBar}
       <div className="hidden lg:block">
         <KpiStrip>
           <Kpi label="Open sessions" icon="forum" value={sessions.state === "ready" ? list.filter((s) => s.status === "open").length : null} hint={sessions.state === "ready" ? `${list.length} in this project` : "loading"} />
@@ -118,7 +183,7 @@ export function CommandRoom() {
           {listReady && sessionId && !active && list.length > 0 && (
             <StateBox icon="search_off" title="Session not found">It may belong to another project.</StateBox>
           )}
-          {active && <Conversation key={active.id} projectId={projectId as ProjectId} session={active} />}
+          {active && <Conversation key={active.id} projectId={projectId as ProjectId} session={active} mode={mode} />}
         </section>
         <aside className={`${tab === "context" ? "flex" : "hidden"} xl:flex w-full xl:w-80 shrink-0 flex-col xl:rounded-md bg-surface-container-lowest overflow-y-auto`} aria-label="Session context">
           {active ? <SessionContext session={active} /> : <StateBox icon="info" title="No session selected" />}
@@ -223,7 +288,7 @@ function actorName(a: ActorRef) {
   return a.displayName ?? a.id;
 }
 
-function Conversation({ projectId, session }: { projectId: ProjectId; session: Session }) {
+function Conversation({ projectId, session, mode }: { projectId: ProjectId; session: Session; mode: Exclude<Mode, "direct"> }) {
   const me = useActor();
   const [chat, dispatch] = useReducer(chatReducer, initialChat);
   const items = chat.items;
@@ -335,7 +400,7 @@ function Conversation({ projectId, session }: { projectId: ProjectId; session: S
         </p>
       )}
       {session.status === "open" || session.status === "paused" ? (
-        <Composer participants={participants} onSend={send} />
+        <Composer participants={participants} onSend={send} mode={mode} />
       ) : (
         <p className="p-gutter-md border-t border-outline-variant font-body text-body-sm text-on-surface-variant">
           This session is {session.status}. New messages are not accepted; earlier results and audit events are still recorded.
@@ -387,11 +452,14 @@ function MessageCard({ item, mine, onRetry }: { item: ChatItem; mine: boolean; o
   );
 }
 
-function Composer({ participants, onSend }: { participants: ActorRef[]; onSend: (text: string, kind: MessageKind, to: ActorRef[]) => Promise<void> }) {
+function Composer({ participants, onSend, mode }: { participants: ActorRef[]; onSend: (text: string, kind: MessageKind, to: ActorRef[]) => Promise<void>; mode: Exclude<Mode, "direct"> }) {
   const [text, setText] = useState("");
   const [kind, setKind] = useState<MessageKind>("chat");
   const [to, setTo] = useState<string>("");
-  const recipients = participants.filter((p) => `${p.kind}:${p.id}` === to);
+  // The mode decides who gets an owner chat message; another recipient only stores the message.
+  const others = participants.filter((p) => p.id !== ADVISOR.id && p.id !== ORCHESTRATOR.id);
+  const modeRecipients = mode === "advisor" ? [ADVISOR] : [ADVISOR, ORCHESTRATOR];
+  const recipients = to ? others.filter((p) => `${p.kind}:${p.id}` === to) : modeRecipients;
   const bytesLeft = 64 * 1024 - new TextEncoder().encode(text).byteLength;
 
   function submit(e?: FormEvent) {
@@ -411,8 +479,8 @@ function Composer({ participants, onSend }: { participants: ActorRef[]; onSend: 
         <label className="flex items-center gap-gutter-xs font-label text-label-sm text-primary">
           To
           <select value={to} onChange={(e) => setTo(e.target.value)} className="px-gutter-sm py-1 rounded-full bg-surface-container-low border border-outline-variant font-label text-label-sm text-on-surface">
-            <option value="">Session (no specific recipient)</option>
-            {participants.map((p) => (
+            <option value="">{mode === "advisor" ? "Advisor only" : "Advisor + orchestrator"}</option>
+            {others.map((p) => (
               <option key={`${p.kind}:${p.id}`} value={`${p.kind}:${p.id}`}>{actorName(p)}</option>
             ))}
           </select>

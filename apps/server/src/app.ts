@@ -48,6 +48,10 @@ import { defaultExec, type Exec, WorkspaceService } from "./workspace/service";
 import { CentralAgents } from "./team/central-agents";
 import { registerTeam } from "./team/routes";
 import { type MemberRunner, TaskService, TeamService } from "./team/service";
+import { registerDirect } from "./direct/routes";
+import { DirectService } from "./direct/service";
+import { cliCommand } from "./runtimes/registry";
+import type { AccountId, ProjectId as ProjectIdT } from "@aicommander/contracts";
 
 declare module "fastify" {
   interface FastifyRequest {
@@ -82,6 +86,8 @@ export interface AppDeps {
   memberRunner?: MemberRunner;
   /** Where this machine's ssh key and known_hosts are (tests); default ~/.ssh. */
   sshDir?: string;
+  /** Direct mode terminal bridge overrides (tests). */
+  direct?: { binaries?: { tmux?: string; docker?: string; python?: string }; commanderSocket?: string };
 }
 
 export interface AppContext {
@@ -492,6 +498,28 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
     }
     return out;
   };
+  // Direct mode: the owner types into native Claude Code sessions; Commander is only the terminal.
+  const direct = await DirectService.load({
+    store,
+    claudePath: async () => deps.orchestratorDefaults?.claudePath ?? (await cliCommand("claude-code", runtimesFile)),
+    accountEnv: async (id) => {
+      const a = await accounts.get(id as AccountId);
+      if (a.kind !== "claude-cli") throw new HttpError(409, "conflict", "that account is not a Claude Code account");
+      const env = await accounts.envFor("claude-code", a.id);
+      return { configDir: env.CLAUDE_CONFIG_DIR ?? null, label: a.label };
+    },
+    workdirFor: async (pid: ProjectIdT) => {
+      const r = await workspace.resolve(pid).catch((e: unknown) => ({ error: e instanceof Error ? e.message : String(e) }));
+      if (!r) return { reason: "Set this project's work location (a folder on this server) first." };
+      if ("error" in r) return { reason: r.error };
+      if (r.workspace.kind !== "local") return { reason: "This project works over SSH. Starting Claude Code there from Commander is not built yet; add that server's tmux as a session source instead." };
+      return { path: r.workspace.path };
+    },
+    paused: () => writePause.paused,
+    ...(deps.direct?.binaries ? { binaries: deps.direct.binaries } : {}),
+    ...(deps.direct?.commanderSocket ? { commanderSocket: deps.direct.commanderSocket } : {}),
+  });
+  registerDirect(app, ctx, direct);
   registerSteering(app, ctx);
   registerWorkspace(app, ctx);
   registerServers(app, ctx, {

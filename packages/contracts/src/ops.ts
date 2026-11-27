@@ -41,6 +41,9 @@ export const SecurityEventType = z.enum([
   "servers.ssh_key_created",
   "workspace.code",
   "containers.linked",
+  "direct.attached",
+  "direct.session_started",
+  "direct.session_ended",
 ]);
 export type SecurityEventType = z.infer<typeof SecurityEventType>;
 

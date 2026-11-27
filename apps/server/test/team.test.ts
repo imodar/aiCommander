@@ -107,7 +107,7 @@ describe("central agents and the per-project choice", () => {
     const sess = await openSession(s.app, b, p.id, "Chat");
     const send = async (text: string) => {
       const before = seen.length;
-      await s!.app.inject({ method: "POST", url: `/api/projects/${p.id}/sessions/${sess.id}/messages`, headers: b.headers(), payload: { kind: "chat", content: { type: "text", text } } });
+      await s!.app.inject({ method: "POST", url: `/api/projects/${p.id}/sessions/${sess.id}/messages`, headers: b.headers(), payload: { kind: "chat", recipients: [{ kind: "agent", id: "openai:advisor" }, { kind: "agent", id: "claude-code:orchestrator" }], content: { type: "text", text } } });
       await waitFor(async () => seen.length, (n) => n > before);
       await waitFor(async () => s!.ctx.relay!.isRunning(sess.id as never), (r) => !r);
     };
@@ -185,7 +185,7 @@ describe("member accounts and tasks", () => {
 
     const sess = await openSession(s.app, b, p.id, "Build");
     const msgs = `/api/projects/${p.id}/sessions/${sess.id}/messages`;
-    await s.app.inject({ method: "POST", url: msgs, headers: b.headers(), payload: { kind: "chat", content: { type: "text", text: "build the feature" } } });
+    await s.app.inject({ method: "POST", url: msgs, headers: b.headers(), payload: { kind: "chat", recipients: [{ kind: "agent", id: "openai:advisor" }, { kind: "agent", id: "claude-code:orchestrator" }], content: { type: "text", text: "build the feature" } } });
     await waitFor(async () => asked.length, (n) => n > 0);
 
     // The orchestrator was told who it can assign to, and how.
@@ -221,7 +221,7 @@ describe("member accounts and tasks", () => {
     const after = await waitFor(async () => (await s!.app.inject({ url: msgs, headers: b.headers() })).json().data, (m) => m.filter((x: { kind: string }) => x.kind === "system").length >= 3);
     expect(after.some((x: { content: { text: string } }) => x.content.text.startsWith('claude-b finished "Frontend part"'))).toBe(true);
     answer = "noted";
-    await s.app.inject({ method: "POST", url: msgs, headers: b.headers(), payload: { kind: "chat", content: { type: "text", text: "status?" } } });
+    await s.app.inject({ method: "POST", url: msgs, headers: b.headers(), payload: { kind: "chat", recipients: [{ kind: "agent", id: "openai:advisor" }, { kind: "agent", id: "claude-code:orchestrator" }], content: { type: "text", text: "status?" } } });
     await waitFor(async () => asked.length, (n) => n > 1);
     expect(asked[1]).toContain('- claude-b, "Frontend part": done. claude-b did it');
     await waitFor(async () => s!.ctx.relay!.isRunning(sess.id as never), (r) => !r);
@@ -410,8 +410,8 @@ describe("chat commands", () => {
     await s.app.inject({ method: "PUT", url: `/api/projects/${p.id}/team/members`, headers: b.headers(), payload: { members: [{ name: "solo", accountId: "system-claude", model: null, parallel: 3 }] } });
     const sess = await openSession(s.app, b, p.id, "Ops");
     const msgs = `/api/projects/${p.id}/sessions/${sess.id}/messages`;
-    expect((await s.app.inject({ method: "POST", url: msgs, headers: b.headers(), payload: { kind: "chat", content: { type: "text", text: "/status" } } })).statusCode).toBe(201);
-    await s.app.inject({ method: "POST", url: msgs, headers: b.headers(), payload: { kind: "chat", content: { type: "text", text: "/tasks" } } });
+    expect((await s.app.inject({ method: "POST", url: msgs, headers: b.headers(), payload: { kind: "chat", recipients: [{ kind: "agent", id: "openai:advisor" }, { kind: "agent", id: "claude-code:orchestrator" }], content: { type: "text", text: "/status" } } })).statusCode).toBe(201);
+    await s.app.inject({ method: "POST", url: msgs, headers: b.headers(), payload: { kind: "chat", recipients: [{ kind: "agent", id: "openai:advisor" }, { kind: "agent", id: "claude-code:orchestrator" }], content: { type: "text", text: "/tasks" } } });
     const m = (await s.app.inject({ url: msgs, headers: b.headers() })).json().data as { kind: string; content: { text: string } }[];
     const sys = m.filter((x) => x.kind === "system").map((x) => x.content.text);
     expect(sys[0]).toContain("- solo:");

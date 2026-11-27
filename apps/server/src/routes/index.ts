@@ -141,14 +141,15 @@ export function registerApiRoutes(app: FastifyInstance, ctx: AppContext): void {
         return reply.status(res.duplicate ? 200 : 201).send(res.message);
       }
     }
-    if (ctx.relay && p.actor.kind === "owner" && body.kind === "chat" && body.content.type === "text" && addressedToAdvisor(body.recipients)) {
+    const mode = relayModeOf(body.recipients);
+    if (ctx.relay && p.actor.kind === "owner" && body.kind === "chat" && body.content.type === "text" && mode) {
       // Emergency pause (Backup & Recovery): no new advisor/orchestrator runs. A run already in progress finishes and records its result.
       if (ctx.writePause.paused) {
         await ctx.security.recordThrottled(`refused:relay:${p.actor.id}`, 60_000, { type: "control.write_refused", outcome: "refused", actor: p.actor, ip: req.ip, detail: "advisor relay request while AI writes are paused" }).catch(() => {});
         throw new HttpError(423, "unavailable", "AI actions are paused (Backup & Recovery). Resume them to send this to the advisor.", true);
       }
       const session = await store.getSession(pid, sid);
-      if (session?.status === "open") return dispatchToAdvisor(ctx, req, reply, pid, sid, p.actor, body.content.text, body.id);
+      if (session?.status === "open") return dispatchToAdvisor(ctx, req, reply, pid, sid, p.actor, body.content.text, body.id, mode);
     }
     // The sender is always the authenticated identity, never client-supplied.
     const res = await store.appendMessage(pid, sid, { ...body, sender: p.actor });
@@ -247,20 +248,29 @@ export function registerApiRoutes(app: FastifyInstance, ctx: AppContext): void {
 }
 
 /** Owner chat goes to the advisor when it names the advisor, or names nobody. */
-function addressedToAdvisor(recipients: readonly ActorRef[] | undefined): boolean {
-  if (!recipients || recipients.length === 0) return true;
-  return recipients.every((r) => r.kind === ACTORS.advisor.kind && r.id === ACTORS.advisor.id);
+/**
+ * Which AI mode the owner chose for this message, from its recipients. Only an explicit choice runs a
+ * model: the advisor alone = Advisor mode; the advisor and the orchestrator = Collaboration mode.
+ * No recipient (or anyone else) = the message is only stored. Direct mode never comes through here:
+ * it is typed straight into the native session's terminal (/api/direct).
+ */
+export function relayModeOf(recipients: readonly ActorRef[] | undefined): "advisor" | "collaboration" | null {
+  if (!recipients || recipients.length === 0) return null;
+  const is = (r: ActorRef, a: ActorRef) => r.kind === a.kind && r.id === a.id;
+  if (recipients.every((r) => is(r, ACTORS.advisor))) return "advisor";
+  const both = recipients.every((r) => is(r, ACTORS.advisor) || is(r, ACTORS.orchestrator));
+  return both && recipients.some((r) => is(r, ACTORS.advisor)) && recipients.some((r) => is(r, ACTORS.orchestrator)) ? "collaboration" : null;
 }
 
 /**
  * Hands an owner message to the relay. Answers as soon as the owner's message is durably stored;
  * the advisor and orchestrator hops continue in the background and arrive over the event stream.
  */
-async function dispatchToAdvisor(ctx: AppContext, req: FastifyRequest, reply: FastifyReply, pid: ProjectIdT, sid: Message["platformSessionId"], owner: ActorRef, text: string, clientId: Message["id"] | undefined) {
+async function dispatchToAdvisor(ctx: AppContext, req: FastifyRequest, reply: FastifyReply, pid: ProjectIdT, sid: Message["platformSessionId"], owner: ActorRef, text: string, clientId: Message["id"] | undefined, mode: "advisor" | "collaboration") {
   const relay = ctx.relay!;
   const accepted = new Promise<{ message: Message; duplicate: boolean }>((resolve, reject) => {
     relay
-      .submit(pid, sid, owner, text, clientId, { onAccepted: (message, duplicate) => resolve({ message, duplicate }) })
+      .submit(pid, sid, owner, text, clientId, { mode, onAccepted: (message, duplicate) => resolve({ message, duplicate }) })
       .then((out) => req.log.info({ projectId: pid, sessionId: sid, status: out.status }, "advisor request finished"))
       .catch((e: unknown) => {
         reject(e);

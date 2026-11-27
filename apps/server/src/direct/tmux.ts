@@ -1,0 +1,128 @@
+import { z } from "zod";
+
+/*
+ * Where native terminal sessions live. Commander never runs a free-form command line here:
+ * every argv is built from these validated fields.
+ *
+ * - "commander": Commander's own tmux server (socket "aicommander"), running as Commander's
+ *   user. Claude Code sessions Commander starts for a project live there.
+ * - "local": an existing tmux server on this machine, as Commander's user (optional socket name).
+ * - "docker": an existing tmux server inside a container, reached with `docker exec`
+ *   (optionally `sudo -n docker`, for a sudoers rule that allows exactly these commands).
+ */
+
+export const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const CONTAINER = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
+const USER = /^([a-z_][a-z0-9_-]{0,31}|[0-9]{1,10})$/;
+
+export const TmuxSource = z.strictObject({
+  id: z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/),
+  label: z.string().min(1).max(80),
+  kind: z.enum(["local", "docker"]),
+  /** docker only: container name or id. */
+  container: z.string().regex(CONTAINER).optional(),
+  /** docker only: the user that owns the tmux server inside the container. */
+  user: z.string().regex(USER).optional(),
+  /** tmux -L socket name; absent = tmux's default socket. */
+  socket: z.string().regex(NAME).optional(),
+  /** docker only: run `sudo -n <docker>` (a sudoers rule allows exactly these commands). */
+  sudo: z.boolean().optional(),
+  /** Project this source belongs to; absent = shown in every project. */
+  projectId: z.string().max(80).optional(),
+});
+export type TmuxSource = z.infer<typeof TmuxSource>;
+
+export const COMMANDER_SOURCE_ID = "commander";
+export const COMMANDER_SOCKET = "aicommander";
+
+export interface TmuxBinaries {
+  tmux: string;
+  docker: string;
+}
+
+/** tmux list-sessions format: fields cannot contain a tab (tmux replaces control characters). */
+export const LIST_FORMAT = ["#{session_name}", "#{session_attached}", "#{session_created}", "#{pane_current_command}", "#{pane_current_path}"].join("\t");
+
+type Source = Pick<TmuxSource, "kind" | "container" | "user" | "socket" | "sudo">;
+
+/** argv that runs `tmux <args>` in that source. `tty` adds docker's -it (attach needs a terminal). */
+export function tmuxArgv(src: Source, bin: TmuxBinaries, args: string[], tty = false): string[] {
+  const sock = src.socket ? ["-L", src.socket] : [];
+  if (src.kind === "local") return [bin.tmux, ...sock, ...args];
+  if (!src.container) throw new Error("a docker source needs a container");
+  return [
+    ...(src.sudo ? ["sudo", "-n"] : []),
+    bin.docker,
+    "exec",
+    ...(tty ? ["-it"] : []),
+    ...(src.user ? ["-u", src.user] : []),
+    ...(tty ? ["-e", "TERM=xterm-256color"] : []),
+    src.container,
+    "tmux",
+    ...sock,
+    ...args,
+  ];
+}
+
+export function attachArgv(src: Source, bin: TmuxBinaries, session: string, readOnly: boolean): string[] {
+  if (!NAME.test(session)) throw new Error("invalid tmux session name");
+  // "=" = exact name match, never a prefix of another session.
+  return tmuxArgv(src, bin, ["attach-session", ...(readOnly ? ["-r"] : []), "-t", `=${session}`], true);
+}
+
+export function listArgv(src: Source, bin: TmuxBinaries): string[] {
+  return tmuxArgv(src, bin, ["list-sessions", "-F", LIST_FORMAT]);
+}
+
+export interface TmuxSession {
+  name: string;
+  attachedClients: number;
+  createdAt: string | null;
+  /** What runs in the session's active pane (claude, node, bash, ...). */
+  command: string;
+  path: string;
+  /** The active pane looks like Claude Code. */
+  claude: boolean;
+}
+
+export function parseList(stdout: string): TmuxSession[] {
+  const out: TmuxSession[] = [];
+  for (const line of stdout.split("\n")) {
+    if (!line.trim()) continue;
+    const [name = "", attached = "0", created = "", command = "", ...rest] = line.split("\t");
+    if (!NAME.test(name)) continue;
+    const secs = Number(created);
+    out.push({
+      name,
+      attachedClients: Number(attached) || 0,
+      createdAt: Number.isFinite(secs) && secs > 0 ? new Date(secs * 1000).toISOString() : null,
+      command: command.slice(0, 64),
+      path: rest.join("\t").slice(0, 500),
+      claude: /claude/i.test(command),
+    });
+  }
+  return out;
+}
+
+/** tmux's answer when the server or socket does not exist: no sessions, not an error. */
+export function noServer(stderr: string): boolean {
+  return /no server running|error connecting to|No such file or directory|no sessions/i.test(stderr);
+}
+
+/**
+ * The sudoers lines a docker source with sudo needs: exactly `docker exec` into that container
+ * for tmux, nothing else. Shown to the owner to install as root.
+ */
+export function sudoersFor(account: string, src: Source, docker: string): string | null {
+  if (src.kind !== "docker" || !src.sudo || !src.container) return null;
+  const u = src.user ? ` -u ${src.user}` : "";
+  return [
+    `${account} ALL=(root) NOPASSWD: ${docker} exec${u} ${src.container} tmux *`,
+    `${account} ALL=(root) NOPASSWD: ${docker} exec -it${u} -e TERM=xterm-256color ${src.container} tmux *`,
+  ].join("\n");
+}
+
+/** POSIX shell single-quoting. */
+export function sq(s: string): string {
+  return `'${s.replace(/'/g, `'\\''`)}'`;
+}
