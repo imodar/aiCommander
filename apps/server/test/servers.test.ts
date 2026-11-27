@@ -141,7 +141,12 @@ describe("SSH servers", () => {
     const check = res.json();
     expect(check.steps.map((x: { name: string; ok: boolean }) => [x.name, x.ok])).toEqual([["Connection", true], ["git", true], ["Claude Code", false], ["Docker", true]]);
     // Every ssh call is batch mode with strict host keys.
-    for (const c of calls.filter((c) => c[0] === "ssh" && c[1] !== "-G")) expect(c.join(" ")).toContain("StrictHostKeyChecking=yes");
+    // ...and uses the known_hosts and key Commander shows and trusts, not ssh's own ~ (taken from the passwd entry).
+    for (const c of calls.filter((c) => c[0] === "ssh" && c[1] !== "-G")) {
+      expect(c.join(" ")).toContain("StrictHostKeyChecking=yes");
+      expect(c).toContain(`UserKnownHostsFile="${path.join(sshDir, "known_hosts")}"`);
+      expect(c).toContain(`IdentityFile="${path.join(sshDir, "id_ed25519")}"`);
+    }
   });
 
   it("browses only folders inside the allowed roots, on a server and on this machine", async () => {

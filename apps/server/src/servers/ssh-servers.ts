@@ -142,7 +142,7 @@ export class SshServers {
 
   /** Runs one command line on a server. */
   run(t: SshTarget, remote: string, timeoutMs = 30_000, maxStdout = 4000) {
-    return this.exec("ssh", sshArgs(t, remote), { env: this.env(), timeoutMs, maxStdout });
+    return this.exec("ssh", sshArgs(t, remote, this.sshDir), { env: this.env(), timeoutMs, maxStdout });
   }
 
   private async publicKey(): Promise<string | null> {
@@ -170,7 +170,7 @@ export class SshServers {
 
   /** Where ssh would really connect for this address (an ssh config alias may rename the host or port). */
   private async resolve(t: SshTarget): Promise<{ host: string; port: number }> {
-    const r = await this.exec("ssh", ["-G", ...(t.port ? ["-p", String(t.port)] : []), "--", t.destination], { env: this.env(), timeoutMs: 10_000 });
+    const r = await this.exec("ssh", ["-G", "-o", `UserKnownHostsFile=${path.join(this.sshDir, "known_hosts")}`, ...(t.port ? ["-p", String(t.port)] : []), "--", t.destination], { env: this.env(), timeoutMs: 10_000 });
     const host = /^hostname (\S+)$/m.exec(r.stdout)?.[1] ?? t.destination.replace(/^[^@]*@/, "");
     const port = Number(/^port (\d+)$/m.exec(r.stdout)?.[1] ?? t.port ?? 22);
     if (!HOST.test(host) || host.startsWith("-")) throw new HttpError(400, "invalid_input", "the server address is not valid");

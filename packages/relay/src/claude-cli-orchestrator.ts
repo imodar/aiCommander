@@ -398,9 +398,21 @@ export const shellQuote = shq;
  * Arguments for this machine's ssh client: batch mode (never a password prompt), strict host keys
  * (an unknown server is refused, not trusted on first use), and one remote command line.
  */
-export function sshArgs(ws: { destination: string; port?: number | undefined }, remote: string): string[] {
+/** Commander's own ssh folder: $HOME/.ssh of the Commander process. */
+export function commanderSshDir(): string {
+  return path.join(process.env.HOME || os.homedir(), ".ssh");
+}
+
+/**
+ * ssh resolves "~" from the account's passwd entry, not from $HOME. When Commander runs with its
+ * own HOME (the account install does), ssh would read another known_hosts and offer other keys than
+ * the ones Commander shows and trusts. So both are named explicitly.
+ */
+export function sshArgs(ws: { destination: string; port?: number | undefined }, remote: string, sshDir: string = commanderSshDir()): string[] {
   if (!SSH_DESTINATION.test(ws.destination)) throw new Error("invalid ssh destination");
-  return ["-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=30", ...(ws.port ? ["-p", String(ws.port)] : []), "--", ws.destination, remote];
+  const q = (p: string) => `"${p.replace(/["\\]/g, "")}"`;
+  const own = ["id_ed25519", "id_ecdsa", "id_rsa"].flatMap((n) => ["-o", `IdentityFile=${q(path.join(sshDir, n))}`]);
+  return ["-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", `UserKnownHostsFile=${q(path.join(sshDir, "known_hosts"))}`, ...own, "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=30", ...(ws.port ? ["-p", String(ws.port)] : []), "--", ws.destination, remote];
 }
 
 /** The environment ssh itself needs, taken from an allowlisted environment. */

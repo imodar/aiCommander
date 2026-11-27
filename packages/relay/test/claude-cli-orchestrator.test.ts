@@ -314,10 +314,12 @@ describe("ClaudeCliOrchestrator: project work locations", () => {
     expect(r).toMatchObject({ ok: true, text: "remote ok" });
     const c = f.calls[0]!;
     expect(c.cmd).toBe("ssh");
-    expect(c.args.slice(0, 12)).toEqual(["-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=30", "-p", "2222", "--"]);
-    expect(c.args[12]).toBe("deploy@app-1.example");
-    const remote = c.args[13]!;
-    expect(c.args).toHaveLength(14);
+    // Commander's own known_hosts and keys, named explicitly: ssh would otherwise take ~ from the passwd entry, not $HOME.
+    const dir = path.join(process.env.HOME || os.homedir(), ".ssh");
+    expect(c.args.slice(0, 20)).toEqual(["-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", `UserKnownHostsFile="${dir}/known_hosts"`, "-o", `IdentityFile="${dir}/id_ed25519"`, "-o", `IdentityFile="${dir}/id_ecdsa"`, "-o", `IdentityFile="${dir}/id_rsa"`, "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=30", "-p", "2222", "--"]);
+    expect(c.args[20]).toBe("deploy@app-1.example");
+    const remote = c.args[21]!;
+    expect(c.args).toHaveLength(22);
     expect(remote.startsWith(`cd -- '/srv/my app/it'\\''s' && exec '/opt/claude/bin/claude' '-p' `)).toBe(true);
     // Agents travel inline (a file written here does not exist there); MCP servers and their secrets never leave this machine.
     expect(remote).toContain(`'--agents' '{"reviewer":`);
