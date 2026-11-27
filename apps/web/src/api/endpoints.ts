@@ -25,6 +25,12 @@ import type {
   RuntimeHealth,
   RuntimeRegistry,
   Session,
+  SetWorkspaceRequest,
+  SteeringDoc,
+  SteeringKind,
+  SteeringView,
+  WorkspaceTestResult,
+  WorkspaceView,
 } from "@aicommander/contracts";
 import { del, get, getObserved, post, put, request, seg } from "./client";
 import type { AppendMessageRequest, LoginRequest, MeResponse } from "./types";
@@ -63,12 +69,26 @@ export const api = {
 
   infra: <T>(path: string, signal?: AbortSignal) => getObserved<T>(`/api/infra/${path}`, signal),
 
+  /** Project steering: the project's operational files, kept in Commander (never in its code). */
+  steering: (pid: string, signal?: AbortSignal) => getObserved<SteeringView>(`/api/projects/${seg(pid)}/steering`, signal),
+  steeringDoc: (pid: string, docId: string, signal?: AbortSignal) => getObserved<SteeringDoc>(`/api/projects/${seg(pid)}/steering/${seg(docId)}`, signal),
+  createSteeringDoc: (pid: string, body: { title: string; kind: Exclude<SteeringKind, "memory">; markdown?: string; shareWithAgents?: boolean }) =>
+    post<SteeringDoc>(`/api/projects/${seg(pid)}/steering`, body).then((r) => r.data),
+  updateSteeringDoc: (pid: string, docId: string, body: { title?: string; kind?: Exclude<SteeringKind, "memory">; markdown?: string; shareWithAgents?: boolean; ifUpdatedAt?: string }) =>
+    put<SteeringDoc>(`/api/projects/${seg(pid)}/steering/${seg(docId)}`, body).then((r) => r.data),
+  deleteSteeringDoc: (pid: string, docId: string) => del<void>(`/api/projects/${seg(pid)}/steering/${seg(docId)}`).then(() => undefined),
+
+  /** Where the project's code lives and what the orchestrator may do there. */
+  workspace: (pid: string, signal?: AbortSignal) => getObserved<WorkspaceView>(`/api/projects/${seg(pid)}/workspace`, signal),
+  setWorkspace: (pid: string, body: SetWorkspaceRequest) => put<WorkspaceView>(`/api/projects/${seg(pid)}/workspace`, body).then((r) => r.data),
+  testWorkspace: (pid: string) => post<WorkspaceTestResult>(`/api/projects/${seg(pid)}/workspace/test`).then((r) => r.data),
+
   /** Agent Studio (owner only): the team, where each agent works, and its recent activity. */
   agents: (signal?: AbortSignal) => getObserved<AgentView[]>("/api/agents", signal),
   projectAgents: (projectId: string, signal?: AbortSignal) => getObserved<ProjectAgentsView>(`/api/projects/${seg(projectId)}/agents`, signal),
   agentActivity: (id: string, signal?: AbortSignal) => getObserved<AgentActivityItem[]>(`/api/agents/${seg(id)}/activity`, signal),
-  createAgent: (body: { id: string; name: string; description?: string }) => post<AgentDefinition>("/api/agents", body).then((r) => r.data),
-  updateAgent: (id: string, body: { name?: string; description?: string }) => request<AgentDefinition>(`/api/agents/${seg(id)}`, { method: "PATCH", body }).then((r) => r.data),
+  createAgent: (body: { id: string; name: string; description?: string; instructions?: string }) => post<AgentDefinition>("/api/agents", body).then((r) => r.data),
+  updateAgent: (id: string, body: { name?: string; description?: string; instructions?: string }) => request<AgentDefinition>(`/api/agents/${seg(id)}`, { method: "PATCH", body }).then((r) => r.data),
   deleteAgent: (id: string) => request<void>(`/api/agents/${seg(id)}`, { method: "DELETE" }).then(() => undefined),
 
   setAssignment: (role: string, body: { providerId: string; model: string | null }) =>

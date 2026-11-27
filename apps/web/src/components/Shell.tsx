@@ -32,11 +32,13 @@ export function navItems(pid: string | undefined): NavGroup[] {
         { to: `${p}/chat`, icon: "forum", label: "Command Room", short: "Chat", needsProject: true },
         { to: `${p}/sessions`, icon: "chat", label: "Sessions", short: "Sessions", needsProject: true },
         { to: `${p}/ops`, icon: "monitoring", label: "Live Operations", short: "Live Ops", needsProject: true },
+        { to: `${p}/setup`, icon: "deployed_code", label: "Project setup", short: "Setup", needsProject: true },
       ],
     },
     {
       group: "Intelligence",
       items: [
+        { to: `${p}/steering`, icon: "edit", label: "Steering", short: "Steering", needsProject: true },
         { to: `${p}/brain`, icon: "menu_book", label: "Project Brain", short: "Brain", needsProject: true },
         { to: `${p}/instructions`, icon: "rule", label: "Effective Instructions", short: "Instructions", needsProject: true },
         { to: `${p}/agents`, icon: "smart_toy", label: "Agent Studio", short: "Agents", needsProject: true },

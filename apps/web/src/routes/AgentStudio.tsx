@@ -10,7 +10,7 @@ import { relativeTime } from "../lib/format";
 import { useObserved } from "../lib/hooks";
 
 const stateTone: Record<AgentView["state"]["state"], Tone> = { ready: "success", not_configured: "warning", not_connected: "neutral" };
-const stateLabel: Record<AgentView["state"]["state"], string> = { ready: "Ready", not_configured: "Not configured", not_connected: "Not connected yet" };
+const stateLabel: Record<AgentView["state"]["state"], string> = { ready: "Ready", not_configured: "Not configured", not_connected: "Cannot run yet" };
 const roleLabel = { advisor: "Advisor", orchestrator: "Orchestrator", worker: "Worker" } as const;
 
 const errText = (e: unknown) => (e instanceof ApiRequestError ? e.message : String(e));
@@ -135,7 +135,7 @@ function AgentCard({ view, reg, regError, onChanged }: { view: AgentView; reg: R
         <div className="min-w-0 flex-1">
           <p className="font-label text-label-sm text-on-surface-variant">Runs on</p>
           <p className="font-body text-body-md">
-            {view.runtime.source === "none" ? "Nothing assigned" : providerName(view.runtime.providerId, reg)}
+            {view.runtime.source === "none" ? (a.roleClass === "worker" ? "The orchestrator's model" : "Nothing assigned") : providerName(view.runtime.providerId, reg)}
             {view.runtime.source !== "none" && <span className="text-on-surface-variant"> · {view.runtime.model ?? "runtime default model"}</span>}
           </p>
           <p className="font-label text-label-sm text-on-surface-variant">
@@ -147,6 +147,7 @@ function AgentCard({ view, reg, regError, onChanged }: { view: AgentView; reg: R
         {!picking && <Button className="py-0.5" onClick={() => setPicking(true)}><Icon name="swap_horiz" /> Change</Button>}
       </div>
       {picking && <RuntimePicker target={{ id: a.id, name: a.name, roleClass: a.roleClass, runtime: view.runtime }} reg={reg} regError={regError} onCancel={() => setPicking(false)} onSaved={() => (setPicking(false), onChanged())} />}
+      {a.roleClass === "worker" && <WorkerInstructions agent={a} onChanged={onChanged} />}
 
       <section className="flex flex-col gap-gutter-xs min-w-0">
         <h3 className="font-label text-label-md text-on-surface-variant">Where it works{projectId ? " in this project" : ""}</h3>
@@ -183,6 +184,40 @@ function AgentCard({ view, reg, regError, onChanged }: { view: AgentView; reg: R
       </footer>
       {error && <p role="alert" className="font-body text-body-sm text-error">{error}</p>}
     </Card>
+  );
+}
+
+/** A team member's own instructions: what the orchestrator hands it as its brief when it delegates. */
+function WorkerInstructions({ agent, onChanged }: { agent: AgentView["agent"]; onChanged: () => void }) {
+  const [text, setText] = useState(agent.instructions ?? "");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const dirty = text.trim() !== (agent.instructions ?? "");
+  async function save(e: FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      await api.updateAgent(agent.id, { instructions: text.trim() });
+      onChanged();
+    } catch (err) {
+      setError(errText(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <details className="rounded-2xl bg-surface-container-lowest px-gutter-md py-gutter-sm">
+      <summary className="cursor-pointer font-label text-label-md text-on-surface-variant">Instructions{agent.instructions ? "" : " (none yet: it works from its description)"}</summary>
+      <form onSubmit={save} className="flex flex-col gap-gutter-sm mt-gutter-sm" aria-label={`Instructions for ${agent.name}`}>
+        <textarea aria-label={`Instructions for ${agent.name}`} value={text} onChange={(e) => setText(e.target.value)} maxLength={8000} rows={5} dir="auto" className="px-gutter-md py-2 rounded-2xl bg-surface border border-outline-variant font-body text-body-sm focus-visible:ring-2 focus-visible:ring-primary" />
+        <div className="flex items-center gap-gutter-sm">
+          <Button type="submit" variant="primary" className="py-0.5" disabled={busy || !dirty}>Save instructions</Button>
+          <span className="font-label text-label-sm text-on-surface-variant">Used from the next request.</span>
+        </div>
+        {error && <p role="alert" className="font-body text-body-sm text-error">{error}</p>}
+      </form>
+    </details>
   );
 }
 
@@ -282,6 +317,7 @@ function ProjectAgentMap({ projectId, reg, regError }: { projectId: string; reg:
 function AddWorker({ onAdded }: { onAdded: () => void }) {
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
+  const [instructions, setInstructions] = useState("");
   const [error, setError] = useState<string | null>(null);
   const id = name.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").replace(/^[^a-z]+/, "").slice(0, 40);
 
@@ -290,9 +326,10 @@ function AddWorker({ onAdded }: { onAdded: () => void }) {
     if (!id) return;
     setError(null);
     try {
-      await api.createAgent({ id, name: name.trim(), description: description.trim() });
+      await api.createAgent({ id, name: name.trim(), description: description.trim(), instructions: instructions.trim() });
       setName("");
       setDescription("");
+      setInstructions("");
       onAdded();
     } catch (err) {
       setError(errText(err));
@@ -310,9 +347,13 @@ function AddWorker({ onAdded }: { onAdded: () => void }) {
           <span className="font-label text-label-sm text-on-surface-variant">What it does</span>
           <input value={description} onChange={(e) => setDescription(e.target.value)} maxLength={500} placeholder="e.g. Reviews pull requests" className="px-gutter-md py-1.5 rounded-full bg-surface border border-outline-variant font-body text-body-md focus-visible:ring-2 focus-visible:ring-primary" />
         </label>
+        <label className="flex flex-col gap-gutter-xs w-full">
+          <span className="font-label text-label-sm text-on-surface-variant">How it works (its instructions, optional)</span>
+          <textarea value={instructions} onChange={(e) => setInstructions(e.target.value)} maxLength={8000} rows={3} dir="auto" placeholder="e.g. Review for bugs first, then security, then style. Quote the file and line for every finding." className="px-gutter-md py-2 rounded-2xl bg-surface border border-outline-variant font-body text-body-md focus-visible:ring-2 focus-visible:ring-primary" />
+        </label>
         <Button type="submit" variant="primary" disabled={!id}><Icon name="add" /> Add</Button>
         <p className="w-full font-body text-body-sm text-on-surface-variant">
-          {id ? <>Id <span className="font-mono">{id}</span>. </> : null}Workers get a runtime here, but Commander does not send them work yet; they show as "Not connected yet" until it does.
+          {id ? <>Id <span className="font-mono">{id}</span>. </> : null}The orchestrator hands a team member work when a request fits what it does, in any project. It works with the orchestrator's own tools and nothing more, on a Claude Code model you can pick here.
         </p>
         {error && <p role="alert" className="w-full font-body text-body-sm text-error">{error}</p>}
       </form>
