@@ -5,6 +5,9 @@ import { ApiRequestError } from "../api/client";
 import { api } from "../api/endpoints";
 import { Badge, Button, Card, Icon, PageHeader } from "../components/ui";
 import { AgentsChoice } from "../components/Team";
+import { ProjectGitHubCard } from "../components/ProjectGitHubCard";
+import { CodeOnServer, ProjectContainers, WhereThingsLive } from "../components/ProjectServers";
+import { WorkLocation } from "./ProjectSetup";
 import { slugify } from "./Projects";
 
 /*
@@ -18,10 +21,13 @@ interface BrainSummary {
   skipped: { path: string; reason: string }[];
 }
 
-type Step = "details" | "agents" | "import" | "review" | "done";
+type Step = "details" | "agents" | "github" | "code" | "containers" | "import" | "review" | "done";
 const STEPS: { id: Step; label: string }[] = [
   { id: "details", label: "Project details" },
   { id: "agents", label: "Agents" },
+  { id: "github", label: "GitHub" },
+  { id: "code", label: "Server & folder" },
+  { id: "containers", label: "Containers" },
   { id: "import", label: "Import instructions" },
   { id: "review", label: "Review" },
   { id: "done", label: "Open" },
@@ -40,10 +46,11 @@ export function ImportWizard() {
   const [brain, setBrain] = useState<BrainSummary | null>(null);
   const [importError, setImportError] = useState<string | null>(null);
   const idx = STEPS.findIndex((s) => s.id === step);
+  const [codeKey, setCodeKey] = useState(0);
 
   return (
     <div className="max-w-3xl mx-auto">
-      <PageHeader title="Create or import a project" subtitle="Register a project and import its Markdown instructions read-only from a server checkout." />
+      <PageHeader title="Create or import a project" subtitle="Commander keeps the project's steering. Its code stays on its own server and on GitHub: the steps below connect them." />
       <ol className="flex flex-wrap gap-gutter-sm mb-gutter-lg" aria-label="Wizard steps">
         {STEPS.map((s, i) => (
           <li key={s.id} aria-current={s.id === step ? "step" : undefined} className={`flex items-center gap-gutter-xs font-label text-label-md ${i <= idx ? "text-on-surface" : "text-on-surface-variant"}`}>
@@ -63,7 +70,29 @@ export function ImportWizard() {
           }}
         />
       )}
-      {step === "agents" && project && <AgentsStep project={project} onNext={() => setStep("import")} />}
+      {step === "agents" && project && <AgentsStep project={project} onNext={() => setStep("github")} />}
+      {step === "github" && project && (
+        <StepShell
+          intro={<>Pick the GitHub account Commander uses for <strong>{project.name}</strong>, then its repository. Commander stores only this choice; the code stays on GitHub. Accounts are added on the Accounts page.</>}
+          onNext={() => setStep("code")}
+        >
+          <ProjectGitHubCard projectId={project.id} autoEdit onSaved={() => setCodeKey((k) => k + 1)} />
+        </StepShell>
+      )}
+      {step === "code" && project && (
+        <StepShell
+          intro={<>Choose where the code lives: the project's server and a folder on it (use Browse). Then get the code there with git: <strong>Clone</strong> the first time, <strong>Pull</strong> later to update. Commander does not copy or arrange the server's files.</>}
+          onNext={() => setStep("containers")}
+        >
+          <WorkLocation projectId={project.id} onSaved={() => setCodeKey((k) => k + 1)} />
+          <CodeOnServer projectId={project.id} refreshKey={codeKey} />
+        </StepShell>
+      )}
+      {step === "containers" && project && (
+        <StepShell intro={<>Which Docker containers belong to this project? Suggestions come first, with the reason. Link a whole Compose stack or single containers; you can change this any time on Project setup.</>} onNext={() => setStep("import")}>
+          <ProjectContainers projectId={project.id} />
+        </StepShell>
+      )}
       {step === "import" && project && (
         <ImportStep
           project={project}
@@ -118,6 +147,12 @@ function Details({ onCreated }: { onCreated: (p: Project) => void }) {
   }
 
   return (
+    <div className="flex flex-col gap-gutter-md">
+    <Card className="p-gutter-lg flex flex-col gap-gutter-sm">
+      <h2 className="font-title text-title-md">Before you start: what is kept where</h2>
+      <p className="font-body text-body-sm text-on-surface-variant">Commander is where the project is steered from: it is a holding place for notes, memory and plans, not for code. The code is saved on the project's server and on GitHub.</p>
+      <WhereThingsLive />
+    </Card>
     <Card className="p-gutter-lg">
       <form onSubmit={submit} className="grid gap-gutter-md" aria-label="Project details">
         <label className="flex flex-col gap-gutter-xs">
@@ -132,13 +167,16 @@ function Details({ onCreated }: { onCreated: (p: Project) => void }) {
           <span className="font-label text-label-md">Description (optional)</span>
           <textarea className={input} rows={2} maxLength={2000} value={description} onChange={(e) => setDescription(e.target.value)} />
         </label>
-        <label className="flex flex-col gap-gutter-xs">
-          <span className="font-label text-label-md">Workspace source on the server</span>
+        <details className="flex flex-col gap-gutter-xs">
+        <summary className="font-label text-label-md cursor-pointer">Advanced: import instructions from a folder on the Commander machine</summary>
+        <label className="flex flex-col gap-gutter-xs mt-gutter-xs">
+          <span className="font-label text-label-md">Folder with CLAUDE.md on this machine (optional)</span>
           <input className={`${input} font-mono`} maxLength={2048} placeholder="/srv/checkouts/my-project" value={source} onChange={(e) => setSource(e.target.value)} />
           <span className="font-body text-body-sm text-on-surface-variant">
-            Needed to import instructions. It must be under an allowed import root and is only read, never written or executed. Git URL import is not connected yet.
+            Only to copy instruction files (CLAUDE.md, agents) into Commander as a read-only snapshot. It must be under an allowed import root and is only read. This is not where the project's code lives: that is chosen in the next steps.
           </span>
         </label>
+        </details>
         {error && <p role="alert" className="font-body text-body-sm text-error">{error}</p>}
         <div className="flex justify-end">
           <Button variant="primary" type="submit" disabled={busy || !name.trim() || !effectiveSlug}>
@@ -147,6 +185,21 @@ function Details({ onCreated }: { onCreated: (p: Project) => void }) {
         </div>
       </form>
     </Card>
+    </div>
+  );
+}
+
+/** A wizard step around existing panels, with Continue. Nothing here is required: every part can be set later on Project setup. */
+function StepShell({ intro, onNext, children }: { intro: React.ReactNode; onNext: () => void; children: React.ReactNode }) {
+  return (
+    <div className="flex flex-col gap-gutter-md">
+      <Card className="p-gutter-md"><p className="font-body text-body-md">{intro}</p></Card>
+      {children}
+      <div className="flex justify-end gap-gutter-sm">
+        <Button variant="ghost" onClick={onNext}>Skip for now</Button>
+        <Button variant="primary" onClick={onNext}>Continue <Icon name="arrow_forward" className="flip-rtl" /></Button>
+      </div>
+    </div>
   );
 }
 
@@ -235,7 +288,7 @@ function ImportStep({
       ) : (
         <>
           <p className="font-body text-body-md text-on-surface-variant">
-            No workspace source was given, so there is nothing to import. You can import later from Project Brain after adding a source.
+            No instruction folder on this machine was given, so there is nothing to import now. You can import later from Project Brain.
           </p>
           <div className="flex justify-end">
             <Button variant="primary" onClick={onSkip}>Continue <Icon name="arrow_forward" className="flip-rtl" /></Button>
@@ -291,11 +344,11 @@ function Done({ project }: { project: Project }) {
   return (
     <Card className="p-gutter-lg flex flex-col gap-gutter-md">
       <p className="font-body text-body-md">
-        <strong>{project.name}</strong> is ready. Set where its code lives in Project setup, and its member accounts in Team & tasks.
+        <strong>{project.name}</strong> is ready. Everything chosen here can be changed on Project setup; member accounts are on Team & tasks.
       </p>
       <div className="flex flex-wrap justify-end gap-gutter-sm">
         <Link to={`${p}/instructions`} className="press px-gutter-lg py-2 rounded-full font-label text-label-md hover:bg-surface-container">Effective instructions</Link>
-        <Link to={`${p}/setup`} className="press px-gutter-lg py-2 rounded-full font-label text-label-md hover:bg-surface-container">Set its work location and repository</Link>
+        <Link to={`${p}/setup`} className="press px-gutter-lg py-2 rounded-full font-label text-label-md hover:bg-surface-container">Project setup</Link>
         <Link to={`${p}/team`} className="press px-gutter-lg py-2 rounded-full font-label text-label-md hover:bg-surface-container">Team & tasks</Link>
         <Link to={`${p}/chat`} className="press px-gutter-lg py-2 rounded-full font-label text-label-md bg-primary text-on-primary">Open Command Room</Link>
       </div>

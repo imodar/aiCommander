@@ -128,9 +128,15 @@ describe("Import wizard", () => {
     const user = userEvent.setup();
     renderAt("/import");
     await user.type(await screen.findByLabelText("Name"), "Alpha");
-    await user.type(screen.getByLabelText(/Workspace source on the server/), "/srv/alpha");
+    await user.click(screen.getByText(/Advanced: import instructions/));
+    await user.type(screen.getByLabelText(/Folder with CLAUDE.md on this machine/), "/srv/alpha");
     await user.click(screen.getByRole("button", { name: /Create project/ }));
     await user.click(await screen.findByRole("button", { name: /With the central agents/ }));
+    // GitHub, server and folder, containers: each can be skipped and set later.
+    for (const step of ["Pick the GitHub account", "Choose where the code lives", "Which Docker containers belong"]) {
+      expect(await screen.findByText(new RegExp(step))).toBeTruthy();
+      await user.click(screen.getByRole("button", { name: "Skip for now" }));
+    }
     await user.click(await screen.findByRole("button", { name: "Import instructions" }));
     expect(await screen.findByText(/Imported 1 document, skipped 1, 2 secret values redacted/)).toBeTruthy();
     expect(calls.find((c) => c.path === "/api/projects" && c.method === "POST")?.body).toMatchObject({ slug: "alpha", sourceRefs: [{ kind: "workspace", uri: "/srv/alpha", readOnly: true }] });
@@ -148,9 +154,15 @@ describe("Import wizard", () => {
     const user = userEvent.setup();
     renderAt("/import");
     await user.type(await screen.findByLabelText("Name"), "Alpha");
-    await user.type(screen.getByLabelText(/Workspace source on the server/), "/srv/alpha");
+    await user.click(screen.getByText(/Advanced: import instructions/));
+    await user.type(screen.getByLabelText(/Folder with CLAUDE.md on this machine/), "/srv/alpha");
     await user.click(screen.getByRole("button", { name: /Create project/ }));
     await user.click(await screen.findByRole("button", { name: /With the central agents/ }));
+    // GitHub, server and folder, containers: each can be skipped and set later.
+    for (const step of ["Pick the GitHub account", "Choose where the code lives", "Which Docker containers belong"]) {
+      expect(await screen.findByText(new RegExp(step))).toBeTruthy();
+      await user.click(screen.getByRole("button", { name: "Skip for now" }));
+    }
     await user.click(await screen.findByRole("button", { name: "Import instructions" }));
     expect(await screen.findByText(/Import failed: Source is outside the import roots/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Retry import" })).toBeTruthy();

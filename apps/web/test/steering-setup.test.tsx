@@ -18,10 +18,21 @@ let steering: SteeringView;
 let docs: Record<string, SteeringDoc>;
 let workspace: WorkspaceView;
 let conflict: boolean;
+let containers: any;
 
 beforeEach(() => {
   calls = [];
   conflict = false;
+  containers = {
+    sources: [{ source: "ssh:prod", kind: "ssh", displayName: "Production", ok: true, detail: "3 container(s), read with docker ps over ssh." }],
+    containers: [
+      { source: "ssh:prod", name: "shop-web-1", image: "acme/shop", state: "running", status: "Up", composeProject: "shop", composeService: "web", linked: null, hints: ["Its Compose files are inside this project's folder (/srv/shop)"], score: 95 },
+      { source: "ssh:prod", name: "shop-db-1", image: "postgres:16", state: "running", status: "Up", composeProject: "shop", composeService: "db", linked: null, hints: ["Its Compose files are inside this project's folder (/srv/shop)"], score: 95 },
+      { source: "ssh:prod", name: "blog", image: "wordpress", state: "exited", status: "Exited", composeProject: null, composeService: null, linked: null, hints: [], score: 0 },
+    ],
+    links: [],
+    updatedAt: null,
+  };
   docs = {
     memory: { meta: { id: "memory", title: "Project memory", kind: "memory", shareWithAgents: true, builtIn: true, bytes: 0, createdAt: epoch, updatedAt: epoch, updatedBy: "" }, markdown: "" },
     "agent-notes": { meta: { id: "agent-notes", title: "Agent notes", kind: "memory", shareWithAgents: true, builtIn: true, bytes: 40, createdAt: now, updatedAt: now, updatedBy: "advisor" }, markdown: "- 2026-11-27 advisor: Staging is slow.\n" },
@@ -59,6 +70,18 @@ beforeEach(() => {
     if (p === `${base}/workspace/test`) return json(200, { ok: false, checkedAt: now, steps: [{ name: "Connection", ok: true, detail: "Connected to deploy@app-1 with this machine's ssh key." }, { name: "Folder", ok: true, detail: "/srv/app exists on the server." }, { name: "Claude Code", ok: false, detail: "claude was not found on the server." }] });
     if (p === `${base}/github/binding`) return json(200, { data: { binding: null, effective: null, gitSourceRepos: [] } });
     if (p === "/api/accounts") return json(200, obs({ accounts: [], secretStore: false }));
+    if (p === `${base}/workspace/code` && method === "GET") return json(200, { state: "empty", detail: "The folder is empty. Clone acme/shop into it.", repo: "acme/shop", git: null, canClone: true, canPull: false });
+    if (p === `${base}/workspace/code` && method === "POST") return json(200, { ok: true, output: "Cloned acme/shop with ssh.", status: { state: "git", detail: "A clean checkout on main at abc1234.", repo: "acme/shop", git: { origin: "git@github.com:acme/shop.git", matchesRepo: true, branch: "main", head: "abc1234def", changes: 0 }, canClone: false, canPull: true } });
+    if (p === `${base}/containers` && method === "GET") return json(200, containers);
+    if (p === `${base}/containers` && method === "PUT") {
+      containers = { ...containers, links: body.links, containers: containers.containers.map((c: any) => ({ ...c, linked: body.links.some((l: any) => l.kind === "stack" && l.name === c.composeProject) ? "stack" : null })) };
+      return json(200, containers);
+    }
+    if (p === "/api/servers/ssh") return json(200, { servers: [{ id: "prod", displayName: "Production", destination: "deploy@10.0.0.5", port: 2222, createdAt: now }], publicKey: null, publicKeyPath: "/x/.ssh/id_ed25519.pub" });
+    if (p === "/api/servers/browse") {
+      if (!body.path) return json(200, { path: null, parent: null, roots: ["/srv"], isGit: false, empty: false, entries: [], truncated: false });
+      return json(200, { path: body.path, parent: body.path === "/srv" ? null : "/srv", roots: ["/srv"], isGit: false, empty: body.path !== "/srv", entries: body.path === "/srv" ? [{ name: "shop", git: false }] : [], truncated: false });
+    }
     return json(404, { error: { code: "not_found", message: `no route ${p}`, retryable: false } });
   }));
   // The owner event stream is not part of these pages' behaviour.
@@ -148,10 +171,11 @@ describe("Project setup", () => {
   it("keeps steering and code apart, and shows where the orchestrator works right now", async () => {
     page(`/p/${pid}/setup`);
     expect(await screen.findByText("Server default folder: /srv/default")).toBeTruthy();
-    expect(screen.getByRole("heading", { name: /In Commander: steering/ })).toBeTruthy();
-    expect(screen.getByRole("heading", { name: /On the project's side: code/ })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "In Commander" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "On the project's server" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "On GitHub" })).toBeTruthy();
     expect(screen.getByRole("link", { name: /Open steering/ }).getAttribute("href")).toBe(`/p/${pid}/steering`);
-    expect(await screen.findByText(/1 document shared with the agents/)).toBeTruthy();
+    expect(await screen.findByRole("link", { name: /1 shared with the agents/ })).toBeTruthy();
   });
 
   it("points the project at its own server over SSH and tests the connection step by step", async () => {
@@ -182,7 +206,7 @@ describe("Project setup", () => {
     await userEvent.click(form.getByRole("radio", { name: /Folder on this machine/ }));
     await userEvent.type(form.getByLabelText(/Folder \(absolute path\)/), "/etc");
     await userEvent.click(form.getByRole("button", { name: /Save/ }));
-    expect((await screen.findByRole("alert")).textContent).toContain("outside the folders this server allows");
+    expect((await form.findByRole("alert")).textContent).toContain("outside the folders this server allows");
 
     await userEvent.clear(form.getByLabelText(/Folder \(absolute path\)/));
     await userEvent.type(form.getByLabelText(/Folder \(absolute path\)/), "/home/modar/code/app");
@@ -208,5 +232,48 @@ describe("Project setup", () => {
     await userEvent.type(form.getByLabelText(/Continue an existing Claude Code session/), " 0f3c1a2b-1111-4222-8333-444455556666 ");
     await userEvent.click(form.getByRole("button", { name: /Save/ }));
     await waitFor(() => expect(calls.filter((c) => c.method === "PUT").at(-1)!.body).toMatchObject({ location: { kind: "local", path: "/home/modar/code/app" }, existingSession: { sessionId: "0f3c1a2b-1111-4222-8333-444455556666" } }));
+  });
+});
+
+describe("Project servers and containers", () => {
+  it("picks a server from the list, browses its folders, and saves the chosen folder", async () => {
+    page(`/p/${pid}/setup`);
+    const form = within(await screen.findByRole("form", { name: "Work location" }));
+    await userEvent.click(form.getByRole("radio", { name: /The project's server/ }));
+    await userEvent.selectOptions(await form.findByLabelText("Server"), "prod");
+    // A listed server needs no address typed.
+    expect(form.queryByLabelText(/Server \(user@host/)).toBeNull();
+    await userEvent.click(form.getByRole("button", { name: /Browse/ }));
+    const dlg = within(await screen.findByRole("dialog", { name: "Choose a folder" }));
+    await userEvent.click(await dlg.findByRole("button", { name: /\/srv/ }));
+    await userEvent.click(await dlg.findByRole("button", { name: /shop/ }));
+    await userEvent.click(await dlg.findByRole("button", { name: /Use this folder/ }));
+    expect((form.getByLabelText("Folder on the server") as HTMLInputElement).value).toBe("/srv/shop");
+    await userEvent.click(form.getByRole("button", { name: /Save/ }));
+    await waitFor(() => expect(calls.find((c) => c.method === "PUT" && c.path.endsWith("/workspace"))?.body.location).toEqual({ kind: "ssh", destination: "deploy@10.0.0.5", port: 2222, path: "/srv/shop" }));
+    const browse = calls.filter((c) => c.path === "/api/servers/browse");
+    expect(browse.at(-1)?.body).toEqual({ target: { kind: "ssh", destination: "deploy@10.0.0.5", port: 2222 }, path: "/srv/shop" });
+  });
+
+  it("clones the repository into an empty folder when asked", async () => {
+    page(`/p/${pid}/setup`);
+    expect(await screen.findByText("The folder is empty. Clone acme/shop into it.")).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: /Clone acme\/shop/ }));
+    await waitFor(() => expect(calls.find((c) => c.method === "POST" && c.path.endsWith("/workspace/code"))?.body).toEqual({ action: "clone", via: "ssh" }));
+    expect(await screen.findByText("Cloned acme/shop with ssh.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Pull/ })).toHaveProperty("disabled", false);
+  });
+
+  it("shows suggested containers with the reason, hides the rest, and links a whole stack", async () => {
+    page(`/p/${pid}/setup`);
+    expect(await screen.findByText("shop-web-1")).toBeTruthy();
+    expect(screen.getAllByText("suggested")).toHaveLength(2);
+    expect(screen.queryByText("blog")).toBeNull();
+    expect(screen.getByText(/1 more without a hint/)).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: /Link whole stack/ }));
+    await waitFor(() => expect(calls.find((c) => c.method === "PUT" && c.path.endsWith("/containers"))?.body).toEqual({ links: [{ source: "ssh:prod", kind: "stack", name: "shop" }] }));
+    expect(await screen.findAllByText("linked with its stack")).toHaveLength(2);
+    await userEvent.click(screen.getByLabelText(/Show every container/));
+    expect(screen.getByText("blog")).toBeTruthy();
   });
 });

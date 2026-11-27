@@ -85,7 +85,7 @@ export function ServersManager({ onChanged }: { onChanged?: () => void }) {
     <Card aria-label="Manage servers">
       <div className="flex items-center justify-between gap-gutter-sm flex-wrap">
         <h2 className="font-headline text-title-md flex items-center gap-gutter-xs">
-          <Icon name="dns" /> Monitored servers
+          <Icon name="dns" /> Monitored servers (host bridge)
         </h2>
         {view.canManage && !open && (
           <Button variant="primary" onClick={() => setOpen(true)}>
@@ -93,6 +93,7 @@ export function ServersManager({ onChanged }: { onChanged?: () => void }) {
           </Button>
         )}
       </div>
+      <p className="mt-gutter-xs font-body text-body-sm text-on-surface-variant">Optional, for live CPU, memory, disk and container health. Each server runs a small read-only bridge reached over a private or VPN address. Not needed to link containers to projects: an SSH server above is enough.</p>
       <ul className="mt-gutter-sm flex flex-col divide-y divide-outline-variant">
         {view.servers.map((s) => (
           <li key={s.id} className="py-gutter-xs flex items-center gap-gutter-sm flex-wrap font-body text-body-md">

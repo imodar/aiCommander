@@ -20,7 +20,7 @@ const REPO_RE = /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/;
 
 type View = ProjectGitHubBindingView;
 
-export function ProjectGitHubCard({ projectId }: { projectId: string }) {
+export function ProjectGitHubCard({ projectId, autoEdit, onSaved }: { projectId: string; /** Opens the picker when nothing is chosen yet (new-project wizard). */ autoEdit?: boolean; onSaved?: () => void }) {
   const [view, setView] = useState<View | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [accounts, setAccounts] = useState<Array<{ id: string; label: string; identity: string | null }>>([]);
@@ -78,6 +78,11 @@ export function ProjectGitHubCard({ projectId }: { projectId: string }) {
     setEditing(true);
   };
 
+  useEffect(() => {
+    if (autoEdit && view && !view.binding && !editing && !saved) startEdit();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoEdit, view]);
+
   const suggestions = useMemo(() => [...new Set([...(view?.gitSourceRepos ?? []), ...repos])], [view, repos]);
   const valid = REPO_RE.test(repo.trim());
 
@@ -91,6 +96,7 @@ export function ProjectGitHubCard({ projectId }: { projectId: string }) {
       setView(r.data.data);
       setEditing(false);
       setSaved(true);
+      onSaved?.();
     } catch (err) {
       setError(errText(err));
     } finally {

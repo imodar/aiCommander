@@ -67,6 +67,7 @@ async function start(
   const configServers = config.infraConfigFile ? await loadInfraConfig(config.infraConfigFile) : [];
   const monitor = new InfraMonitor({ servers: configServers });
   const managedServers = await ManagedServers.load(store, vault, monitor, configServers, { log: (m) => app.log.warn(m) });
+  ctx.infra = monitor;
   registerInfra(app, ctx, monitor);
   registerMonitoringAdmin(app, ctx, managedServers);
   const recovery = new RecoveryService(store, { dataRoot: config.dataRoot, backupRoot: backup.root, keep: backup.keep, intervalHours: backup.intervalHours, allowUntrustedFilesystem: false });

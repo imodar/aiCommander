@@ -1,9 +1,10 @@
-import type { SetWorkspaceRequest, WorkspaceTestResult, WorkspaceView } from "@aicommander/contracts";
+import type { SetWorkspaceRequest, SshServer, WorkspaceTestResult, WorkspaceView } from "@aicommander/contracts";
 import { useEffect, useState, type FormEvent } from "react";
 import { Link, useParams } from "react-router-dom";
 import { api } from "../api/endpoints";
 import { Field, fieldClass, Panel, errText, when } from "../components/OpsKit";
 import { ProjectGitHubCard } from "../components/ProjectGitHubCard";
+import { CodeOnServer, FolderBrowser, ProjectContainers, WhereThingsLive } from "../components/ProjectServers";
 import { Badge, Button, Card, ErrorState, Icon, Loading, PageHeader } from "../components/ui";
 import { useObserved } from "../lib/hooks";
 
@@ -17,7 +18,7 @@ import { useObserved } from "../lib/hooks";
 
 type Kind = "none" | "local" | "ssh";
 
-function WorkLocation({ projectId }: { projectId: string }) {
+export function WorkLocation({ projectId, onSaved }: { projectId: string; onSaved?: () => void }) {
   const [load, reload] = useObserved((s) => api.workspace(projectId, s), [projectId]);
   const [view, setView] = useState<WorkspaceView | null>(null);
   const [kind, setKind] = useState<Kind>("none");
@@ -33,6 +34,21 @@ function WorkLocation({ projectId }: { projectId: string }) {
   const [error, setError] = useState<string | null>(null);
   const [test, setTest] = useState<WorkspaceTestResult | null>(null);
   const [testing, setTesting] = useState(false);
+  const [servers, setServers] = useState<SshServer[]>([]);
+  const [browsing, setBrowsing] = useState(false);
+
+  useEffect(() => {
+    api.sshServers().then((v) => setServers(v.servers), () => setServers([]));
+  }, []);
+  const picked = servers.find((x) => x.destination === destination && String(x.port ?? "") === port) ?? null;
+  const pickServer = (sid: string) => {
+    const x = servers.find((y) => y.id === sid);
+    setDestination(x?.destination ?? "");
+    setPort(x?.port ? String(x.port) : "");
+    setClaudePath(x?.claudePath ?? "");
+    setBrowsing(false);
+    changed();
+  };
 
   const adopt = (v: WorkspaceView) => {
     setView(v);
@@ -62,7 +78,10 @@ function WorkLocation({ projectId }: { projectId: string }) {
   if (load.state === "error") return <Panel title="Work location"><ErrorState error={load.error} onRetry={reload} what="work location" /></Panel>;
   if (!view) return null;
 
-  const changed = () => (setSaved(false), setTest(null));
+  function changed() {
+    setSaved(false);
+    setTest(null);
+  }
   const canWrite = view.writesEnabled && kind !== "none";
 
   async function save(e: FormEvent) {
@@ -86,6 +105,7 @@ function WorkLocation({ projectId }: { projectId: string }) {
     try {
       adopt(await api.setWorkspace(projectId, body));
       setSaved(true);
+      onSaved?.();
     } catch (err) {
       setError(errText(err));
     } finally {
@@ -130,7 +150,11 @@ function WorkLocation({ projectId }: { projectId: string }) {
 
         {kind === "local" && (
           <div className="enter-up flex flex-col gap-gutter-xs">
-            <Field label="Folder (absolute path)"><input required dir="ltr" maxLength={1024} className={`${fieldClass} font-mono`} value={path} onChange={(e) => (setPath(e.target.value), changed())} placeholder="/home/you/code/project" /></Field>
+            <div className="flex items-end gap-gutter-xs">
+              <Field label="Folder (absolute path)" className="flex-1"><input required dir="ltr" maxLength={1024} className={`${fieldClass} font-mono w-full`} value={path} onChange={(e) => (setPath(e.target.value), changed())} placeholder="/home/you/code/project" /></Field>
+              <Button onClick={() => setBrowsing((b) => !b)} disabled={!view.localRoots.length}><Icon name="folder_open" size={16} /> Browse</Button>
+            </div>
+            {browsing && <FolderBrowser target={{ kind: "local" }} start={path.trim() || undefined} onPick={(p) => (setPath(p), setBrowsing(false), changed())} onClose={() => setBrowsing(false)} />}
             <p className="font-label text-label-sm text-on-surface-variant">
               {view.localRoots.length ? <>Must be inside: <span className="font-mono" dir="ltr">{view.localRoots.join(", ")}</span></> : "No folders are allowed on this server yet. Its operator sets AICOMMANDER_WORKSPACE_ROOTS."}
             </p>
@@ -138,10 +162,31 @@ function WorkLocation({ projectId }: { projectId: string }) {
         )}
         {kind === "ssh" && (
           <div className="enter-up flex flex-col gap-gutter-sm">
+            {servers.length > 0 && (
+              <Field label="Server">
+                <select className={fieldClass} value={picked?.id ?? ""} onChange={(e) => pickServer(e.target.value)}>
+                  <option value="">Another address (type it below)</option>
+                  {servers.map((x) => (
+                    <option key={x.id} value={x.id}>{x.displayName} ({x.destination}{x.port ? `:${x.port}` : ""})</option>
+                  ))}
+                </select>
+              </Field>
+            )}
+            {servers.length === 0 && (
+              <p className="font-label text-label-sm text-on-surface-variant">Tip: add the server once on <Link className="underline" to="/infra">Servers &amp; Docker</Link>. It trusts its host key, shows the key to put on it, and then you can pick it here and browse its folders.</p>
+            )}
             <div className="grid gap-gutter-sm md:grid-cols-4">
-              <Field label="Server (user@host or an ssh config name)" className="md:col-span-2"><input required dir="ltr" maxLength={300} className={`${fieldClass} font-mono`} value={destination} onChange={(e) => (setDestination(e.target.value), changed())} placeholder="deploy@app.example.com" /></Field>
-              <Field label="Port (optional)"><input dir="ltr" inputMode="numeric" pattern="[0-9]*" maxLength={5} className={`${fieldClass} font-mono`} value={port} onChange={(e) => (setPort(e.target.value.replace(/\D/g, "")), changed())} placeholder="22" /></Field>
-              <Field label="Folder on the server" className="md:col-span-2"><input required dir="ltr" maxLength={1024} className={`${fieldClass} font-mono`} value={path} onChange={(e) => (setPath(e.target.value), changed())} placeholder="/srv/project" /></Field>
+              {!picked && <Field label="Server (user@host or an ssh config name)" className="md:col-span-2"><input required dir="ltr" maxLength={300} className={`${fieldClass} font-mono`} value={destination} onChange={(e) => (setDestination(e.target.value), changed())} placeholder="deploy@app.example.com" /></Field>}
+              {!picked && <Field label="Port (optional)"><input dir="ltr" inputMode="numeric" pattern="[0-9]*" maxLength={5} className={`${fieldClass} font-mono`} value={port} onChange={(e) => (setPort(e.target.value.replace(/\D/g, "")), changed())} placeholder="22" /></Field>}
+              <div className="md:col-span-2 flex items-end gap-gutter-xs">
+                <Field label="Folder on the server" className="flex-1"><input required dir="ltr" maxLength={1024} className={`${fieldClass} font-mono w-full`} value={path} onChange={(e) => (setPath(e.target.value), changed())} placeholder="/srv/project" /></Field>
+                <Button onClick={() => setBrowsing((b) => !b)} disabled={!destination.trim()}><Icon name="folder_open" size={16} /> Browse</Button>
+              </div>
+            </div>
+            {browsing && destination.trim() && (
+              <FolderBrowser target={{ kind: "ssh", destination: destination.trim(), ...(port ? { port: Number(port) } : {}) }} start={path.trim() || undefined} allowNew onPick={(p) => (setPath(p), setBrowsing(false), changed())} onClose={() => setBrowsing(false)} />
+            )}
+            <div className="grid gap-gutter-sm md:grid-cols-4">
               <Field label="Path of claude there (optional)" className="md:col-span-2"><input dir="ltr" maxLength={1024} className={`${fieldClass} font-mono`} value={claudePath} onChange={(e) => (setClaudePath(e.target.value), changed())} placeholder="/home/deploy/.local/bin/claude" /></Field>
             </div>
             <p className="font-label text-label-sm text-on-surface-variant">
@@ -220,30 +265,21 @@ export function ProjectSetup() {
   const p = `/p/${encodeURIComponent(projectId)}`;
   const [steer] = useObserved((s) => api.steering(projectId, s), [projectId]);
   const shared = steer.state === "ready" ? (steer.data?.agentContext.documents ?? 0) : null;
+  const [codeKey, setCodeKey] = useState(0);
   return (
     <div className="max-w-6xl mx-auto flex flex-col gap-gutter-lg">
-      <PageHeader title="Project setup" subtitle="Two halves, kept apart: what steers the project lives in Commander, and its code lives where the project runs." />
-      <div className="grid gap-gutter-lg md:grid-cols-2">
-        <Card className="p-gutter-lg flex flex-col gap-gutter-sm">
-          <h2 className="flex items-center gap-gutter-xs font-title text-title-md"><Icon name="menu_book" className="text-on-surface-variant" /> In Commander: steering</h2>
-          <p className="font-body text-body-sm text-on-surface-variant">Memory, notes, plans and decisions for this project. Never written to the project's code or server.</p>
-          <p className="font-body text-body-sm">{shared === null ? "…" : shared === 0 ? "Nothing is shared with the agents yet." : `${shared} document${shared === 1 ? "" : "s"} shared with the agents.`}</p>
-          <div className="flex flex-wrap gap-gutter-sm">
-            <Link to={`${p}/steering`} className="press inline-flex items-center gap-gutter-xs px-gutter-md py-1.5 rounded-full bg-primary text-on-primary font-label text-label-md"><Icon name="edit" size={16} /> Open steering</Link>
-            <Link to={`${p}/agents`} className="press inline-flex items-center gap-gutter-xs px-gutter-md py-1.5 rounded-full border border-outline-variant font-label text-label-md"><Icon name="smart_toy" size={16} /> Agents</Link>
-          </div>
-        </Card>
-        <Card className="p-gutter-lg flex flex-col gap-gutter-sm">
-          <h2 className="flex items-center gap-gutter-xs font-title text-title-md"><Icon name="deployed_code" className="text-on-surface-variant" /> On the project's side: code</h2>
-          <p className="font-body text-body-sm text-on-surface-variant">The files, the saves and the deploys. They stay in the work location and in the repository below. Commander reads its instruction files (CLAUDE.md, agents) as a read-only copy.</p>
-          <div className="flex flex-wrap gap-gutter-sm">
-            <Link to={`${p}/brain`} className="press inline-flex items-center gap-gutter-xs px-gutter-md py-1.5 rounded-full border border-outline-variant font-label text-label-md"><Icon name="menu_book" size={16} /> Project Brain</Link>
-            <Link to={`${p}/ops`} className="press inline-flex items-center gap-gutter-xs px-gutter-md py-1.5 rounded-full border border-outline-variant font-label text-label-md"><Icon name="monitoring" size={16} /> Live Operations</Link>
-          </div>
-        </Card>
+      <PageHeader title="Project setup" subtitle="Kept apart: what steers the project lives in Commander; its code lives on its server and on GitHub." />
+      <WhereThingsLive />
+      <div className="flex flex-wrap gap-gutter-sm">
+        <Link to={`${p}/steering`} className="press inline-flex items-center gap-gutter-xs px-gutter-md py-1.5 rounded-full bg-primary text-on-primary font-label text-label-md"><Icon name="edit" size={16} /> Open steering{shared ? ` (${shared} shared with the agents)` : ""}</Link>
+        <Link to={`${p}/brain`} className="press inline-flex items-center gap-gutter-xs px-gutter-md py-1.5 rounded-full border border-outline-variant font-label text-label-md"><Icon name="menu_book" size={16} /> Project Brain</Link>
+        <Link to={`${p}/agents`} className="press inline-flex items-center gap-gutter-xs px-gutter-md py-1.5 rounded-full border border-outline-variant font-label text-label-md"><Icon name="smart_toy" size={16} /> Agents</Link>
+        <Link to={`${p}/ops`} className="press inline-flex items-center gap-gutter-xs px-gutter-md py-1.5 rounded-full border border-outline-variant font-label text-label-md"><Icon name="monitoring" size={16} /> Live Operations</Link>
       </div>
-      <WorkLocation projectId={projectId} />
       <ProjectGitHubCard projectId={projectId} />
+      <WorkLocation projectId={projectId} onSaved={() => setCodeKey((k) => k + 1)} />
+      <CodeOnServer projectId={projectId} refreshKey={codeKey} />
+      <ProjectContainers projectId={projectId} />
     </div>
   );
 }
