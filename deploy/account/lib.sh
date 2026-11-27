@@ -47,6 +47,7 @@ SUDOERS="/etc/sudoers.d/aicommander-$ACCOUNT"
 NODE="$TOOLS/node/bin/node"
 NPM="$TOOLS/node/bin/npm"
 CLAUDE="$TOOLS/npm/bin/claude"
+CODEX="$TOOLS/npm/bin/codex"
 SYSTEMCTL="$(command -v systemctl || echo /usr/bin/systemctl)"
 PATH="$TOOLS/node/bin:$TOOLS/npm/bin:$PATH"
 umask 077
@@ -80,6 +81,12 @@ install_claude() {
   if [ -x "$CLAUDE" ]; then return 0; fi
   say "installing Claude Code CLI $CLAUDE_CODE_VERSION into $TOOLS"
   as_acc "$NPM" install -g --prefix "$TOOLS/npm" --no-audit --no-fund --loglevel=error "@anthropic-ai/claude-code@$CLAUDE_CODE_VERSION" >/dev/null
+}
+
+install_codex() {
+  if [ -x "$CODEX" ]; then return 0; fi
+  say "installing Codex CLI $CODEX_VERSION into $TOOLS"
+  as_acc "$NPM" install -g --prefix "$TOOLS/npm" --no-audit --no-fund --loglevel=error "@openai/codex@$CODEX_VERSION" >/dev/null
 }
 
 # build_release <commit> -> prints the new release directory (built as the account).
@@ -133,6 +140,11 @@ CLAUDE_PATH=$CLAUDE
 CLAUDE_ORCHESTRATOR_WORKDIR=$STATE_DIR/orchestrator-work
 CLAUDE_ADVISOR_PATH=$CLAUDE
 CLAUDE_ADVISOR_WORKDIR=$STATE_DIR/advisor-cwd
+CODEX_PATH=$CODEX
+CODEX_ADVISOR_PATH=$CODEX
+CODEX_ADVISOR_WORKDIR=$STATE_DIR/advisor-cwd
+# Commander runs as this cPanel account, which is kept for Commander alone (no websites on it).
+CODEX_ADVISOR_ISOLATION=dedicated-user
 CONF
   as_acc chmod 600 "$PATHS_ENV"
 }
