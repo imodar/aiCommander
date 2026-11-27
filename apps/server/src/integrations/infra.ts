@@ -2,7 +2,7 @@ import { nowTimestamp } from "@aicommander/contracts";
 import { handleInfraRequest, type InfraMonitor } from "@aicommander/monitoring";
 import type { FastifyInstance } from "fastify";
 import type { AppContext } from "../app";
-import { SSE_HEADERS } from "../events/sse";
+import { endForShutdown, SSE_HEADERS } from "../events/sse";
 
 /*
  * Read-only infrastructure routes from @aicommander/monitoring, owner-only.
@@ -40,7 +40,7 @@ export function registerInfra(app: FastifyInstance, ctx: AppContext, monitor: In
         resolve();
       };
       const onShutdown = () => {
-        if (!res.writableEnded) res.end(() => res.socket?.destroy());
+        endForShutdown(res);
         done();
       };
       const hb = setInterval(() => {

@@ -27,6 +27,29 @@ export const SSE_HEADERS = {
 };
 
 /**
+ * Ends a hijacked stream on shutdown. A reader that is not draining would keep
+ * `res.end()` (and so the socket) open past the shutdown deadline, which would
+ * skip `store.close()`: the socket is destroyed once the end is flushed, or
+ * after `graceMs` at the latest. Fastify does not close hijacked sockets itself.
+ */
+export function endForShutdown(res: ServerResponse, graceMs = 1000): void {
+  const destroy = () => res.socket?.destroy();
+  const t = setTimeout(() => {
+    destroy();
+    res.destroy();
+  }, graceMs);
+  t.unref();
+  if (res.writableEnded) {
+    if (!res.socket || res.socket.destroyed) clearTimeout(t);
+    return;
+  }
+  res.end(() => {
+    clearTimeout(t);
+    destroy();
+  });
+}
+
+/**
  * Serves one SSE connection: replays everything after `cursor`, then pushes
  * new events whenever the bus signals a commit for this project. A heartbeat
  * also triggers a pump, so a write path that forgot to notify is only delayed,
@@ -109,8 +132,7 @@ export function serveProjectEvents(
 
     res.on("close", finish);
     const onShutdown = () => {
-      // Hijacked sockets are not closed by Fastify; end the response, then drop the keep-alive socket.
-      if (!res.writableEnded) res.end(() => res.socket?.destroy());
+      endForShutdown(res);
       finish();
     };
     if (opts.shutdown?.aborted) return onShutdown();

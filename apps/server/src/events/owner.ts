@@ -2,7 +2,7 @@ import { EventEmitter } from "node:events";
 import { nowTimestamp } from "@aicommander/contracts";
 import type { FastifyInstance } from "fastify";
 import type { AppContext } from "../app";
-import { SSE_HEADERS } from "./sse";
+import { endForShutdown, SSE_HEADERS } from "./sse";
 
 /**
  * Owner-wide change notifications that are not tied to one project's event
@@ -50,7 +50,7 @@ export function registerOwnerEvents(app: FastifyInstance, ctx: AppContext): void
         resolve();
       };
       const onShutdown = () => {
-        if (!res.writableEnded) res.end(() => res.socket?.destroy());
+        endForShutdown(res);
         done();
       };
       const hb = setInterval(() => {

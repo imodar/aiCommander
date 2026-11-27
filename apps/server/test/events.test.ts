@@ -2,6 +2,7 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 import { CursorSnapshots, decodeCursor, encodeCursor, MAX_CURSOR_CHARS } from "../src/events/feed";
+import { endForShutdown } from "../src/events/sse";
 import { type Browser, createProject, login, openSession, startServer, type TestServer } from "./helpers";
 
 let s: TestServer | null = null;
@@ -89,6 +90,26 @@ async function post(t: TestServer, b: Browser, pid: string, sid: string, text: s
   return r.json();
 }
 
+describe("endForShutdown (follow-up 3)", () => {
+  it("drops the socket after the grace period when the end never flushes", async () => {
+    let destroyed = 0;
+    const socket = { destroyed: false, destroy: () => void destroyed++ };
+    const res = { writableEnded: false, socket, end: () => {}, destroy: () => {} } as unknown as http.ServerResponse;
+    endForShutdown(res, 50);
+    expect(destroyed).toBe(0);
+    await new Promise((r) => setTimeout(r, 120));
+    expect(destroyed).toBe(1);
+  });
+
+  it("drops the socket as soon as the end is flushed", () => {
+    let destroyed = 0;
+    const socket = { destroyed: false, destroy: () => void destroyed++ };
+    const res = { writableEnded: false, socket, end: (cb: () => void) => cb(), destroy: () => {} } as unknown as http.ServerResponse;
+    endForShutdown(res, 10_000);
+    expect(destroyed).toBe(1);
+  });
+});
+
 describe("cursor", () => {
   it("round-trips and rejects garbage", () => {
     const c = { p: 3, s: { ses_01JDQ3Z9E8Y2K4ZB7V0T1N5M6Q: [2, 7] as [number, number] } };
@@ -156,6 +177,35 @@ describe("project event stream", () => {
     s = null;
     expect(Date.now() - t0).toBeLessThan(2000);
     await c.until(() => c.ended, 2000);
+  });
+
+  it("closes within the shutdown deadline even when a reader stops draining (follow-up 3)", async () => {
+    s = await startServer();
+    const port = await listen(s);
+    const b = await login(s.app);
+    const p = await createProject(s.app, b, "slow");
+    const ses = await openSession(s.app, b, p.id as string);
+    const big = "x".repeat(60_000);
+    for (let i = 0; i < 40; i++) await post(s, b, p.id as string, ses.id as string, `${i} ${big}`);
+    const serverSockets: import("node:net").Socket[] = [];
+    s.app.server.on("connection", (sock) => serverSockets.push(sock));
+    // A reader that receives headers and then never reads: the server's writes back up.
+    await new Promise<void>((ready) => {
+      const req = http.get({ host: "127.0.0.1", port, path: `/api/projects/${p.id}/events`, headers: { cookie: b.cookie } }, (res) => {
+        res.pause();
+        setTimeout(ready, 300);
+      });
+      req.on("error", () => {});
+    });
+    const t0 = Date.now();
+    await s.close();
+    s = null;
+    expect(Date.now() - t0).toBeLessThan(4000);
+    // The stuck stream's socket is dropped shortly after, not held for the 30 s drain timeout.
+    const deadline = Date.now() + 2500;
+    while (serverSockets.some((x) => !x.destroyed) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
+    expect(serverSockets.length).toBeGreaterThan(0);
+    expect(serverSockets.every((x) => x.destroyed)).toBe(true);
   });
 
   it("replays history, pushes live events, and resumes exactly from Last-Event-ID", async () => {
