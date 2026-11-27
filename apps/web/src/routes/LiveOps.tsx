@@ -144,7 +144,7 @@ export function LiveOps() {
                 const d = describe(i);
                 const at = i.kind === "platform" ? i.event.occurredAt : new Date(i.receivedAt).toISOString();
                 return (
-                  <li key={i.kind === "platform" ? i.event.id : `${idx}-${i.receivedAt}`} className="flex gap-gutter-sm">
+                  <li key={i.kind === "platform" ? i.event.id : `${idx}-${i.receivedAt}`} className="enter-up flex gap-gutter-sm">
                     <Icon name={d.icon} className="text-on-surface-variant mt-0.5" />
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center justify-between gap-gutter-xs">
@@ -170,7 +170,7 @@ export function LiveOps() {
             ) : (
               <ul className="p-gutter-lg flex flex-col gap-gutter-sm">
                 {opList.map((o) => (
-                  <li key={o.id} className="rounded bg-surface-container-low p-gutter-md">
+                  <li key={o.id} className="enter-up rounded bg-surface-container-low p-gutter-md">
                     <div className="flex items-center justify-between gap-gutter-xs">
                       <span className="font-mono text-mono-md truncate">{o.action}</span>
                       <Badge tone={outcomeTone[o.outcome]} dot>{o.outcome}</Badge>

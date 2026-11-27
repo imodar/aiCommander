@@ -1,6 +1,6 @@
 import type { Project } from "@aicommander/contracts";
 import { useEffect, useState, type ReactNode } from "react";
-import { NavLink, Outlet, useNavigate, useParams } from "react-router-dom";
+import { NavLink, Outlet, useLocation, useNavigate, useParams } from "react-router-dom";
 import { api } from "../api/endpoints";
 import type { StreamStatus } from "../api/events";
 import type { IconName } from "../icons";
@@ -142,7 +142,14 @@ function ProjectPicker({ current }: { current: Project | null }) {
   );
 }
 
+/** Workspace a path belongs to, ignoring ids inside it (/p/:pid/chat/:sid -> "p:<pid>:chat"). */
+export function sectionKey(pathname: string): string {
+  const parts = pathname.split("/").filter(Boolean);
+  return parts[0] === "p" ? `p:${parts[1] ?? ""}:${parts[2] ?? ""}` : (parts[0] ?? "");
+}
+
 export function Shell() {
+  const location = useLocation();
   const { projectId } = useParams();
   const { auth, logout } = useAuth();
   const [logoutError, setLogoutError] = useState<string | null>(null);
@@ -262,7 +269,9 @@ export function Shell() {
           </div>
         )}
         <main className="flex-1 min-w-0 p-page-margin lg:p-gutter-xl pb-24 lg:pb-gutter-xl">
-          <Outlet />
+          <div key={sectionKey(location.pathname)} className="page-enter">
+            <Outlet />
+          </div>
         </main>
       </div>
 
@@ -280,6 +289,7 @@ function MobileNav({ items, badgeFor }: { items: NavItem[]; badgeFor: (it: NavIt
     >
       {items.map((it) => (
         <NavLink
+         
           key={it.label}
           to={it.to}
           end={it.to === "/"}

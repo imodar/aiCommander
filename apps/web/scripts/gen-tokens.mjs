@@ -54,7 +54,7 @@ L.push(`}`, ``, `@theme {`);
 for (const role of Object.values(fontRole)) L.push(`  --font-${role}: "${families[role]}", ${fallback(role)};`);
 for (const [k, v] of Object.entries(rounded)) if (k !== "full") L.push(k === "DEFAULT" ? `  --radius: ${v};` : `  --radius-${k}: ${v};`);
 for (const [k, v] of Object.entries(spacing)) L.push(`  --spacing-${k}: ${v};`);
-for (const [k, v] of Object.entries(motion)) L.push(`  --ease-${k}: ${v.timingFunction};`);
+for (const [k, v] of Object.entries(motion)) L.push(`  --ease-${k}: ${v.timingFunction};`, `  --duration-${k}: ${v.duration};`);
 for (const [k, t] of Object.entries(typography)) {
   L.push(`  --text-${k}: ${t.fontSize};`);
   L.push(`  --text-${k}--line-height: ${t.lineHeight};`);

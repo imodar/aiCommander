@@ -48,10 +48,10 @@ export function Dot({ tone, label }: { tone: Tone; label: string }) {
 
 type BtnVariant = "primary" | "secondary" | "ghost" | "danger";
 const btn: Record<BtnVariant, string> = {
-  primary: "bg-primary text-on-primary hover:bg-on-primary-container dark:hover:bg-inverse-primary dark:hover:text-on-surface",
+  primary: "lift bg-primary text-on-primary hover:bg-on-primary-container dark:hover:bg-inverse-primary dark:hover:text-on-surface",
   secondary: "bg-surface-container-low border border-outline-variant text-on-surface hover:bg-surface-container",
   ghost: "text-on-surface-variant hover:bg-surface-container",
-  danger: "bg-error text-on-error hover:opacity-90",
+  danger: "lift bg-error text-on-error hover:opacity-90",
 };
 export function Button({
   variant = "secondary",

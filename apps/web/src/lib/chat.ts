@@ -25,8 +25,11 @@ const order = (a: ChatItem, b: ChatItem) =>
  *    after it started are re-applied on top in seq order. If one of those is
  *    older than the snapshot, the newer event follows on the stream, so the
  *    state converges; a stream gap triggers a fresh snapshot (onResync).
- *  - Delivery changes for a message not known yet stay in the event log and
- *    are applied once the message arrives.
+ *  - Delivery changes for a message not known yet are kept and applied
+ *    once the message arrives.
+ *  - Only the newest event per message (highest seq) is kept. Replays only
+ *    ever need that one, so nothing a pending snapshot depends on can be
+ *    evicted, and memory grows with messages, not with events.
  */
 
 export interface DeliveryEvent {
@@ -42,8 +45,8 @@ export interface ChatState {
   readonly items: readonly ChatItem[];
   /** Last applied stream seq per message. */
   readonly seqOf: Readonly<Record<string, number>>;
-  /** Recent delivery events, oldest first. */
-  readonly log: readonly DeliveryEvent[];
+  /** Newest delivery event per message id (highest seq). */
+  readonly latest: Readonly<Record<string, DeliveryEvent>>;
 }
 
 export type ChatAction =
@@ -53,9 +56,7 @@ export type ChatAction =
   | { type: "delivery"; event: DeliveryEvent }
   | { type: "local"; item: ChatItem & { local: true } };
 
-export const initialChat: ChatState = { items: [], seqOf: {}, log: [] };
-
-const LOG_LIMIT = 2000;
+export const initialChat: ChatState = { items: [], seqOf: {}, latest: {} };
 
 function withServer(items: readonly ChatItem[], m: Message): ChatItem[] {
   let found = false;
@@ -71,10 +72,9 @@ function withServer(items: readonly ChatItem[], m: Message): ChatItem[] {
 /** Apply logged events for `ids` that pass `pick`, newest seq per message, if newer than what is applied. */
 function replay(state: ChatState, ids: ReadonlySet<string>, pick: (e: DeliveryEvent) => boolean): ChatState {
   const latest = new Map<string, DeliveryEvent>();
-  for (const e of state.log) {
-    if (!ids.has(e.id) || !pick(e)) continue;
-    const cur = latest.get(e.id);
-    if (!cur || e.seq > cur.seq) latest.set(e.id, e);
+  for (const id of ids) {
+    const e = state.latest[id];
+    if (e && pick(e)) latest.set(id, e);
   }
   if (latest.size === 0) return state;
   const seqOf = { ...state.seqOf };
@@ -119,12 +119,13 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
     }
     case "delivery": {
       const e = action.event;
-      const log = [...state.log, e].slice(-LOG_LIMIT);
+      const prev = state.latest[e.id];
+      const latest = !prev || e.seq > prev.seq ? { ...state.latest, [e.id]: e } : state.latest;
       const applied = state.seqOf[e.id] ?? 0;
       const known = state.items.some((i) => i.message.id === e.id && !i.local);
-      if (!known || e.seq <= applied) return { ...state, log };
+      if (!known || e.seq <= applied) return latest === state.latest ? state : { ...state, latest };
       return {
-        log,
+        latest,
         seqOf: { ...state.seqOf, [e.id]: e.seq },
         items: state.items.map((i) => (i.message.id === e.id && !i.local ? { ...i, message: { ...i.message, deliveryState: e.to } } : i)),
       };

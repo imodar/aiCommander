@@ -20,7 +20,7 @@ export function Projects() {
         subtitle="Persistent projects under supervision."
         actions={
           <span className="flex gap-gutter-sm">
-          <Link to="/import" className="flex items-center gap-gutter-xs px-gutter-lg py-2 rounded-full border border-outline-variant font-label text-label-md hover:bg-surface-container"><Icon name="upload_file" /> Import wizard</Link>
+          <Link to="/import" className="press flex items-center gap-gutter-xs px-gutter-lg py-2 rounded-full border border-outline-variant font-label text-label-md hover:bg-surface-container"><Icon name="upload_file" /> Import wizard</Link>
           <Button variant="primary" onClick={() => setCreating((c) => !c)} aria-expanded={creating}>
             <Icon name="add" /> New project
           </Button>
