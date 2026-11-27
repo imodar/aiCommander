@@ -3,7 +3,7 @@ import type { AdapterStatus, Advisor, AdvisorRequest, AdvisorResult, Orchestrato
 import { ClaudeCliAdvisor } from "./claude-cli-advisor";
 import { ClaudeCliOrchestrator, claudeCliEnv } from "./claude-cli-orchestrator";
 import { ClaudeOrchestrator } from "./claude-orchestrator";
-import { allowlistedEnv, CodexAdvisor } from "./codex-advisor";
+import { allowlistedEnv, CodexAdvisor, codexIsolation } from "./codex-advisor";
 import { OpenAIAdvisor } from "./openai-advisor";
 
 /**
@@ -58,8 +58,10 @@ export function advisorFor(a: RoleAssignment, env: NodeJS.ProcessEnv = process.e
   switch (a.providerId) {
     case "claude-code":
       return new ClaudeCliAdvisor({ workdir: env.CLAUDE_ADVISOR_WORKDIR ?? env.CLAUDE_ORCHESTRATOR_WORKDIR, claudePath: env.CLAUDE_ADVISOR_PATH ?? env.CLAUDE_PATH, model: model ?? env.CLAUDE_ADVISOR_MODEL, env: { ...claudeCliEnv(env), ...pick(extras.env, ["CLAUDE_CONFIG_DIR"]) } });
-    case "codex":
-      return new CodexAdvisor({ workdir: env.CODEX_ADVISOR_WORKDIR, codexPath: env.CODEX_ADVISOR_PATH ?? env.CODEX_PATH, model: model ?? env.CODEX_ADVISOR_MODEL, env: { ...allowlistedEnv(env), ...pick(extras.env, ["CODEX_HOME"]) } });
+    case "codex": {
+      const iso = codexIsolation(env);
+      return new CodexAdvisor({ workdir: env.CODEX_ADVISOR_WORKDIR, codexPath: env.CODEX_ADVISOR_PATH ?? env.CODEX_PATH, model: model ?? env.CODEX_ADVISOR_MODEL, env: { ...allowlistedEnv(env), ...pick(extras.env, ["CODEX_HOME"]) }, ...("reason" in iso ? { blockedReason: iso.reason } : {}) });
+    }
     case "openai-api":
       return OpenAIAdvisor.fromEnv({ ...env, ...pick(extras.env, ["OPENAI_API_KEY"]), ...(model ? { OPENAI_ADVISOR_MODEL: model } : {}) });
     default:

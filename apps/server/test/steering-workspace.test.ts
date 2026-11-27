@@ -42,7 +42,7 @@ describe("project steering", () => {
 
     let view = (await s.app.inject({ method: "GET", url, headers: b.headers() })).json().data;
     expect(view.documents.map((d: { id: string }) => d.id)).toEqual(["memory", "agent-notes"]);
-    expect(view.agentContext).toEqual({ chars: 0, documents: 0, fingerprint: null, truncated: false });
+    expect(view.agentContext).toEqual({ chars: 0, documents: 0, fingerprint: null, truncated: false, text: "" });
 
     // The built-in memory is written in place.
     let res = await s.app.inject({ method: "PUT", url: `${url}/memory`, headers: b.headers(), payload: { markdown: "Deploys happen from the release branch." } });
@@ -57,6 +57,10 @@ describe("project steering", () => {
     // Only shared documents reach the agents.
     view = (await s.app.inject({ method: "GET", url, headers: b.headers() })).json().data;
     expect(view.agentContext.documents).toBe(1);
+    // The owner sees the exact text the agents get, not only its size.
+    expect(view.agentContext.text).toContain("Deploys happen from the release branch.");
+    expect(view.agentContext.text).not.toContain("Ship v2.");
+    expect(view.agentContext.text).toHaveLength(view.agentContext.chars);
     const before = view.agentContext.fingerprint;
     res = await s.app.inject({ method: "PUT", url: `${url}/release-plan`, headers: b.headers(), payload: { shareWithAgents: true, ifUpdatedAt: plan.meta.updatedAt } });
     expect(res.statusCode).toBe(200);
@@ -194,8 +198,48 @@ describe("project work location", () => {
     expect(runs).toHaveLength(1);
     expect(msgs.filter((m) => m.kind === "instruction").at(-1)!.deliveryState).toBe("failed");
 
+    // Every refused change is on record: the three folders that are not allowed, and the refused work mode.
     const audit = (await s.ctx.security.all()).filter((e) => e.type === "workspace.changed");
-    expect(audit.map((a) => a.outcome).sort()).toEqual(["refused", "succeeded"]);
+    expect(audit.map((a) => a.outcome).sort()).toEqual(["refused", "refused", "refused", "refused", "succeeded"]);
+    expect(audit.filter((a) => a.outcome === "refused").map((a) => a.detail)).toEqual(expect.arrayContaining(["cannot use that folder: the folder is outside the folders this server allows", "cannot use that folder: the folder does not exist on this machine"]));
+  });
+
+  it("can continue an existing orchestrator session by its id: stored, shown, part of the session terms, audited (issue 19)", async () => {
+    const { base, repo } = await tempRepo();
+    s = await startServer({ config: { workspaceRoots: [path.join(base, "repos")] }, workspaceExec: async () => ({ code: 0, stdout: "2.1.332 (Claude Code)", stderr: "" }) });
+    const b = await login(s.app);
+    const p = await createProject(s.app, b, "alpha");
+    const url = `/api/projects/${p.id}/workspace`;
+    const SID = "0F3C1A2B-1111-4222-8333-444455556666";
+    const put = (payload: object) => s!.app.inject({ method: "PUT", url, headers: b.headers(), payload });
+
+    await put({ location: { kind: "local", path: repo } });
+    const plain = await s.ctx.workspace.resolve(p.id as never);
+    expect(plain!.workspace.existingSession).toBeUndefined();
+
+    // Only a session id; never "the latest", never flags, never without a place to find it in.
+    for (const existingSession of [{ sessionId: "latest" }, { sessionId: "--continue" }, { mode: "latest" }, { sessionId: `${SID} --fork-session` }]) {
+      expect((await put({ location: { kind: "local", path: repo }, existingSession })).statusCode).toBe(400);
+    }
+    expect((await put({ location: { kind: "none" }, existingSession: { sessionId: SID } })).statusCode).toBe(400);
+
+    const res = await put({ location: { kind: "local", path: repo }, existingSession: { sessionId: SID } });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().workspace.existingSession).toEqual({ sessionId: SID.toLowerCase() });
+    expect(res.json().effective.summary).toBe(`Folder on this machine: ${repo} Continues the existing Claude Code session 0f3c1a2b.`);
+    const attached = await s.ctx.workspace.resolve(p.id as never);
+    expect(attached!.workspace).toEqual({ kind: "local", path: repo, access: "read", allowedCommands: [], existingSession: { sessionId: SID.toLowerCase() } });
+    // Other terms: a Commander session that started its own orchestrator session is not silently moved onto this one, or back.
+    expect(attached!.key).not.toBe(plain!.key);
+
+    const test = (await s.app.inject({ method: "POST", url: `${url}/test`, headers: b.headers() })).json();
+    expect(test.ok).toBe(true);
+    expect(test.steps.at(-1)).toMatchObject({ name: "Existing session", ok: true, detail: expect.stringContaining("no new session is started in its place") });
+
+    // Saving without it goes back to Commander's own sessions.
+    await put({ location: { kind: "local", path: repo } });
+    expect((await s.ctx.workspace.resolve(p.id as never))!.key).toBe(plain!.key);
+    expect((await s.ctx.security.all()).filter((e) => e.type === "workspace.changed" && e.outcome === "succeeded").map((e) => e.detail)).toContainEqual(`local ${repo}; access read; 0 allowed commands; continues existing session 0f3c1a2b`);
   });
 
   it("work mode needs the server switch and the project switch, and the emergency stop turns it read-only", async () => {

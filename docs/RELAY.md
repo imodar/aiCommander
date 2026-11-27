@@ -20,7 +20,7 @@ The Codex thread is `read-only`, `approvalPolicy: never`, with no network and no
 
 Both are read-only and scoped to their working directory: only `Read`, `Glob` and `Grep` exist, and they are deliberately **not** pre-approved (a blanket `allowedTools` rule lets them read anywhere on the machine). Without one, Claude Code allows reads inside the working directory and `dontAsk` denies the rest, including absolute paths and symlinks that point outside. This was verified against the real CLI 2.1.332: with the blanket rule an outside file was readable, without it Read, Grep and Glob outside were all denied. No settings files, hooks or MCP servers are loaded. The CLI run is capped with `--max-turns 12` and `--max-budget-usd 2`; the working directory is resolved to its canonical path. The CLI gets the prompt on stdin (never on the command line), runs in `CLAUDE_ORCHESTRATOR_WORKDIR` with an allowlisted environment, and its session id is bound and resumed with `--resume`.
 
-**This is a LOCAL Claude Code session that Commander starts itself. It is not the existing plusINTRANET orchestrator and is never presented as one.** `status()` reports it as "local Claude Code session". Reaching the running orchestrator needs a supported mechanism discovered on the server (a factory inbox/bridge, or Claude Code channels with the owner's approval to restart it once).
+**By default this is a Claude Code session that Commander starts itself, and it is never presented as an existing one.** `status()` reports it as "local Claude Code session". To hand Commander an orchestrator the owner already works with (for example the plusINTRANET one), the project names that session by its id in Project setup; Commander then continues it with the CLI's own `--resume <id>`. See "Continuing an existing orchestrator session" below.
 
 ## Flow
 
@@ -62,6 +62,7 @@ Set these through the deployment's secret store. Never put them in the repositor
 | `CODEX_ADVISOR_WORKDIR` | yes (Codex) | Read-only working directory for the advisor |
 | `CODEX_PATH` | no | Owner's `codex` binary; defaults to the SDK's bundled CLI |
 | `CODEX_ADVISOR_PATH` | no | Binary for the advisor only; wins over `CODEX_PATH` (Docker sets it to the advisor runner wrapper) |
+| `CODEX_ADVISOR_ISOLATION` | yes (Codex) | How the Codex advisor's host reads are contained: `runner` (the advisor runner, set in the Docker image), `dedicated-user` (Commander runs as an OS user made for it) or `accept-host-reads` (the owner accepts that it can read this user's files). Unset or unknown: the Codex advisor reports "not configured" and does not run |
 | `CLAUDE_ADVISOR_PATH` | no | Same for the Claude advisor; wins over `CLAUDE_PATH` |
 | `CODEX_ADVISOR_MODEL` | no | Defaults to the CLI's configured model |
 | `COMMANDER_ADVISOR` | no | `codex` (default), `claude` or `openai` |
@@ -190,6 +191,28 @@ plus `index.json`) and is never written to the project's code or server.
   with that reason. The request never runs in another folder instead.
 - A native session is only continued in the place and under the terms it was created: moving the
   project, or switching read-only and work mode, starts a fresh session with the context brief.
+
+**Continuing an existing orchestrator session.** A project can name a Claude Code session that
+already exists in its work location (the one the owner works with in a terminal there; `/status`
+in that session shows its id). The first orchestrator request of a Commander conversation then
+runs `--resume <that id>` instead of starting a session, so the orchestrator answers with
+everything it already knows. Rules:
+- Only a session id is accepted. "The most recent session" is not offered: `claude --continue`
+  silently starts a new session when the folder has none (checked against the real CLI 2.1.332),
+  and Commander must never pass a new session off as the existing one.
+- If the session cannot be continued (wrong id, wrong folder, another machine's sign-in), the
+  request fails with that reason. Nothing is started in its place.
+- When it worked, the conversation gets one notice: "The orchestrator continued the existing
+  Claude Code session 0f3c1a2b …". The session itself is told that Commander joined and that
+  requests now come from the owner's advisor.
+- It runs under the project's access like any other request: read-only unless work mode is on.
+- Setting or clearing the id changes the session terms, so a Commander conversation that began
+  under the other setting gets the context brief instead of being moved silently.
+- Close that session in the terminal first. A terminal that still has it open does not see
+  Commander's turns, and the two copies drift apart.
+Verified with the real CLI 2.1.332: a session started by hand with a codeword was continued by id
+with the same session id, and it recalled the codeword; an id that does not exist gave
+"No conversation found with session ID".
 
 **Access.** Read-only is the default: Read, Glob, Grep. Work mode adds Edit and Write inside the
 folder (`--permission-mode acceptEdits`), and Bash only for the command prefixes the owner

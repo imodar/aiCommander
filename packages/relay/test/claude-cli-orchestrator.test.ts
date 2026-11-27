@@ -343,4 +343,51 @@ describe("ClaudeCliOrchestrator: project work locations", () => {
     }
     expect(f.calls).toHaveLength(0);
   });
+
+  it("continues the project's existing session by id, and never starts a new one in its place (issue 19)", async () => {
+    const SID = "0f3c1a2b-1111-4222-8333-444455556666";
+    const real = await realpath(dir);
+    const ws = { kind: "local" as const, path: real, ...read, existingSession: { sessionId: SID } };
+    const lines = (id: string) => [{ type: "system", subtype: "init", session_id: id, apiKeySource: "none" }, { type: "result", subtype: "success", is_error: false, result: "I remember", session_id: id, num_turns: 1, total_cost_usd: 0 }];
+
+    // First request of a Commander conversation: no native session of its own yet, so the existing one is continued.
+    const f = fakeSpawn(lines(SID));
+    const o = new ClaudeCliOrchestrator({ workdirOptional: true }, f.spawnFn);
+    const r = await o.run({ prompt: "hi", signal: sig(), workspace: ws });
+    expect(r).toMatchObject({ ok: true, nativeSessionId: SID, continuedExisting: true });
+    const a = f.calls[0]!.args;
+    expect(a[a.indexOf("--resume") + 1]).toBe(SID);
+    expect(a).not.toContain("--continue");
+
+    // Commander's own bound session wins afterwards, and is not reported as "continued" again.
+    const g = fakeSpawn(lines("cli-sess-1"));
+    const own = await new ClaudeCliOrchestrator({ workdirOptional: true }, g.spawnFn).run({ prompt: "hi", signal: sig(), workspace: ws, resumeNativeSessionId: "cli-sess-1" });
+    expect(own.continuedExisting).toBeUndefined();
+    expect(g.calls[0]!.args[g.calls[0]!.args.indexOf("--resume") + 1]).toBe("cli-sess-1");
+
+    // The CLI answered from some other session: that is not claimed to be the existing one.
+    const h = fakeSpawn(lines("9999aaaa-1111-4222-8333-444455556666"));
+    const other = await new ClaudeCliOrchestrator({ workdirOptional: true }, h.spawnFn).run({ prompt: "hi", signal: sig(), workspace: ws });
+    expect(other.ok).toBe(true);
+    expect(other.continuedExisting).toBeUndefined();
+
+    // The session is not there: the run fails and says so. One process was started, no second attempt.
+    const m = fakeSpawn([], { code: 1, stderr: `No conversation found with session ID: ${SID}\n` });
+    const gone = await new ClaudeCliOrchestrator({ workdirOptional: true }, m.spawnFn).run({ prompt: "hi", signal: sig(), workspace: ws });
+    expect(gone.ok).toBe(false);
+    expect(gone.error).toBe(`could not continue the project's existing Claude Code session (Claude CLI exited (1): No conversation found with session ID: ${SID}); no new session was started in its place`);
+    expect(m.calls).toHaveLength(1);
+
+    // Only a real session id ever reaches the command line.
+    const n = fakeSpawn(lines(SID));
+    const bad = await new ClaudeCliOrchestrator({ workdirOptional: true }, n.spawnFn).run({ prompt: "hi", signal: sig(), workspace: { ...ws, existingSession: { sessionId: "--dangerously-skip-permissions" } } });
+    expect(bad).toMatchObject({ ok: false, error: "the existing session id set for this project is not valid" });
+    expect(n.calls).toHaveLength(0);
+
+    // On the project's server too.
+    const k = fakeSpawn(lines(SID));
+    await new ClaudeCliOrchestrator({ workdirOptional: true }, k.spawnFn).run({ prompt: "hi", signal: sig(), workspace: { kind: "ssh", destination: "deploy@app.example.com", path: "/srv/app", ...read, existingSession: { sessionId: SID } } });
+    expect(k.calls[0]!.cmd).toBe("ssh");
+    expect(k.calls[0]!.args.at(-1)).toContain(`'--resume' '${SID}'`);
+  });
 });

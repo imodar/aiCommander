@@ -82,6 +82,11 @@ const plain = (s: string, max = 300) => s.replace(/[\x00-\x1f\x7f]+/g, " ").repl
 const describe = (w: ProjectWorkspace["location"]): string =>
   w.kind === "local" ? `Folder on this machine: ${w.path}` : w.kind === "ssh" ? `Folder on ${w.destination}${w.port ? `:${w.port}` : ""}: ${w.path}` : "Not set";
 
+/** How the orchestrator's session starts there, for the owner. A session id is not a secret, but only its start is shown. */
+const describeSession = (e: ProjectWorkspace["existingSession"]): string =>
+  e ? ` Continues the existing Claude Code session ${e.sessionId.slice(0, 8)}.` : "";
+const sessionKey = (e: ProjectWorkspace["existingSession"]): string => (e ? `|existing:${e.sessionId.toLowerCase()}` : "");
+
 /** Short token for "this place under these terms"; a path never goes into a message reference. */
 const keyOf = (kind: string, where: string, access: string) => `${kind}-${createHash("sha256").update(where).digest("hex").slice(0, 16)}-${access}`;
 
@@ -125,7 +130,7 @@ export class WorkspaceService {
   async view(projectId: ProjectId): Promise<WorkspaceView> {
     const w = await this.get(projectId);
     const base = { workspace: w, writesEnabled: this.opts.writesEnabled, localRoots: this.opts.roots };
-    if (w && w.location.kind !== "none") return { ...base, effective: { source: "project", summary: describe(w.location), access: this.effectiveAccess(w) } };
+    if (w && w.location.kind !== "none") return { ...base, effective: { source: "project", summary: describe(w.location) + describeSession(w.existingSession), access: this.effectiveAccess(w) } };
     if (this.opts.defaultWorkdir) return { ...base, effective: { source: "server-default", summary: `Server default folder: ${this.opts.defaultWorkdir}`, access: "read" } };
     return { ...base, effective: { source: "none", summary: "No work location: the orchestrator cannot look at this project's code yet", access: "read" } };
   }
@@ -148,8 +153,10 @@ export class WorkspaceService {
       throw new HttpError(409, "conflict", "work mode is switched off on this server (AICOMMANDER_ORCHESTRATOR_WRITES is not 1)");
     }
     if (access === "read" && allowedCommands.length) throw new HttpError(400, "invalid_input", "commands can only be allowed in work mode");
+    if (req.existingSession && location.kind === "none") throw new HttpError(400, "invalid_input", "continuing an existing session needs a work location");
+    const existingSession = req.existingSession ? { sessionId: req.existingSession.sessionId.toLowerCase() } : undefined;
     await this.store.files.mutex.run(`workspace:${projectId}`, () =>
-      this.store.files.writeJson(FILE(projectId), ProjectWorkspace, { version: 1, location, access, allowedCommands, updatedAt: nowTimestamp(new Date(this.now())), updatedBy: by.slice(0, 120) }),
+      this.store.files.writeJson(FILE(projectId), ProjectWorkspace, { version: 1, location, access, allowedCommands, ...(existingSession ? { existingSession } : {}), updatedAt: nowTimestamp(new Date(this.now())), updatedBy: by.slice(0, 120) }),
     );
     this.opts.onChange?.(projectId);
     return this.view(projectId);
@@ -167,15 +174,16 @@ export class WorkspaceService {
     if (!w || w.location.kind === "none") return null;
     const access = this.effectiveAccess(w);
     const allowedCommands = access === "write" ? w.allowedCommands : [];
+    const existing = w.existingSession ? { existingSession: w.existingSession } : {};
     if (w.location.kind === "local") {
       const f = await this.localFolder(w.location.path);
       if (!f.ok) throw new Error(`this project's work folder cannot be used: ${f.reason}`);
-      return { workspace: { kind: "local", path: f.real, access, allowedCommands }, key: keyOf("local", f.real, access) };
+      return { workspace: { kind: "local", path: f.real, access, allowedCommands, ...existing }, key: keyOf("local", f.real + sessionKey(w.existingSession), access) };
     }
     const l = w.location;
     return {
-      workspace: { kind: "ssh", destination: l.destination, ...(l.port ? { port: l.port } : {}), path: l.path, ...(l.claudePath ? { claudePath: l.claudePath } : {}), access, allowedCommands },
-      key: keyOf("ssh", `${l.destination}:${l.port ?? 22}:${l.path}`, access),
+      workspace: { kind: "ssh", destination: l.destination, ...(l.port ? { port: l.port } : {}), path: l.path, ...(l.claudePath ? { claudePath: l.claudePath } : {}), access, allowedCommands, ...existing },
+      key: keyOf("ssh", `${l.destination}:${l.port ?? 22}:${l.path}${sessionKey(w.existingSession)}`, access),
     };
   }
 
@@ -183,7 +191,14 @@ export class WorkspaceService {
   async test(projectId: ProjectId): Promise<WorkspaceTestResult> {
     const w = await this.get(projectId);
     const steps: WorkspaceTestResult["steps"] = [];
-    const done = (): WorkspaceTestResult => ({ ok: steps.length > 0 && steps.every((s) => s.ok), checkedAt: nowTimestamp(new Date(this.now())), steps });
+    const done = (): WorkspaceTestResult => {
+      // Whether the session to continue exists is the CLI's own knowledge: it is found out on the first
+      // request, which fails plainly (and starts nothing else) when it does not.
+      if (w?.existingSession && steps.length > 0 && steps.every((s) => s.ok)) {
+        steps.push({ name: "Existing session", ok: true, detail: `${describeSession(w.existingSession).trim()} This is checked on the first request: if that session is not there, the request fails and no new session is started in its place.` });
+      }
+      return { ok: steps.length > 0 && steps.every((s) => s.ok), checkedAt: nowTimestamp(new Date(this.now())), steps };
+    };
     if (!w || w.location.kind === "none") {
       steps.push({ name: "Work location", ok: false, detail: "No work location is set for this project." });
       return done();

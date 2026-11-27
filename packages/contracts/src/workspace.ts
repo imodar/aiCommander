@@ -40,6 +40,18 @@ export type WorkspaceLocation = z.infer<typeof WorkspaceLocation>;
 /** A command prefix the orchestrator may run in work mode, e.g. "npm test" or "git status". */
 export const AllowedCommand = z.string().min(1).max(120).regex(/^[A-Za-z0-9][A-Za-z0-9 ._\/=@+-]*$/, "letters, digits, spaces and . _ / = @ + - only");
 
+/**
+ * An orchestrator session that already exists in the work location (one the owner started in a
+ * terminal there). Commander continues that conversation instead of starting its own. It is named
+ * by its id (`/status` in that session shows it): "the most recent one" is not offered, because
+ * the CLI silently starts a new session when there is none, and Commander must never pass a new
+ * session off as the existing one.
+ */
+export const ExistingSession = z.strictObject({
+  sessionId: z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i, "must be a Claude Code session id, like 0f3c1a2b-1111-2222-3333-444455556666"),
+});
+export type ExistingSession = z.infer<typeof ExistingSession>;
+
 export const WorkspaceAccess = z.enum(["read", "write"]);
 export type WorkspaceAccess = z.infer<typeof WorkspaceAccess>;
 
@@ -49,6 +61,8 @@ export const ProjectWorkspace = z.strictObject({
   /** read = Read/Glob/Grep only. write = may also edit files there and run the allowed commands. */
   access: WorkspaceAccess,
   allowedCommands: z.array(AllowedCommand).max(32),
+  /** Continue this existing orchestrator session there instead of starting a new one. */
+  existingSession: ExistingSession.optional(),
   updatedAt: Timestamp,
   updatedBy: z.string().max(120),
 });
@@ -58,6 +72,7 @@ export const SetWorkspaceRequest = z.strictObject({
   location: WorkspaceLocation,
   access: WorkspaceAccess.default("read"),
   allowedCommands: z.array(AllowedCommand).max(32).default([]),
+  existingSession: ExistingSession.optional(),
 });
 export type SetWorkspaceRequest = z.input<typeof SetWorkspaceRequest>;
 

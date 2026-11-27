@@ -26,7 +26,7 @@ beforeEach(() => {
     memory: { meta: { id: "memory", title: "Project memory", kind: "memory", shareWithAgents: true, builtIn: true, bytes: 0, createdAt: epoch, updatedAt: epoch, updatedBy: "" }, markdown: "" },
     "agent-notes": { meta: { id: "agent-notes", title: "Agent notes", kind: "memory", shareWithAgents: true, builtIn: true, bytes: 40, createdAt: now, updatedAt: now, updatedBy: "advisor" }, markdown: "- 2026-11-27 advisor: Staging is slow.\n" },
   };
-  steering = { documents: Object.values(docs).map((d) => d.meta), agentContext: { chars: 180, documents: 1, fingerprint: "abc", truncated: false } };
+  steering = { documents: Object.values(docs).map((d) => d.meta), agentContext: { chars: 180, documents: 1, fingerprint: "abc", truncated: false, text: "[Commander project steering]\n## Agent notes\n- 2026-11-27 advisor: Staging is slow.\n[End of project steering.]\n\n" } };
   workspace = { workspace: null, effective: { source: "server-default", summary: "Server default folder: /srv/default", access: "read" }, writesEnabled: false, localRoots: ["/home/modar/code"] };
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
     const p = new URL(url, "http://x").pathname;
@@ -53,7 +53,7 @@ beforeEach(() => {
     if (p === `${base}/workspace` && method === "GET") return json(200, obs(workspace));
     if (p === `${base}/workspace` && method === "PUT") {
       if (body.location.kind === "local" && !String(body.location.path).startsWith("/home/modar/code")) return json(400, { error: { code: "invalid_input", message: "cannot use that folder: the folder is outside the folders this server allows", retryable: false } });
-      workspace = { ...workspace, workspace: { version: 1, location: body.location, access: body.access, allowedCommands: body.allowedCommands, updatedAt: now, updatedBy: "Modar" }, effective: { source: "project", summary: body.location.kind === "ssh" ? `Folder on ${body.location.destination}: ${body.location.path}` : `Folder on this machine: ${body.location.path}`, access: body.access } };
+      workspace = { ...workspace, workspace: { version: 1, location: body.location, access: body.access, allowedCommands: body.allowedCommands, ...(body.existingSession ? { existingSession: body.existingSession } : {}), updatedAt: now, updatedBy: "Modar" }, effective: { source: "project", summary: body.location.kind === "ssh" ? `Folder on ${body.location.destination}: ${body.location.path}` : `Folder on this machine: ${body.location.path}`, access: body.access } };
       return json(200, workspace);
     }
     if (p === `${base}/workspace/test`) return json(200, { ok: false, checkedAt: now, steps: [{ name: "Connection", ok: true, detail: "Connected to deploy@app-1 with this machine's ssh key." }, { name: "Folder", ok: true, detail: "/srv/app exists on the server." }, { name: "Claude Code", ok: false, detail: "claude was not found on the server." }] });
@@ -92,6 +92,16 @@ describe("Steering", () => {
     expect(screen.getByRole("link", { name: /Agent notes/ }).getAttribute("href")).toBe(`/p/${pid}/steering/agent-notes`);
     expect(screen.getByText(/Nothing here is written to the project's code or its server/)).toBeTruthy();
     expect(screen.getByText(/1 shared document, 180 characters/)).toBeTruthy();
+    // The owner can read exactly what the agents are given, not only how long it is.
+    expect(screen.getByText("Show the exact text")).toBeTruthy();
+    expect(screen.getByTestId("agent-context-text").textContent).toContain("Staging is slow.");
+  });
+
+  it("shows no text panel when nothing is shared", async () => {
+    steering = { ...steering, agentContext: { chars: 0, documents: 0, fingerprint: null, truncated: false, text: "" } };
+    page(`/p/${pid}/steering`);
+    expect(await screen.findByText(/Nothing yet\. Write the project memory/)).toBeTruthy();
+    expect(screen.queryByText("Show the exact text")).toBeNull();
   });
 
   it("writes the project memory, and refuses to overwrite a version saved elsewhere", async () => {
@@ -181,5 +191,22 @@ describe("Project setup", () => {
     await userEvent.click(form.getByRole("button", { name: /Save/ }));
     await waitFor(() => expect(calls.filter((c) => c.method === "PUT").at(-1)).toMatchObject({ body: { location: { kind: "local", path: "/home/modar/code/app" }, access: "write", allowedCommands: ["npm test", "git status"] } }));
     expect(await screen.findByText("Work mode", { selector: "span.inline-flex, span.inline-flex *" })).toBeTruthy();
+  });
+
+  it("hands Commander an existing Claude Code session by its id, and starts its own when the field is empty", async () => {
+    page(`/p/${pid}/setup`);
+    const form = within(await screen.findByRole("form", { name: "Work location" }));
+    // Nothing to continue without a place to find it in.
+    expect(form.queryByLabelText(/Continue an existing Claude Code session/)).toBeNull();
+    await userEvent.click(form.getByRole("radio", { name: /Folder on this machine/ }));
+    await userEvent.type(form.getByLabelText(/Folder \(absolute path\)/), "/home/modar/code/app");
+    expect(form.getByText(/a new one is never started in its place/)).toBeTruthy();
+    await userEvent.click(form.getByRole("button", { name: /Save/ }));
+    await waitFor(() => expect(calls.filter((c) => c.method === "PUT")).toHaveLength(1));
+    expect(calls.find((c) => c.method === "PUT")!.body.existingSession).toBeUndefined();
+
+    await userEvent.type(form.getByLabelText(/Continue an existing Claude Code session/), " 0f3c1a2b-1111-4222-8333-444455556666 ");
+    await userEvent.click(form.getByRole("button", { name: /Save/ }));
+    await waitFor(() => expect(calls.filter((c) => c.method === "PUT").at(-1)!.body).toMatchObject({ location: { kind: "local", path: "/home/modar/code/app" }, existingSession: { sessionId: "0f3c1a2b-1111-4222-8333-444455556666" } }));
   });
 });

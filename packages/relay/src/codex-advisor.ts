@@ -20,7 +20,9 @@ import type { AdapterStatus, Advisor, AdvisorRequest, AdvisorResult, Conversatio
  * Every hop still goes through the relay, so it is persisted and bounded.
  *
  * The Codex thread is read-only (`sandboxMode: read-only`, `approvalPolicy:
- * never`, no network, no web search). Its thread id is bound to the platform
+ * never`, no network, no web search). Read-only still means it can read any
+ * file its OS user can, so the env-based factories refuse to run it until the
+ * operator states how that is contained (`codexIsolation`). Its thread id is bound to the platform
  * session and resumed, so the advisor keeps a persistent conversation.
  */
 
@@ -39,6 +41,29 @@ export interface CodexAdvisorConfig {
   turnTimeoutMs?: number;
   /** Environment for the CLI. Defaults to an allowlist of the current environment. */
   env?: Record<string, string> | undefined;
+  /** Why this advisor must not run (see `codexIsolation`); set by the env-based factories. */
+  blockedReason?: string | undefined;
+}
+
+export const CODEX_ISOLATION_MODES = ["runner", "dedicated-user", "accept-host-reads"] as const;
+export type CodexIsolation = (typeof CODEX_ISOLATION_MODES)[number];
+
+/**
+ * Codex's read-only sandbox stops writes and network, not reads: its shell can read any file the
+ * OS user running it can read, on the whole machine. So the Codex advisor only runs when the
+ * operator has said how that is contained (CODEX_ADVISOR_ISOLATION):
+ *   runner             it runs through the advisor runner (deploy/compose.yaml), as a separate
+ *                      user in a separate container that holds nothing but its own sign-in;
+ *   dedicated-user     Commander itself runs as an OS user made for it, with nothing else readable;
+ *   accept-host-reads  the owner accepts that the advisor can read this user's files.
+ * Unset or anything else: the advisor reports "not configured" and says why. It never just runs.
+ */
+export function codexIsolation(env: NodeJS.ProcessEnv = process.env): { mode: CodexIsolation } | { reason: string } {
+  const v = (env.CODEX_ADVISOR_ISOLATION ?? "").trim();
+  if ((CODEX_ISOLATION_MODES as readonly string[]).includes(v)) return { mode: v as CodexIsolation };
+  return {
+    reason: `${v ? "CODEX_ADVISOR_ISOLATION has an unknown value" : "CODEX_ADVISOR_ISOLATION is not set"}: Codex's read-only sandbox can still read every file this OS user can read. Run it through the advisor runner (runner), run Commander as a user made for it (dedicated-user), or accept that (accept-host-reads)`,
+  };
 }
 
 /** Narrow surface over the SDK so tests can run without a CLI. */
@@ -140,7 +165,7 @@ export class CodexAdvisor implements Advisor {
     if (!this.cfg.workdir) missing.push("CODEX_ADVISOR_WORKDIR");
     else if (!existsSync(this.cfg.workdir) || !statSync(this.cfg.workdir).isDirectory()) missing.push("CODEX_ADVISOR_WORKDIR (not a directory)");
     if (this.cfg.codexPath && !existsSync(this.cfg.codexPath)) missing.push("CODEX_PATH (file not found)");
-    this.reason = missing.length ? `missing ${missing.join(", ")}` : undefined;
+    this.reason = missing.length ? `missing ${missing.join(", ")}` : config.blockedReason;
 
     // The CLI reads the owner's own ~/.codex config. Integrations configured there (MCP servers)
     // must not be reachable from the advisor, and its shell tool gets no inherited environment.
@@ -150,7 +175,8 @@ export class CodexAdvisor implements Advisor {
   }
 
   static fromEnv(env: NodeJS.ProcessEnv = process.env): CodexAdvisor {
-    return new CodexAdvisor({ workdir: env.CODEX_ADVISOR_WORKDIR, codexPath: env.CODEX_ADVISOR_PATH ?? env.CODEX_PATH, model: env.CODEX_ADVISOR_MODEL });
+    const iso = codexIsolation(env);
+    return new CodexAdvisor({ workdir: env.CODEX_ADVISOR_WORKDIR, codexPath: env.CODEX_ADVISOR_PATH ?? env.CODEX_PATH, model: env.CODEX_ADVISOR_MODEL, ...("reason" in iso ? { blockedReason: iso.reason } : {}) });
   }
 
   status(): AdapterStatus {

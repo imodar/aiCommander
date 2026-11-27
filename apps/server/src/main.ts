@@ -59,7 +59,7 @@ async function start(
   registry.current = (ctx as { runtimes?: RuntimeLookup }).runtimes;
   registry.mcp = ctx.mcpServers;
   if (advisorRuntimes) {
-    app.log.info({ advisor: advisorRuntimes.advisor.status(), orchestrator: advisorRuntimes.orchestrator.status() }, "advisor relay enabled; the orchestrator is a local Claude Code session started by Commander");
+    app.log.info({ advisor: advisorRuntimes.advisor.status(), orchestrator: advisorRuntimes.orchestrator.status() }, "advisor relay enabled; the orchestrator is a Claude Code session Commander starts, unless a project names an existing session to continue");
   }
   if (applied) await ctx.security.record({ type: "restore.applied", outcome: "succeeded", detail: `${applied.backupId}; previous data at ${applied.previousDataKeptAt}` });
 

@@ -96,6 +96,7 @@ const RUNTIME_REF = { advisor: "runtime.advisor", orchestrator: "runtime.orchest
 const STEERING_REF = "steering";
 const WORKSPACE_REF = "workspace";
 const TOKEN = /^[\x21-\x7e]{1,200}$/;
+const EXISTING_SESSION_NOTE = "Commander, the owner's control center, is continuing your existing session in this folder. Requests now come from the owner's advisor through Commander.";
 /** Work-location key of a project without its own location (the adapter's configured folder). */
 const DEFAULT_WORKSPACE = "default";
 const BRIEF_MESSAGES = 10;
@@ -307,7 +308,7 @@ export class Relay {
       placeError = `The project's work location cannot be used (${e instanceof Error ? redactError(e.message).slice(0, 300) : "unknown error"}); the request was not sent.`;
     }
     const steer = await this.steeringContext(projectId);
-    const ctx = await this.orchestratorContext(projectId, sessionId, orchestrator.runtime, label, place?.key ?? DEFAULT_WORKSPACE, steer);
+    const ctx = await this.orchestratorContext(projectId, sessionId, orchestrator.runtime, label, place?.key ?? DEFAULT_WORKSPACE, steer, !!place?.workspace.existingSession);
     // Context never pushes the request itself out of the message.
     const limit = MAX_INLINE_TEXT_BYTES - 64;
     const prefix = textBytes(ctx.prefix) <= limit / 2 ? ctx.prefix : "";
@@ -376,6 +377,11 @@ export class Relay {
 
     if (res.nativeSessionId && res.nativeSessionId !== binding?.nativeSessionId) {
       await this.bind(projectId, sessionId, orchestrator.runtime, res.nativeSessionId);
+    }
+    // Say so once, in the conversation: this is the project's own existing session, not a new one.
+    if (res.ok && res.continuedExisting) {
+      const id = res.nativeSessionId && TOKEN.test(res.nativeSessionId) ? ` ${res.nativeSessionId.slice(0, 8)}` : "";
+      await this.notice(projectId, sessionId, correlationId, `The orchestrator continued the existing Claude Code session${id} in this project's work location. No new session was started.`).catch(() => undefined);
     }
 
     if (!res.ok) {
@@ -481,6 +487,7 @@ export class Relay {
     label: string,
     workspaceKey: string,
     steer: { text: string; fingerprint: string | null },
+    continuesExisting = false,
   ): Promise<{ prefix: string; resume: boolean; steeringSent: boolean; steeringSeen: string | undefined }> {
     const msgs = await this.store.listMessages(projectId, sessionId);
     const instructions = msgs.filter((m) => m.kind === "instruction" && m.recipients.some((r) => r.id === ACTORS.orchestrator.id));
@@ -507,9 +514,11 @@ export class Relay {
         total += line.length;
       }
       const why = [changed, moved ? "The project's work location changed since the earlier orchestrator work in this session." : ""].filter(Boolean).join(" ");
-      return { ...base, prefix: `${steering}[Commander context: you are starting a new session inside an ongoing Commander conversation.${why ? ` ${why}` : ""} Recent messages from its durable log, oldest first:]\n${lines.join("\n")}\n[End of context. The advisor's request follows.]\n\n` };
+      return { ...base, prefix: `${steering}[Commander context: ${continuesExisting ? EXISTING_SESSION_NOTE : "you are starting a new session inside an ongoing Commander conversation."}${why ? ` ${why}` : ""} Recent messages from its durable log, oldest first:]\n${lines.join("\n")}\n[End of context. The advisor's request follows.]\n\n` };
     }
-    return { ...base, prefix: `${steering}${changed ? `[Commander note: ${changed}]\n\n` : ""}` };
+    // The owner's own session, picked up by Commander for the first time in this conversation: tell it who is asking.
+    const joined = !binding && continuesExisting ? `[Commander context: ${EXISTING_SESSION_NOTE}]\n\n` : "";
+    return { ...base, prefix: `${steering}${joined}${changed ? `[Commander note: ${changed}]\n\n` : ""}` };
   }
 
   /** The project's shared steering files; a failure to read them never blocks an exchange. */

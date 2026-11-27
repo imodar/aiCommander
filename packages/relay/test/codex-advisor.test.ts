@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { ThreadOptions, TurnOptions } from "@openai/codex-sdk";
-import { allowlistedEnv, CODEX_ISOLATION_OVERRIDES, CodexAdvisor, type CodexLike, parseDecision } from "../src/index";
+import { advisorFor, allowlistedEnv, CODEX_ISOLATION_OVERRIDES, CodexAdvisor, codexIsolation, type CodexLike, parseDecision } from "../src/index";
 
 let dir: string;
 beforeEach(async () => {
@@ -46,6 +46,23 @@ const j = (action: string, text: string) => JSON.stringify({ action, text });
 describe("CodexAdvisor", () => {
   it("is not configured without a working directory", () => {
     expect(CodexAdvisor.fromEnv({}).status()).toMatchObject({ runtime: "codex", state: "not_configured", reason: "missing CODEX_ADVISOR_WORKDIR" });
+  });
+
+  it("does not run until the operator says how its host reads are contained (issue 17)", () => {
+    // Read-only still reads everything its OS user can: unset or unknown never just runs.
+    const unset = CodexAdvisor.fromEnv({ CODEX_ADVISOR_WORKDIR: dir }).status();
+    expect(unset.state).toBe("not_configured");
+    expect(unset.reason).toMatch(/CODEX_ADVISOR_ISOLATION is not set.*read every file this OS user can read/);
+    expect(CodexAdvisor.fromEnv({ CODEX_ADVISOR_WORKDIR: dir, CODEX_ADVISOR_ISOLATION: "yes" }).status()).toMatchObject({ state: "not_configured", reason: expect.stringContaining("unknown value") });
+    for (const mode of ["runner", "dedicated-user", "accept-host-reads"]) {
+      expect(CodexAdvisor.fromEnv({ CODEX_ADVISOR_WORKDIR: dir, CODEX_ADVISOR_ISOLATION: mode }).status().state).toBe("ready");
+    }
+    expect(codexIsolation({ CODEX_ADVISOR_ISOLATION: " runner " })).toEqual({ mode: "runner" });
+    // The provider switch builds it through the same gate.
+    const switched = advisorFor({ providerId: "codex", model: null }, { CODEX_ADVISOR_WORKDIR: dir });
+    expect(typeof switched !== "string" && switched.status()).toMatchObject({ state: "not_configured", reason: expect.stringContaining("CODEX_ADVISOR_ISOLATION") });
+    const allowed = advisorFor({ providerId: "codex", model: null }, { CODEX_ADVISOR_WORKDIR: dir, CODEX_ADVISOR_ISOLATION: "runner" });
+    expect(typeof allowed !== "string" && allowed.status().state).toBe("ready");
   });
 
   it("starts a read-only thread, consults the orchestrator, and answers", async () => {

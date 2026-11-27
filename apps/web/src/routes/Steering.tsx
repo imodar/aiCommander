@@ -251,6 +251,12 @@ export function Steering() {
                 <p className="font-body text-body-sm text-on-surface-variant">Nothing yet. Write the project memory, or share a document, and the advisor and orchestrator will get it.</p>
               )}
               {ctx?.truncated && <Badge tone="warning">Too long: the agents get a shortened version</Badge>}
+              {ctx?.text && (
+                <details className="rounded-md bg-surface-container-low">
+                  <summary className="press cursor-pointer px-gutter-md py-gutter-sm font-label text-label-md">Show the exact text</summary>
+                  <pre dir="auto" className="max-h-80 overflow-auto whitespace-pre-wrap break-words px-gutter-md pb-gutter-md font-mono text-mono-sm" data-testid="agent-context-text">{ctx.text}</pre>
+                </details>
+              )}
               <p className="font-label text-label-sm text-on-surface-variant">
                 The project's own repository files (CLAUDE.md, agents) are separate and read-only: see <Link className="text-primary" to={`/p/${encodeURIComponent(projectId)}/brain`}>Project Brain</Link>.
               </p>

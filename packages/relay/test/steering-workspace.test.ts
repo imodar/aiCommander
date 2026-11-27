@@ -167,4 +167,50 @@ describe("Relay: project work location", () => {
     expect(p.runs[0]!.workspace).toBeUndefined();
     expect(p.runs[1]!.resumeNativeSessionId).toBe("orch-native");
   });
+
+  it("continues the project's existing orchestrator session, says so once, and tells that session who is asking (issue 19)", async () => {
+    const SID = "0f3c1a2b-1111-4222-8333-444455556666";
+    const place: { workspace: RunWorkspace; key: string } = { workspace: { kind: "local", path: "/srv/a", access: "read", allowedCommands: [], existingSession: { sessionId: SID } }, key: "local-existing-read" };
+    const runs: OrchestratorRequest[] = [];
+    const p = parties();
+    const orchestrator: Orchestrator = {
+      runtime: "claude-code",
+      status: () => ready("claude-code"),
+      async run(req: OrchestratorRequest) {
+        runs.push(req);
+        // What the CLI adapter reports: the existing session answered, unless Commander resumed its own binding.
+        return { ok: true, text: "done", nativeSessionId: SID, toolUses: [], ...(req.resumeNativeSessionId ? {} : { continuedExisting: true }) };
+      },
+    };
+    const relay = new Relay(store, p.advisor, orchestrator, { workspaceFor: async () => place });
+
+    await relay.submit(projectId, sessionId, owner, "one");
+    expect(runs[0]!.workspace!.existingSession).toEqual({ sessionId: SID });
+    expect(runs[0]!.resumeNativeSessionId).toBeUndefined();
+    // The existing session is told that Commander joined; it is not told it is a new session.
+    expect(runs[0]!.prompt).toContain("Commander, the owner's control center, is continuing your existing session in this folder.");
+    expect(runs[0]!.prompt).not.toContain("starting a new session");
+    expect(await texts("system")).toEqual(["The orchestrator continued the existing Claude Code session 0f3c1a2b in this project's work location. No new session was started."]);
+
+    // From then on it is this conversation's bound session: resumed by id, no second notice, no second introduction.
+    await relay.submit(projectId, sessionId, owner, "two");
+    expect(runs[1]!.resumeNativeSessionId).toBe(SID);
+    expect(runs[1]!.prompt).toBe("look at the code");
+    expect(await texts("system")).toHaveLength(1);
+  });
+
+  it("an existing session that cannot be continued fails the request; nothing claims it was continued", async () => {
+    const place: { workspace: RunWorkspace; key: string } = { workspace: { kind: "local", path: "/srv/a", access: "read", allowedCommands: [], existingSession: { sessionId: "0f3c1a2b-1111-4222-8333-444455556666" } }, key: "local-existing-read" };
+    const p = parties();
+    const orchestrator: Orchestrator = {
+      runtime: "claude-code",
+      status: () => ready("claude-code"),
+      run: async () => ({ ok: false, text: "", nativeSessionId: null, toolUses: [], error: "could not continue the project's existing Claude Code session (No conversation found); no new session was started in its place" }),
+    };
+    const relay = new Relay(store, p.advisor, orchestrator, { workspaceFor: async () => place });
+    const out = await relay.submit(projectId, sessionId, owner, "one");
+    expect(out.status === "answered" && out.answer.content.type === "text" ? out.answer.content.text : "").toContain("no new session was started in its place");
+    expect((await store.listMessages(projectId, sessionId)).find((m) => m.kind === "instruction")!.deliveryState).toBe("failed");
+    expect(await texts("system")).toEqual([]);
+  });
 });

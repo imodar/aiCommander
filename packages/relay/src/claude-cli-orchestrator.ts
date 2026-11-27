@@ -166,7 +166,7 @@ export class ClaudeCliOrchestrator implements Orchestrator {
    * Exposed for tests: the exact CLI arguments. The prompt goes on stdin, never on the command line.
    * `agents` is a file path or inline JSON. `work` is the project's access level.
    */
-  buildArgs(req: Pick<OrchestratorRequest, "resumeNativeSessionId">, mcpConfigPath?: string, agents?: string, work?: Pick<RunWorkspace, "access" | "allowedCommands">): string[] {
+  buildArgs(req: Pick<OrchestratorRequest, "resumeNativeSessionId">, mcpConfigPath?: string, agents?: string, work?: Pick<RunWorkspace, "access" | "allowedCommands" | "existingSession">): string[] {
     const canDelegate = !!agents && this.cfg.tools.length > 0;
     const writing = this.cfg.tools.length > 0 && work?.access === "write";
     // Delegation needs the Task tool; subagents only get tools the session itself has.
@@ -197,7 +197,11 @@ export class ClaudeCliOrchestrator implements Orchestrator {
     if (allowed.length) args.push("--allowedTools", ...allowed);
     if (this.cfg.jsonSchema) args.push("--json-schema", JSON.stringify(this.cfg.jsonSchema));
     if (this.cfg.model) args.push("--model", this.cfg.model);
+    // Commander's own native session for this conversation wins. Without one, the work location's
+    // existing session (the owner's own, started in a terminal there) is continued when the project
+    // says so; otherwise the CLI starts a new session.
     if (req.resumeNativeSessionId) args.push("--resume", req.resumeNativeSessionId);
+    else if (work?.existingSession && SESSION_ID.test(work.existingSession.sessionId)) args.push("--resume", work.existingSession.sessionId);
     return args;
   }
 
@@ -230,13 +234,18 @@ export class ClaudeCliOrchestrator implements Orchestrator {
       return fail("the project's server location is not valid");
     }
 
+    if (ws.existingSession && !SESSION_ID.test(ws.existingSession.sessionId)) return fail("the existing session id set for this project is not valid");
+    // Continuing the owner's existing session: a failure is reported as that, and nothing else is started.
+    const continuing = !req.resumeNativeSessionId && !!ws.existingSession;
+    const mark = (r: OrchestratorResult): OrchestratorResult =>
+      !continuing ? r : r.ok && r.nativeSessionId?.toLowerCase() === ws.existingSession!.sessionId.toLowerCase() ? { ...r, continuedExisting: true } : r.ok ? r : { ...r, error: `could not continue the project's existing Claude Code session (${r.error ?? "unknown error"}); no new session was started in its place` };
     const tools = this.toolsFor(ws);
     const agents = this.cfg.tools.length ? subagents(req.agents, tools) : {};
     const hasAgents = Object.keys(agents).length > 0;
     // A remote server cannot read files written here: agents go inline, and MCP servers (whose
     // config can hold secrets) are not sent to another machine.
-    if (ws.kind === "ssh") return this.runWith(req, onEvent, ws, cwd, undefined, hasAgents ? JSON.stringify(agents) : undefined);
-    if (!this.mcpNames().length && !hasAgents) return this.runWith(req, onEvent, ws, cwd);
+    if (ws.kind === "ssh") return mark(await this.runWith(req, onEvent, ws, cwd, undefined, hasAgents ? JSON.stringify(agents) : undefined));
+    if (!this.mcpNames().length && !hasAgents) return mark(await this.runWith(req, onEvent, ws, cwd));
     // The config can hold secrets: a private directory, removed as soon as the run ends.
     const dir = await mkdtemp(path.join(os.tmpdir(), "aic-mcp-"));
     try {
@@ -250,7 +259,7 @@ export class ClaudeCliOrchestrator implements Orchestrator {
         agentsFile = path.join(dir, "agents.json");
         await writeFile(agentsFile, JSON.stringify(agents), { mode: 0o600, flag: "wx" });
       }
-      return await this.runWith(req, onEvent, ws, cwd, mcpFile, agentsFile);
+      return mark(await this.runWith(req, onEvent, ws, cwd, mcpFile, agentsFile));
     } finally {
       await rm(dir, { recursive: true, force: true }).catch(() => undefined);
     }
@@ -368,6 +377,7 @@ const KILL_GRACE_MS = 5_000;
 /** Same shapes the contracts accept; checked again here because this is where they reach a command line. */
 const SSH_DESTINATION = /^(?:[A-Za-z_][A-Za-z0-9._-]{0,63}@)?[A-Za-z0-9][A-Za-z0-9._-]{0,252}$/;
 const ABSOLUTE_PATH = /^\/[^\x00-\x1f\x7f]*$/;
+const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** No ":" inside a prefix: it is the separator of the CLI's own rule syntax, `Bash(<prefix>:*)`. */
 const COMMAND_PREFIX = /^[A-Za-z0-9][A-Za-z0-9 ._\/=@+-]{0,119}$/;
 /** What ssh itself needs; the CLI's profile variables stay on this machine. */

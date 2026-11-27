@@ -27,6 +27,7 @@ function WorkLocation({ projectId }: { projectId: string }) {
   const [claudePath, setClaudePath] = useState("");
   const [write, setWrite] = useState(false);
   const [commands, setCommands] = useState("");
+  const [sessionId, setSessionId] = useState("");
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -44,6 +45,7 @@ function WorkLocation({ projectId }: { projectId: string }) {
     setClaudePath(l?.kind === "ssh" ? (l.claudePath ?? "") : "");
     setWrite(w?.access === "write");
     setCommands((w?.allowedCommands ?? []).join("\n"));
+    setSessionId(w?.existingSession?.sessionId ?? "");
   };
   useEffect(() => {
     setView(null);
@@ -79,6 +81,7 @@ function WorkLocation({ projectId }: { projectId: string }) {
             : { kind: "ssh", destination: destination.trim(), path: path.trim(), ...(port.trim() ? { port: Number(port) } : {}), ...(claudePath.trim() ? { claudePath: claudePath.trim() } : {}) },
       access,
       allowedCommands: access === "write" ? commands.split("\n").map((c) => c.trim().replace(/\s+/g, " ")).filter(Boolean) : [],
+      ...(kind !== "none" && sessionId.trim() ? { existingSession: { sessionId: sessionId.trim() } } : {}),
     };
     try {
       adopt(await api.setWorkspace(projectId, body));
@@ -177,6 +180,17 @@ function WorkLocation({ projectId }: { projectId: string }) {
             )}
             {write && canWrite && <p className="font-label text-label-sm text-on-surface-variant">The emergency stop in Backup &amp; Recovery turns every project back to read-only while it is on.</p>}
           </fieldset>
+        )}
+
+        {kind !== "none" && (
+          <div className="flex flex-col gap-gutter-xs">
+            <Field label="Continue an existing Claude Code session there (optional)">
+              <input dir="ltr" maxLength={64} spellCheck={false} className={`${fieldClass} font-mono`} value={sessionId} onChange={(e) => (setSessionId(e.target.value.trim()), changed())} placeholder="0f3c1a2b-1111-2222-3333-444455556666" aria-describedby="existing-session-help" />
+            </Field>
+            <p id="existing-session-help" className="font-label text-label-sm text-on-surface-variant">
+              Leave empty and Commander starts its own session in that folder. To hand it the orchestrator you already work with in a terminal there, paste that session's id (type <span className="font-mono" dir="ltr">/status</span> in it to see the id). Commander then continues that conversation, with everything it already knows. If the session cannot be found, the request fails; a new one is never started in its place. Close it in the terminal first: two copies open at once drift apart.
+            </p>
+          </div>
         )}
 
         <div className="flex flex-wrap items-center gap-gutter-sm">

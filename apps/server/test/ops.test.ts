@@ -340,5 +340,8 @@ describe("production readiness checks", () => {
     expect(remote.map((a) => [a.id, a.severity])).toEqual([["ready.cookies", "critical"], ["ready.secrets", "warning"], ["ready.backup-disk", "warning"], ["ready.proxy", "warning"]]);
     expect(readinessAlerts({ ...base, backupsOnDataDisk: null })[0]).toMatchObject({ id: "ready.backup-disk", title: "Backup disk is Unknown" });
     expect(readinessAlerts({ ...base, orchestratorWrites: true }).map((a) => a.id)).toEqual(["ready.orchestrator-writes"]);
+    // An accepted Codex host read is shown for what it is: a note on localhost, a warning on a server.
+    expect(readinessAlerts({ ...base, codexHostReads: true })).toMatchObject([{ id: "ready.codex-host-reads", severity: "info" }]);
+    expect(readinessAlerts({ ...base, host: "0.0.0.0", trustProxy: 1, codexHostReads: true }).find((a) => a.id === "ready.codex-host-reads")?.severity).toBe("warning");
   });
 });

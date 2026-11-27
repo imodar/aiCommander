@@ -217,5 +217,5 @@ For Docker Compose on one host (advisor in its own container, secrets volume), s
 ## Not built yet
 
 - A per-change approval step for the orchestrator's edits: work mode is the owner's standing permission for one project, with an explicit command list (RELAY.md).
-- Attaching to an orchestrator session that is already running elsewhere: Commander starts its own Claude Code session in the project's work location and says so.
+- Driving an orchestrator session while it is still open in a terminal: Commander continues an existing session by its id (Project setup, RELAY.md), but a terminal that has it open at the same time does not see Commander's turns.
 - Streaming the orchestrator's tool events to the UI while it works (the result and the delegations are recorded when the run ends).

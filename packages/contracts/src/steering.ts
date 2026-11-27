@@ -44,8 +44,8 @@ export type SteeringIndex = z.infer<typeof SteeringIndex>;
 
 export const SteeringView = z.strictObject({
   documents: z.array(SteeringDocMeta),
-  /** What the agents receive right now: size and a short fingerprint. */
-  agentContext: z.strictObject({ chars: z.int().min(0), documents: z.int().min(0), fingerprint: z.string().nullable(), truncated: z.boolean() }),
+  /** What the agents receive right now: the exact text, its size and a short fingerprint. */
+  agentContext: z.strictObject({ chars: z.int().min(0), documents: z.int().min(0), fingerprint: z.string().nullable(), truncated: z.boolean(), text: z.string() }),
 });
 export type SteeringView = z.infer<typeof SteeringView>;
 

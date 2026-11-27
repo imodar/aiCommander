@@ -33,10 +33,11 @@ export function registerWorkspace(app: FastifyInstance, ctx: AppContext): void {
       const view = await ctx.workspace.set(pid, body, p.actor.displayName ?? p.actor.id);
       const w = view.workspace!;
       const where = w.location.kind === "none" ? "none" : w.location.kind === "local" ? `local ${w.location.path}` : `ssh ${w.location.destination} ${w.location.path}`;
-      await ctx.security.record({ type: "workspace.changed", outcome: "succeeded", actor: p.actor, ip: req.ip, projectId: pid, detail: `${where}; access ${w.access}; ${w.allowedCommands.length} allowed commands` });
+      await ctx.security.record({ type: "workspace.changed", outcome: "succeeded", actor: p.actor, ip: req.ip, projectId: pid, detail: `${where}; access ${w.access}; ${w.allowedCommands.length} allowed commands${w.existingSession ? `; continues existing session ${w.existingSession.sessionId.slice(0, 8)}` : ""}` });
       return view;
     } catch (e) {
-      if (e instanceof HttpError && body.access === "write") {
+      // Every refused change is kept: a folder outside the allowed ones is as worth knowing as a refused work mode.
+      if (e instanceof HttpError) {
         await ctx.security.record({ type: "workspace.changed", outcome: "refused", actor: p.actor, ip: req.ip, projectId: pid, detail: e.message }).catch(() => undefined);
       }
       throw e;

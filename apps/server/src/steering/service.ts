@@ -94,7 +94,7 @@ export class SteeringService {
 
   async view(projectId: ProjectId): Promise<SteeringView> {
     const ctx = await this.agentContext(projectId);
-    return { documents: await this.list(projectId), agentContext: { chars: ctx.chars, documents: ctx.documents, fingerprint: ctx.fingerprint, truncated: ctx.truncated } };
+    return { documents: await this.list(projectId), agentContext: { chars: ctx.chars, documents: ctx.documents, fingerprint: ctx.fingerprint, truncated: ctx.truncated, text: ctx.text } };
   }
 
   async get(projectId: ProjectId, id: string): Promise<SteeringDoc | null> {

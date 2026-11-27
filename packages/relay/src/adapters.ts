@@ -53,6 +53,12 @@ export type RunWorkspace = WorkLocation & {
   /** read = Read/Glob/Grep. write = also edit files there and run the allowed command prefixes. */
   access: "read" | "write";
   allowedCommands: readonly string[];
+  /**
+   * An orchestrator session that already exists there (started by the owner in a terminal).
+   * When the Commander session has no native session of its own yet, this one is continued
+   * instead of starting a new one. If it cannot be continued the run fails; nothing else is started.
+   */
+  existingSession?: { sessionId: string } | undefined;
 };
 
 export interface OrchestratorRequest {
@@ -79,6 +85,8 @@ export interface OrchestratorResult {
   numTurns?: number;
   costUsd?: number;
   toolUses: string[];
+  /** true when this run continued the work location's existing session rather than one of Commander's own. */
+  continuedExisting?: boolean;
 }
 
 export interface Orchestrator {

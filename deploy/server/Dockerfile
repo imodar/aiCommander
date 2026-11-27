@@ -67,6 +67,7 @@ ENV AICOMMANDER_DATA_ROOT=/data \
     AICOMMANDER_HOST=0.0.0.0 \
     AICOMMANDER_ALLOW_NON_LOOPBACK_BIND=1 \
     CODEX_ADVISOR_PATH=/usr/local/libexec/aicommander/advisor-codex \
+    CODEX_ADVISOR_ISOLATION=runner \
     CLAUDE_ADVISOR_PATH=/usr/local/libexec/aicommander/advisor-claude \
     CODEX_ADVISOR_WORKDIR=/home/advisor/work \
     CLAUDE_ADVISOR_WORKDIR=/home/advisor/work

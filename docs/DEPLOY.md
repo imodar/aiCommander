@@ -57,6 +57,8 @@ Each project points at where its code lives (Project setup page): a folder on th
 - Local folders must be under `AICOMMANDER_WORKSPACE_ROOTS`. In Compose, mount the checkouts into the `commander` service and list the mount point there.
 - For a server over SSH, the user Commander runs as needs an SSH key that the server accepts and the server's host key in its `known_hosts` (connect once by hand as that user: `ssh deploy@server true`). Commander uses batch mode with strict host keys: it never types a password and refuses an unknown host. Claude Code must be installed and signed in on that server.
 - Work mode (edits and the owner's listed commands) stays off until `AICOMMANDER_ORCHESTRATOR_WRITES=1` is set and the owner switches a project to work mode.
+- To give Commander an orchestrator session that already exists in that folder, paste its id in Project setup ("Continue an existing Claude Code session"). The id must belong to that folder and to the sign-in Claude Code uses there. Close the session in the terminal first.
+- The Codex advisor needs `CODEX_ADVISOR_ISOLATION`. The image sets `runner`. Run without Docker and it stays off until you choose `dedicated-user` or `accept-host-reads` (RELAY.md).
 
 ## Restarts and the writer lock
 
