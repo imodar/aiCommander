@@ -1,5 +1,7 @@
 # Deploying Commander with Docker Compose
 
+On a VPS without Docker, use the systemd scripts instead: [DEPLOY-SERVER.md](DEPLOY-SERVER.md).
+
 One host, two containers, built from one image (`deploy/server/Dockerfile`):
 
 | Service | User | Mounts | Does |
