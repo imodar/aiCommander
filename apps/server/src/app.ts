@@ -27,6 +27,7 @@ import type { SecretVault } from "./accounts/vault";
 import { McpServersService } from "./mcp-servers/service";
 import { registerMcpServerRoutes } from "./mcp-servers/routes";
 import { registerGitHubRoutes } from "./github/routes";
+import { GitHubBindings } from "./github/bindings";
 import { GitHubExecutor } from "./github/executor";
 import { RuntimeRegistryService, type RuntimesFile } from "./runtimes/registry";
 import { registerRuntimeRoutes } from "./runtimes/routes";
@@ -77,6 +78,8 @@ export interface AppContext {
   githubExec: GitHubExecutor;
   /** The GitHub client: env configuration first, else the active GitHub account. null = not connected. */
   githubClient(): Promise<GitHubClient | null>;
+  /** Per-project repository and GitHub account. Project reads and writes resolve through it. */
+  githubBindings: GitHubBindings;
   /** Platform security log (sign-ins, controls, backups, endpoint changes). */
   security: SecurityLog;
   /** Emergency stop for AI write actions. In-process writers must check `writePause.paused` too. */
@@ -314,6 +317,17 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
   runtimes.useAccounts(accounts);
   const envGitHub = config.github ? new GitHubClient(config.github, fetchOpt) : null;
   let accountGitHub: { key: string; client: GitHubClient } | null = null;
+  const githubClient = async (): Promise<GitHubClient | null> => {
+    if (envGitHub) return envGitHub;
+    const active = await accounts.activeGitHub();
+    if (!active) return null;
+    const key = `${active.id}:${active.updatedAt}`;
+    if (accountGitHub?.key !== key) {
+      accountGitHub = { key, client: new GitHubClient({ mode: "token", apiUrl: config.githubApiUrl, tokenSource: () => accounts.secretOf(active.id) }, fetchOpt) };
+    }
+    return accountGitHub.client;
+  };
+  const githubBindings = new GitHubBindings(store, accounts, githubClient, (tokenSource) => new GitHubClient({ mode: "token", apiUrl: config.githubApiUrl, tokenSource }, fetchOpt));
   app.addHook("preClose", async () => accounts.close());
   const ctx: AppContext = {
     relay,
@@ -326,20 +340,12 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
     sseHeartbeatMs: deps.sseHeartbeatMs ?? 15_000,
     ownerEvents,
     approvals,
-    githubExec: new GitHubExecutor(approvals, () => ctx.githubClient(), config.githubWrites),
+    githubExec: new GitHubExecutor(approvals, (project) => githubBindings.resolve(project), config.githubWrites),
+    githubBindings,
     runtimes,
     accounts,
     mcpServers: new McpServersService(store, deps.vault ?? null, runtimesFile.mcpCommands ?? [], { ...fetchOpt, onChange: () => ownerEvents.emit({ type: "mcp.changed" }) }),
-    githubClient: async () => {
-      if (envGitHub) return envGitHub;
-      const active = await accounts.activeGitHub();
-      if (!active) return null;
-      const key = `${active.id}:${active.updatedAt}`;
-      if (accountGitHub?.key !== key) {
-        accountGitHub = { key, client: new GitHubClient({ mode: "token", apiUrl: config.githubApiUrl, tokenSource: () => accounts.secretOf(active.id) }, fetchOpt) };
-      }
-      return accountGitHub.client;
-    },
+    githubClient,
     security,
     writePause,
     principals,

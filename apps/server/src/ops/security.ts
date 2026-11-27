@@ -148,6 +148,9 @@ function securityEntry(e: SecurityEvent): AuditEntry {
     "storage.verified": `Storage verification run by ${who}`,
     "endpoint.added": `Endpoint added by ${who}`,
     "endpoint.removed": `Endpoint removed by ${who}`,
+    "github.binding_changed": `Project GitHub repository or account changed by ${who}`,
+    "monitoring.server_added": `Monitored server added by ${who}`,
+    "monitoring.server_removed": `Monitored server removed by ${who}`,
   };
   return {
     id: e.id,

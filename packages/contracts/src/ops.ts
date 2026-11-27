@@ -28,6 +28,9 @@ export const SecurityEventType = z.enum([
   "storage.verified",
   "endpoint.added",
   "endpoint.removed",
+  "github.binding_changed",
+  "monitoring.server_added",
+  "monitoring.server_removed",
 ]);
 export type SecurityEventType = z.infer<typeof SecurityEventType>;
 

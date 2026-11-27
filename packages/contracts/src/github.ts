@@ -72,3 +72,38 @@ export const ProjectGitHub = z.strictObject({
   defaultBranchChecks: GitHubChecks.nullable(),
 });
 export type ProjectGitHub = z.infer<typeof ProjectGitHub>;
+
+/**
+ * Which repository a project works on, and which stored GitHub account
+ * Commander uses for it. Several projects may use several accounts at once.
+ * `accountId` null = the server's default GitHub connection (the env
+ * configuration, else the active GitHub account).
+ */
+export const ProjectGitHubBinding = z.strictObject({
+  repo: GitHubRepoName,
+  accountId: z.string().regex(/^acc_[0-9a-f]{16}$/).nullable(),
+  updatedAt: Timestamp,
+});
+export type ProjectGitHubBinding = z.infer<typeof ProjectGitHubBinding>;
+
+export const SetProjectGitHubBinding = z.strictObject({
+  repo: GitHubRepoName,
+  accountId: z.string().regex(/^acc_[0-9a-f]{16}$/).nullable().optional(),
+});
+export type SetProjectGitHubBinding = z.infer<typeof SetProjectGitHubBinding>;
+
+/** What a project's GitHub panel resolves to: the binding if set, else a github.com git source. */
+export const ProjectGitHubBindingView = z.strictObject({
+  binding: ProjectGitHubBinding.nullable(),
+  /** The repository in effect, and where it came from. */
+  effective: z
+    .strictObject({
+      repo: GitHubRepoName,
+      from: z.enum(["binding", "git-source"]),
+      account: z.strictObject({ id: z.string().nullable(), label: z.string(), missing: z.boolean() }),
+    })
+    .nullable(),
+  /** Repositories found in the project's git sources, offered as choices. */
+  gitSourceRepos: z.array(GitHubRepoName),
+});
+export type ProjectGitHubBindingView = z.infer<typeof ProjectGitHubBindingView>;
