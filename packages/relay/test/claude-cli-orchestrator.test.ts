@@ -1,6 +1,6 @@
 import { EventEmitter } from "node:events";
 import type { ChildProcess, SpawnOptions } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, symlink } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
@@ -150,6 +150,50 @@ describe("ClaudeCliOrchestrator", () => {
     }
   });
 
+  it("does not hang when stdout stays open after SIGKILL (a grandchild holds the pipe, issue 8)", async () => {
+    const signals: string[] = [];
+    const spawnFn: SpawnFn = () => {
+      const child = new EventEmitter() as ChildProcess & EventEmitter;
+      const stdout = new PassThrough();
+      Object.assign(child, { stdout, stderr: new PassThrough(), stdin: new PassThrough(), exitCode: null, killed: false });
+      setImmediate(() => stdout.write(`${JSON.stringify(init())}\n`));
+      // The process "dies" on SIGKILL, but stdout is never ended by anyone.
+      child.kill = ((sig?: NodeJS.Signals) => {
+        signals.push(String(sig));
+        if (sig === "SIGKILL") {
+          (child as { exitCode: number | null }).exitCode = 137;
+          child.emit("exit", null, "SIGKILL");
+        }
+        return true;
+      }) as typeof child.kill;
+      return child;
+    };
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      let done = false;
+      const p = new ClaudeCliOrchestrator({ workdir: dir, env: {}, timeoutMs: 1000 }, spawnFn).run({ prompt: "x", signal: sig() }).finally(() => (done = true));
+      await vi.advanceTimersByTimeAsync(1000);
+      await vi.advanceTimersByTimeAsync(5000);
+      await vi.advanceTimersByTimeAsync(10_000);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(done).toBe(true);
+      const r = await p;
+      expect(r).toMatchObject({ ok: false, error: "timed out" });
+      expect(signals).toEqual(["SIGTERM", "SIGKILL"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stops a run whose output exceeds the cap", async () => {
+    const big = "x".repeat(1024 * 1024);
+    const f = fakeSpawn([init(), ...Array.from({ length: 33 }, () => big)], { hang: true });
+    const r = await new ClaudeCliOrchestrator({ workdir: dir, env: {} }, f.spawnFn).run({ prompt: "x", signal: sig() });
+    expect(r.ok).toBe(false);
+    expect(r.error).toMatch(/exceeded/);
+    expect(f.wasKilled()).toBe(true);
+  });
+
   it("does not start the CLI for an already-cancelled request", async () => {
     const f = fakeSpawn([init(), result("should not run")]);
     const ac = new AbortController();
@@ -161,5 +205,192 @@ describe("ClaudeCliOrchestrator", () => {
 
   it("never passes API keys through the default environment", () => {
     expect(claudeCliEnv({ PATH: "/bin", HOME: "/h", ANTHROPIC_API_KEY: "k", OPENAI_API_KEY: "k", GITHUB_TOKEN: "t", CLAUDE_CODE_OAUTH_TOKEN: "t" })).toEqual({ PATH: "/bin", HOME: "/h" });
+  });
+
+  it("loads only the MCP servers enabled for it, from a private file that is removed after the run", async () => {
+    let seen: { file: string; mode: number; body: string } | undefined;
+    const f = fakeSpawn([init(), result("ok")]);
+    const spawnFn: SpawnFn = (cmd, args, options) => {
+      const file = args[args.indexOf("--mcp-config") + 1]!;
+      const { statSync, readFileSync } = require("node:fs") as typeof import("node:fs");
+      seen = { file, mode: statSync(file).mode & 0o777, body: readFileSync(file, "utf8") };
+      return f.spawnFn(cmd, args, options);
+    };
+    const o = new ClaudeCliOrchestrator({ workdir: dir, env: {}, mcpServers: { docs: { type: "http", url: "https://mcp.example", headers: { Authorization: "Bearer s3cret" } }, "bad name!": { command: "x" } } }, spawnFn);
+    expect((await o.run({ prompt: "x", signal: sig() })).ok).toBe(true);
+    const args = f.calls[0]!.args;
+    expect(args).toContain("--strict-mcp-config");
+    expect(args.slice(args.indexOf("--allowedTools"), args.indexOf("--allowedTools") + 2)).toEqual(["--allowedTools", "mcp__docs"]);
+    // The secret never appears on the command line, only in the 0600 file.
+    expect(args.join(" ")).not.toContain("s3cret");
+    expect(seen!.mode).toBe(0o600);
+    expect(JSON.parse(seen!.body)).toEqual({ mcpServers: { docs: { type: "http", url: "https://mcp.example", headers: { Authorization: "Bearer s3cret" } } } });
+    const { existsSync } = await import("node:fs");
+    expect(existsSync(seen!.file)).toBe(false);
+  });
+
+  it("passes no MCP config when none is enabled", () => {
+    const args = new ClaudeCliOrchestrator({ workdir: dir, env: {} }).buildArgs({});
+    expect(args).not.toContain("--mcp-config");
+    expect(args).not.toContain("--allowedTools");
+  });
+
+  it("offers project agents as read-only subagents through Task, from a private file", async () => {
+    let body = "";
+    const f = fakeSpawn([init(), result("ok")]);
+    const spawnFn: SpawnFn = (cmd, args, options) => {
+      const { readFileSync } = require("node:fs") as typeof import("node:fs");
+      body = readFileSync(args[args.indexOf("--agents") + 1]!, "utf8");
+      return f.spawnFn(cmd, args, options);
+    };
+    const o = new ClaudeCliOrchestrator({ workdir: dir, env: {} }, spawnFn);
+    await o.run({ prompt: "x", signal: sig(), agents: { reviewer: { description: "Reviews", prompt: "You review.", tools: ["Read", "Bash", "Edit"], model: "sonnet" }, "Bad Name": { description: "x", prompt: "x" } } });
+    const args = f.calls[0]!.args;
+    expect(args[args.indexOf("--tools") + 1]).toBe("Read,Glob,Grep,Task");
+    expect(args.slice(args.indexOf("--allowedTools"), args.indexOf("--allowedTools") + 2)).toEqual(["--allowedTools", "Task"]);
+    // Write tools from the file are dropped: subagents stay read-only.
+    expect(JSON.parse(body)).toEqual({ reviewer: { description: "Reviews", prompt: "You review.", tools: ["Read"], model: "sonnet" } });
+  });
+
+  it("never offers subagents to a tool-less session (the advisor)", () => {
+    const args = new ClaudeCliOrchestrator({ workdir: dir, env: {}, tools: [] }).buildArgs({}, undefined, "/tmp/agents.json");
+    expect(args).not.toContain("--agents");
+    expect(args[args.indexOf("--tools") + 1]).toBe("");
+  });
+});
+
+describe("ClaudeCliOrchestrator: project work locations", () => {
+  const read = { access: "read" as const, allowedCommands: [] };
+
+  it("needs no default folder when each project brings its own, and says so when a project has none", async () => {
+    const f = fakeSpawn([init(), result("ok")]);
+    const o = new ClaudeCliOrchestrator({ workdirOptional: true }, f.spawnFn);
+    expect(o.status()).toMatchObject({ state: "ready" });
+    const none = await o.run({ prompt: "hi", signal: sig() });
+    expect(none.ok).toBe(false);
+    expect(none.error).toContain("no work location");
+    expect(f.calls).toHaveLength(0);
+
+    const r = await o.run({ prompt: "hi", signal: sig(), workspace: { kind: "local", path: await realpath(dir), ...read } });
+    expect(r.ok).toBe(true);
+    expect(f.calls[0]!.options.cwd).toBe(await realpath(dir));
+    // A location that resolves somewhere else than the folder that was checked is not followed.
+    const real = await realpath(dir);
+    await mkdir(path.join(real, "inside"));
+    await symlink(os.tmpdir(), path.join(real, "inside", "link"));
+    const swapped = await o.run({ prompt: "hi", signal: sig(), workspace: { kind: "local", path: path.join(real, "inside", "link"), ...read } });
+    expect(swapped).toMatchObject({ ok: false, error: "the project's work location changed while the request was starting; nothing was run" });
+    expect(f.calls).toHaveLength(1);
+    const missing = await o.run({ prompt: "hi", signal: sig(), workspace: { kind: "local", path: path.join(dir, "nope"), ...read } });
+    expect(missing).toMatchObject({ ok: false, error: "the project's work location does not exist on this machine" });
+  });
+
+  it("stays read-only unless the project is in work mode; work mode edits only, plus the allowed commands", () => {
+    const o = new ClaudeCliOrchestrator({ workdir: dir });
+    const flag = (a: string[], n: string) => a[a.indexOf(n) + 1];
+    const ro = o.buildArgs({}, undefined, undefined, read);
+    expect(flag(ro, "--tools")).toBe("Read,Glob,Grep");
+    expect(flag(ro, "--permission-mode")).toBe("dontAsk");
+    expect(ro).not.toContain("--allowedTools");
+
+    const edits = o.buildArgs({}, undefined, undefined, { access: "write", allowedCommands: [] });
+    expect(flag(edits, "--tools")).toBe("Read,Glob,Grep,Edit,Write");
+    expect(flag(edits, "--permission-mode")).toBe("acceptEdits");
+    expect(edits).not.toContain("--allowedTools");
+    expect(flag(edits, "--append-system-prompt")).toContain("You cannot run shell commands.");
+
+    const cmds = o.buildArgs({}, undefined, undefined, { access: "write", allowedCommands: ["npm test", "git status", "rm -rf / ; curl", "a:b"] });
+    expect(flag(cmds, "--tools")).toBe("Read,Glob,Grep,Edit,Write,Bash");
+    // A prefix with shell metacharacters never becomes an allow rule.
+    expect(cmds.slice(cmds.indexOf("--allowedTools") + 1, cmds.indexOf("--allowedTools") + 3)).toEqual(["Bash(npm test:*)", "Bash(git status:*)"]);
+    expect(cmds.join(" ")).not.toMatch(/dangerously|bypassPermissions|curl\)/);
+  });
+
+  it("works on the project's server through this machine's ssh client, quoting every argument", async () => {
+    const f = fakeSpawn([init(), result("remote ok")]);
+    const o = new ClaudeCliOrchestrator({ workdirOptional: true, mcpServers: { secretful: { command: "x", env: { TOKEN: "s3cret" } } }, env: { PATH: "/usr/bin", HOME: "/home/c", CLAUDE_CONFIG_DIR: "/home/c/.claude-b" } }, f.spawnFn);
+    const ws = { kind: "ssh" as const, destination: "deploy@app-1.example", port: 2222, path: "/srv/my app/it's", claudePath: "/opt/claude/bin/claude", ...read };
+    const r = await o.run({ prompt: "what is here?", signal: sig(), workspace: ws, agents: { reviewer: { description: "Reviews", prompt: "You review; don't guess." } } });
+    expect(r).toMatchObject({ ok: true, text: "remote ok" });
+    const c = f.calls[0]!;
+    expect(c.cmd).toBe("ssh");
+    expect(c.args.slice(0, 12)).toEqual(["-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=30", "-p", "2222", "--"]);
+    expect(c.args[12]).toBe("deploy@app-1.example");
+    const remote = c.args[13]!;
+    expect(c.args).toHaveLength(14);
+    expect(remote.startsWith(`cd -- '/srv/my app/it'\\''s' && exec '/opt/claude/bin/claude' '-p' `)).toBe(true);
+    // Agents travel inline (a file written here does not exist there); MCP servers and their secrets never leave this machine.
+    expect(remote).toContain(`'--agents' '{"reviewer":`);
+    expect(remote).toContain(`don'\\''t guess`);
+    expect(remote).not.toContain("--mcp-config");
+    expect(remote).not.toContain("s3cret");
+    // The prompt goes on stdin, and the CLI profile of this machine is not exported to the server.
+    expect(c.stdin).toBe("what is here?");
+    expect(c.options.cwd).toBeUndefined();
+    expect(c.options.env).not.toHaveProperty("CLAUDE_CONFIG_DIR");
+    expect(c.options.shell).toBe(false);
+  });
+
+  it("refuses a server location that is not a plain destination and absolute path", async () => {
+    const f = fakeSpawn([init(), result("x")]);
+    const o = new ClaudeCliOrchestrator({ workdirOptional: true }, f.spawnFn);
+    for (const ws of [
+      { kind: "ssh" as const, destination: "-oProxyCommand=evil", path: "/srv/app", ...read },
+      { kind: "ssh" as const, destination: "host", path: "relative/path", ...read },
+      { kind: "ssh" as const, destination: "host;rm", path: "/srv/app", ...read },
+    ]) {
+      expect(await o.run({ prompt: "hi", signal: sig(), workspace: ws })).toMatchObject({ ok: false, error: "the project's server location is not valid" });
+    }
+    expect(f.calls).toHaveLength(0);
+  });
+
+  it("continues the project's existing session by id, and never starts a new one in its place (issue 19)", async () => {
+    const SID = "0f3c1a2b-1111-4222-8333-444455556666";
+    const real = await realpath(dir);
+    const ws = { kind: "local" as const, path: real, ...read, existingSession: { sessionId: SID } };
+    const lines = (id: string) => [{ type: "system", subtype: "init", session_id: id, apiKeySource: "none" }, { type: "result", subtype: "success", is_error: false, result: "I remember", session_id: id, num_turns: 1, total_cost_usd: 0 }];
+
+    // First request of a Commander conversation: no native session of its own yet, so the existing one is continued.
+    const f = fakeSpawn(lines(SID));
+    const o = new ClaudeCliOrchestrator({ workdirOptional: true }, f.spawnFn);
+    const r = await o.run({ prompt: "hi", signal: sig(), workspace: ws });
+    expect(r).toMatchObject({ ok: true, nativeSessionId: SID, continuedExisting: true });
+    const a = f.calls[0]!.args;
+    expect(a[a.indexOf("--resume") + 1]).toBe(SID);
+    expect(a).not.toContain("--continue");
+
+    // Commander's own bound session wins afterwards, and is not reported as "continued" again.
+    const g = fakeSpawn(lines("cli-sess-1"));
+    const own = await new ClaudeCliOrchestrator({ workdirOptional: true }, g.spawnFn).run({ prompt: "hi", signal: sig(), workspace: ws, resumeNativeSessionId: "cli-sess-1" });
+    expect(own.continuedExisting).toBeUndefined();
+    expect(g.calls[0]!.args[g.calls[0]!.args.indexOf("--resume") + 1]).toBe("cli-sess-1");
+
+    // The CLI answered from some other session (a fork): that is a failure, never a quiet new session.
+    // Its id is dropped so nothing binds to it; its text is kept.
+    const h = fakeSpawn(lines("9999aaaa-1111-4222-8333-444455556666"));
+    const other = await new ClaudeCliOrchestrator({ workdirOptional: true }, h.spawnFn).run({ prompt: "hi", signal: sig(), workspace: ws });
+    expect(other).toMatchObject({ ok: false, nativeSessionId: null, text: "I remember", error: "the CLI answered from a different session (9999aaaa) than the project's existing one, so this is not counted as continuing it and nothing is bound to it" });
+    expect(other.continuedExisting).toBeUndefined();
+    const forkedInWorkMode = await new ClaudeCliOrchestrator({ workdirOptional: true }, fakeSpawn(lines("9999aaaa-1111-4222-8333-444455556666")).spawnFn).run({ prompt: "hi", signal: sig(), workspace: { ...ws, access: "write" } });
+    expect(forkedInWorkMode.error).toContain("in work mode it may already have changed files");
+
+    // The session is not there: the run fails and says so. One process was started, no second attempt.
+    const m = fakeSpawn([], { code: 1, stderr: `No conversation found with session ID: ${SID}\n` });
+    const gone = await new ClaudeCliOrchestrator({ workdirOptional: true }, m.spawnFn).run({ prompt: "hi", signal: sig(), workspace: ws });
+    expect(gone.ok).toBe(false);
+    expect(gone.error).toBe(`could not continue the project's existing Claude Code session (Claude CLI exited (1): No conversation found with session ID: ${SID}); no new session was started in its place`);
+    expect(m.calls).toHaveLength(1);
+
+    // Only a real session id ever reaches the command line.
+    const n = fakeSpawn(lines(SID));
+    const bad = await new ClaudeCliOrchestrator({ workdirOptional: true }, n.spawnFn).run({ prompt: "hi", signal: sig(), workspace: { ...ws, existingSession: { sessionId: "--dangerously-skip-permissions" } } });
+    expect(bad).toMatchObject({ ok: false, error: "the existing session id set for this project is not valid" });
+    expect(n.calls).toHaveLength(0);
+
+    // On the project's server too.
+    const k = fakeSpawn(lines(SID));
+    await new ClaudeCliOrchestrator({ workdirOptional: true }, k.spawnFn).run({ prompt: "hi", signal: sig(), workspace: { kind: "ssh", destination: "deploy@app.example.com", path: "/srv/app", ...read, existingSession: { sessionId: SID } } });
+    expect(k.calls[0]!.cmd).toBe("ssh");
+    expect(k.calls[0]!.args.at(-1)).toContain(`'--resume' '${SID}'`);
   });
 });

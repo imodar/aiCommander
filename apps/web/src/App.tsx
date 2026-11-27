@@ -13,13 +13,23 @@ import { Home } from "./routes/Home";
 import { ImportWizard } from "./routes/ImportWizard";
 import { Instructions } from "./routes/Instructions";
 import { More } from "./routes/More";
-import { AgentDetail, AgentStudio, Analytics, Approvals, Endpoints, Providers, Recovery, Security } from "./routes/planned";
+import { AgentDetail, AgentStudio } from "./routes/AgentStudio";
+import { Analytics } from "./routes/Analytics";
+import { Approvals } from "./routes/Approvals";
+import { Endpoints } from "./routes/Endpoints";
+import { Providers } from "./routes/Providers";
+import { Accounts } from "./routes/Accounts";
+import { Recovery } from "./routes/Recovery";
+import { Security } from "./routes/Security";
+import { ProjectSetup } from "./routes/ProjectSetup";
 import { Projects } from "./routes/Projects";
 import { Sessions } from "./routes/Sessions";
 import { States } from "./routes/States";
 
 // Markdown rendering (marked + DOMPurify) is only needed on the Brain screen.
 const Brain = lazy(() => import("./routes/Brain").then((m) => ({ default: m.Brain })));
+// Steering previews Markdown with the same renderer.
+const Steering = lazy(() => import("./routes/Steering").then((m) => ({ default: m.Steering })));
 
 function RequireAuth({ children }: { children: ReactNode }) {
   const { auth, recheck } = useAuth();
@@ -51,6 +61,9 @@ export function AppRoutes() {
         <Route path="infra" element={<Infra />} />
         <Route path="connections" element={<Connections />} />
         <Route path="providers" element={<Providers />} />
+        <Route path="accounts" element={<Accounts />} />
+        <Route path="agents" element={<AgentStudio />} />
+        <Route path="agents/:agentId" element={<AgentDetail />} />
         <Route path="security" element={<Security />} />
         <Route path="recovery" element={<Recovery />} />
         <Route path="states" element={<States />} />
@@ -71,6 +84,9 @@ export function AppRoutes() {
           <Route path="more" element={<More />} />
           <Route path="brain" element={<Suspense fallback={<Loading />}><Brain /></Suspense>} />
           <Route path="brain/:docId" element={<Suspense fallback={<Loading />}><Brain /></Suspense>} />
+          <Route path="setup" element={<ProjectSetup />} />
+          <Route path="steering" element={<Suspense fallback={<Loading />}><Steering /></Suspense>} />
+          <Route path="steering/:docId" element={<Suspense fallback={<Loading />}><Steering /></Suspense>} />
         </Route>
         <Route path="*" element={<StateBox icon="explore_off" title="Page not found" />} />
       </Route>

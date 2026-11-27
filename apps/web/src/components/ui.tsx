@@ -15,7 +15,7 @@ export type Tone = "neutral" | "primary" | "success" | "warning" | "error" | "te
 
 const toneBadge: Record<Tone, string> = {
   neutral: "bg-surface-container text-on-surface-variant",
-  primary: "bg-secondary-container text-on-secondary-container",
+  primary: "bg-primary-container text-on-primary-container",
   success: "bg-success-container text-on-success-container",
   warning: "bg-warning-container text-on-warning-container",
   error: "bg-error-container text-on-error-container",
@@ -34,7 +34,7 @@ export function Badge({ tone = "neutral", dot, children, title }: { tone?: Tone;
   return (
     <span
       title={title}
-      className={`inline-flex items-center gap-gutter-xs px-gutter-sm py-0.5 rounded font-label text-label-sm whitespace-nowrap ${toneBadge[tone]}`}
+      className={`inline-flex items-center gap-gutter-xs px-2.5 py-0.5 rounded-full font-label text-label-sm whitespace-nowrap ${toneBadge[tone]}`}
     >
       {dot && <span className={`w-1.5 h-1.5 rounded-full ${toneDot[tone]}`} aria-hidden="true" />}
       {children}
@@ -48,10 +48,10 @@ export function Dot({ tone, label }: { tone: Tone; label: string }) {
 
 type BtnVariant = "primary" | "secondary" | "ghost" | "danger";
 const btn: Record<BtnVariant, string> = {
-  primary: "bg-primary text-on-primary hover:opacity-90",
-  secondary: "bg-surface-container-lowest border border-outline-variant text-on-surface hover:bg-surface-container",
+  primary: "lift bg-primary text-on-primary hover:bg-on-primary-container dark:hover:bg-inverse-primary dark:hover:text-on-surface",
+  secondary: "bg-surface-container-low border border-outline-variant text-on-surface hover:bg-surface-container",
   ghost: "text-on-surface-variant hover:bg-surface-container",
-  danger: "bg-error text-on-error hover:opacity-90",
+  danger: "lift bg-error text-on-error hover:opacity-90",
 };
 export function Button({
   variant = "secondary",
@@ -62,13 +62,13 @@ export function Button({
     <button
       type="button"
       {...rest}
-      className={`inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-1.5 rounded font-label text-label-md transition-colors duration-100 ease-state-change disabled:opacity-50 disabled:cursor-not-allowed ${btn[variant]} ${className}`}
+      className={`inline-flex items-center justify-center gap-gutter-xs px-gutter-lg py-2 rounded-full font-label text-label-md transition-colors duration-100 ease-state-change disabled:opacity-50 disabled:cursor-not-allowed ${btn[variant]} ${className}`}
     />
   );
 }
 
-export function Card({ children, className = "", as: As = "section" }: { children: ReactNode; className?: string; as?: "section" | "article" | "div" }) {
-  return <As className={`rounded-md bg-surface-container-lowest border border-outline-variant ${className}`}>{children}</As>;
+export function Card({ children, className = "", as: As = "section", "aria-label": label }: { children: ReactNode; className?: string; as?: "section" | "article" | "div"; "aria-label"?: string }) {
+  return <As className={`rounded-md bg-surface-container-lowest ${className}`} {...(label ? { "aria-label": label } : {})}>{children}</As>;
 }
 
 export function PageHeader({ title, subtitle, actions }: { title: string; subtitle?: ReactNode; actions?: ReactNode }) {

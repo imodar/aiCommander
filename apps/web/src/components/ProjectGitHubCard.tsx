@@ -1,0 +1,218 @@
+import type { AccountsView, GitHubRepo, ProjectGitHubBindingView } from "@aicommander/contracts";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { ApiRequestError, del, get, getObserved, put, seg } from "../api/client";
+import { useOwnerEvents } from "../lib/hooks";
+import { Badge, Button, Card, Icon, Loading } from "./ui";
+
+/*
+ * Which GitHub repository this project works on, and which stored GitHub
+ * account Commander uses for it (GET/PUT/DELETE /api/projects/:pid/github/binding).
+ * Each project can use a different account at the same time. Only the owner
+ * can change it; everyone with read access sees it. Commander keeps only the
+ * binding: the code stays on GitHub and on the project's own server.
+ *
+ * Self-contained: mount it with <ProjectGitHubCard projectId={id} />.
+ */
+
+const input = "px-gutter-sm py-gutter-xs rounded bg-surface-container-lowest border border-outline-variant font-body text-body-md min-w-0";
+const errText = (e: unknown) => (e instanceof ApiRequestError ? e.error.message : String(e));
+const REPO_RE = /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/;
+
+type View = ProjectGitHubBindingView;
+
+export function ProjectGitHubCard({ projectId }: { projectId: string }) {
+  const [view, setView] = useState<View | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [accounts, setAccounts] = useState<Array<{ id: string; label: string; identity: string | null }>>([]);
+  const [repos, setRepos] = useState<string[]>([]);
+  const [repo, setRepo] = useState("");
+  const [accountId, setAccountId] = useState<string>("");
+  const [editing, setEditing] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [saved, setSaved] = useState(false);
+  const [tick, setTick] = useState(0);
+
+  useOwnerEvents((type) => {
+    if (type === "github.changed" || type === "accounts.changed") setTick((t) => t + 1);
+  });
+
+  useEffect(() => {
+    const ac = new AbortController();
+    get<{ data: View }>(`/api/projects/${seg(projectId)}/github/binding`, ac.signal)
+      .then((r) => {
+        setView(r.data);
+        setLoadError(null);
+      })
+      .catch((e: unknown) => {
+        if (!ac.signal.aborted) setLoadError(errText(e));
+      });
+    // The accounts list is owner-only; for anyone else the picker stays on the default.
+    getObserved<AccountsView>("/api/accounts", ac.signal)
+      .then((o) =>
+        setAccounts(
+          (o.data?.accounts ?? [])
+            .filter((a) => a.kind === "github-token" && a.hasSecret)
+            .map((a) => ({ id: a.id, label: a.label, identity: a.status.identity ?? null })),
+        ),
+      )
+      .catch(() => {});
+    return () => ac.abort();
+  }, [projectId, tick]);
+
+  // Repositories the chosen account can see, offered as suggestions.
+  useEffect(() => {
+    if (!editing) return;
+    const ac = new AbortController();
+    getObserved<GitHubRepo[]>(`/api/github/repos${accountId ? `?account=${seg(accountId)}` : ""}`, ac.signal)
+      .then((o) => setRepos((o.data ?? []).map((r) => r.fullName)))
+      .catch(() => setRepos([]));
+    return () => ac.abort();
+  }, [editing, accountId]);
+
+  const startEdit = () => {
+    setRepo(view?.binding?.repo ?? view?.effective?.repo ?? view?.gitSourceRepos[0] ?? "");
+    setAccountId(view?.binding?.accountId ?? "");
+    setError(null);
+    setSaved(false);
+    setEditing(true);
+  };
+
+  const suggestions = useMemo(() => [...new Set([...(view?.gitSourceRepos ?? []), ...repos])], [view, repos]);
+  const valid = REPO_RE.test(repo.trim());
+
+  const save = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!valid) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const r = await put<{ data: View }>(`/api/projects/${seg(projectId)}/github/binding`, { repo: repo.trim(), accountId: accountId || null });
+      setView(r.data.data);
+      setEditing(false);
+      setSaved(true);
+    } catch (err) {
+      setError(errText(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const unbind = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const r = await del<{ data: View }>(`/api/projects/${seg(projectId)}/github/binding`);
+      setView(r.data.data);
+      setEditing(false);
+    } catch (err) {
+      setError(errText(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const eff = view?.effective ?? null;
+  return (
+    <Card aria-label="GitHub repository" className="p-gutter-lg flex flex-col gap-gutter-sm min-w-0">
+      <div className="flex items-center justify-between gap-gutter-sm flex-wrap">
+        <h3 className="font-headline text-title-md flex items-center gap-gutter-xs">
+          <Icon name="merge" /> GitHub repository
+        </h3>
+        {view && !editing && (
+          <Button onClick={startEdit}>
+            <Icon name="edit" size={16} /> {eff ? "Change" : "Choose repository"}
+          </Button>
+        )}
+      </div>
+
+      {!view && !loadError && <Loading />}
+      {loadError && (
+        <p role="alert" className="text-error font-body text-body-md mt-gutter-sm">
+          {loadError}
+        </p>
+      )}
+
+      {view && !editing && (
+        <div className="mt-gutter-sm flex flex-col gap-gutter-xs font-body text-body-md">
+          {eff ? (
+            <>
+              <div className="flex items-center gap-gutter-xs flex-wrap">
+                <a className="font-mono text-primary hover:underline" href={`https://github.com/${eff.repo}`} target="_blank" rel="noreferrer noopener">
+                  {eff.repo}
+                </a>
+                <Badge tone={eff.from === "binding" ? "success" : "neutral"}>{eff.from === "binding" ? "chosen for this project" : "from the project's git source"}</Badge>
+              </div>
+              <div className="flex items-center gap-gutter-xs text-on-surface-variant flex-wrap">
+                <Icon name="key" size={16} /> Account: {eff.account.label}
+                {eff.account.missing && <Badge tone="error">removed: choose another</Badge>}
+              </div>
+            </>
+          ) : (
+            <p className="text-on-surface-variant">No repository yet. Choose the repository this project works on and the GitHub account to use for it.</p>
+          )}
+          {saved && (
+            <p className="text-on-success-container" role="status">
+              Saved. Pull requests, approvals and writes for this project now use this repository and account.
+            </p>
+          )}
+          <p className="text-on-surface-variant text-body-sm">Commander keeps only this choice. The code stays on GitHub and on the project's server.</p>
+        </div>
+      )}
+
+      {view && editing && (
+        <form onSubmit={save} className="mt-gutter-sm flex flex-col gap-gutter-sm">
+          <label className="flex flex-col gap-1 font-label text-label-md">
+            GitHub account
+            <select className={input} value={accountId} onChange={(e) => setAccountId(e.target.value)}>
+              <option value="">Server default</option>
+              {accounts.map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.label}
+                  {a.identity ? ` (${a.identity})` : ""}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="flex flex-col gap-1 font-label text-label-md">
+            Repository (owner/name)
+            <input
+              className={`${input} font-mono`}
+              list={`gh-repos-${projectId}`}
+              value={repo}
+              onChange={(e) => setRepo(e.target.value)}
+              placeholder="owner/name"
+              autoComplete="off"
+              spellCheck={false}
+              aria-invalid={repo !== "" && !valid}
+            />
+            <datalist id={`gh-repos-${projectId}`}>
+              {suggestions.map((r) => (
+                <option key={r} value={r} />
+              ))}
+            </datalist>
+          </label>
+          {repo !== "" && !valid && <p className="text-error text-body-sm">Use the form owner/name, for example imodar/aiCommander.</p>}
+          {error && (
+            <p role="alert" className="text-error font-body text-body-md">
+              {error}
+            </p>
+          )}
+          <div className="flex flex-wrap gap-gutter-xs">
+            <Button type="submit" variant="primary" disabled={busy || !valid}>
+              {busy ? "Saving…" : "Save"}
+            </Button>
+            <Button onClick={() => setEditing(false)} disabled={busy}>
+              Cancel
+            </Button>
+            {view.binding && (
+              <Button onClick={unbind} disabled={busy}>
+                <Icon name="link_off" size={16} /> Remove choice
+              </Button>
+            )}
+          </div>
+        </form>
+      )}
+    </Card>
+  );
+}

@@ -92,6 +92,10 @@ export const getObserved = <T>(path: string, signal?: AbortSignal) => get<Observ
 export const post = <T>(path: string, body?: unknown) =>
   request<T>(path, { method: "POST", ...(body !== undefined ? { body } : {}) });
 
+export const put = <T>(path: string, body?: unknown) =>
+  request<T>(path, { method: "PUT", ...(body !== undefined ? { body } : {}) });
+export const del = <T>(path: string) => request<T>(path, { method: "DELETE" });
+
 /** Encode a single path segment (ids are validated server-side; never trust them for path building). */
 export const seg = (s: string) => encodeURIComponent(s);
 

@@ -32,7 +32,13 @@ type ESLike = Pick<EventSource, "addEventListener" | "close" | "readyState"> & {
 export type EventSourceFactory = (url: string) => ESLike;
 
 const MAX_SEEN = 5000;
-const MAX_FRAME_BYTES = 256 * 1024;
+/*
+ * Largest frame accepted. A message may carry 64 KiB of inline text, which
+ * JSON escaping can grow up to 6x (\u0000 style), plus the envelope: about
+ * 394 KB worst case. 1 MiB leaves headroom. Anything larger is dropped and
+ * listeners are told to resync, so the snapshot fills the gap.
+ */
+const MAX_FRAME_BYTES = 1024 * 1024;
 
 export class ProjectEventStream {
   private es: ESLike | null = null;
@@ -139,6 +145,8 @@ export class ProjectEventStream {
       }
     }
     for (const l of this.listeners) l.onItem?.(item);
+    // A dropped frame is a gap in the stream: reload snapshots so nothing is silently missing.
+    if (item.kind === "invalid" && item.reason === "frame too large") for (const l of this.listeners) l.onResync?.();
   }
 
   private remember(id: string) {

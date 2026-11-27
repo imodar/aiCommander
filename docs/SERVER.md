@@ -33,6 +33,15 @@ Local http development: add `AICOMMANDER_INSECURE_DEV_COOKIES=1` and use `http:/
 | `AICOMMANDER_WEB_DIST` | none | Built frontend (`apps/web/dist`) to serve at `/` |
 | `AICOMMANDER_INFRA_CONFIG` | none | Monitoring bridge config (docs/MONITORING.md); without it `/api/infra/*` report `capability: "disabled"` |
 | `AICOMMANDER_MCP_SIGNING_KEY_FILE` + `AICOMMANDER_PUBLIC_BASE_URL` | none | Both set = MCP endpoint for external ChatGPT mounted (read-only tools). Key file: ≥32 random bytes, chmod 600, owned by the server user |
+| `AICOMMANDER_GITHUB_TOKEN_FILE` | none | GitHub read access with a token (fine-grained, read-only repo scopes recommended). 0600 file owned by the server user |
+| `AICOMMANDER_GITHUB_APP_ID` + `_APP_KEY_FILE` + `_APP_INSTALLATION_ID` | none | GitHub App instead of a token (all three or none; not together with the token). Key file: the App's PEM, 0600 |
+| `AICOMMANDER_GITHUB_API_URL` | `https://api.github.com` | GitHub Enterprise API base |
+| `AICOMMANDER_RUNTIMES_FILE` | none | JSON runtime overrides (below); not group/world writable |
+| `AICOMMANDER_SECRETS_DIR` | none (Accounts and MCP servers read-only) | Encrypted secret store for the Accounts & Keys page and MCP servers. A chmod 700 folder owned by the server user, **outside** the data root; `master.key` is created in it on first start. Back it up separately from the data root |
+| `AICOMMANDER_GITHUB_WRITES` | `0` | `1` enables merge, comment and open PR, each only after the owner approves it (below) |
+| `AICOMMANDER_WORKSPACE_ROOTS` | none | Colon-separated absolute folders a project's local work location may be under (the import roots also count) |
+| `AICOMMANDER_ORCHESTRATOR_WRITES` | `0` | `1` allows work mode: the orchestrator may edit files and run the owner's listed commands in a project's work location, for projects the owner switched to work mode (RELAY.md) |
+| `AICOMMANDER_BREAK_LOCK_TOKEN` | none | Set for one start to break a writer lock left by a writer that is certainly gone; the refusal message prints the token (STORAGE.md) |
 | `AICOMMANDER_ALLOW_NON_LOOPBACK_BIND` | `0` | Commander is localhost-only for now; `1` only inside a container whose port is published on 127.0.0.1 |
 
 ## Authentication
@@ -71,6 +80,73 @@ All bodies are JSON. Errors are `{ "error": ApiError }` (`packages/contracts/src
 | `GET /api/projects/:pid/brain` | read | → `Observed<BrainIndex>`; `data: null` with `capability: "disabled"` or `freshness: "unknown"` when nothing was imported |
 | `POST /api/projects/:pid/brain/import` | admin | `ImportBrainRequest {sourceIndex?}` → 201 `BrainIndex` |
 | `GET /api/projects/:pid/brain/:docId` | read | → `Observed<BrainDocument>` (raw untrusted Markdown) |
+
+Approvals, GitHub and runtimes:
+
+| Method and path | Scope | Body → response |
+|---|---|---|
+| `GET /api/events` | admin | SSE: `ready` on connect, then `approvals.changed`, `runtimes.changed`, `github.changed` (no history; re-fetch on `ready`) |
+| `GET /api/approvals/summary` | read | → `ApprovalSummary {pending, byProject}` (accessible projects only) |
+| `GET /api/projects/:pid/approvals[/:aid]` | read | → `Observed<Approval[]>` / `Observed<Approval>` |
+| `POST /api/projects/:pid/approvals` | write | `CreateApprovalRequest` → 201 `Approval` (archived project 409, args over 16 KiB 413) |
+| `POST /api/projects/:pid/approvals/:aid/decision` | admin | `DecideApprovalRequest {decision, argsHash, note?}` → `Approval`; the hash must be the one shown |
+| `POST /api/projects/:pid/approvals/:aid/consume` | write | `ConsumeApprovalRequest` → `{approval, operationId}`; once only, requester or owner, same action/target/hash; a changed `revision` invalidates (409) |
+| `POST /api/projects/:pid/approvals/:aid/result` | write | `{outcome, detail?}` (outcome succeeded, failed or unknown) → completes the operation intent |
+| `POST /api/projects/:pid/approvals/:aid/execute` | write | GitHub actions only (`github.pr.merge`, `github.pr.comment`, `github.pr.create`): re-checks the target on GitHub, consumes the approval once, makes the one write and records the outcome → `{approval, outcome, detail, url?}`. 409 when `AICOMMANDER_GITHUB_WRITES` is not `1`, when not approved, or when the PR head or branch moved (the approval is then invalidated). Generic `consume` refuses these actions |
+| `GET /api/github/status` / `repos` / `repos/:o/:r/pulls` / `repos/:o/:r/commits/:sha/checks` | admin | → `Observed<…>`; `capability: "disabled"` when GitHub is not configured |
+| `GET /api/projects/:pid/github` | read | → `Observed<ProjectGitHub>` for the project's repository in effect: its GitHub binding, else its github.com git source; `unsupported` when it has neither |
+| `GET /api/projects/:pid/github/binding` | read | → `{data: ProjectGitHubBindingView}`: the binding, the repository and account in effect, and the git-source repos |
+| `PUT /api/projects/:pid/github/binding` | admin | `{repo: "owner/name", accountId?: acc_… \| null}` → the view. The account must be a stored GitHub token account; null = the server default. Audited as `github.binding_changed` |
+| `DELETE /api/projects/:pid/github/binding` | admin | removes the binding (back to the git source) |
+| `GET/POST /api/monitoring/servers`, `DELETE /api/monitoring/servers/:id` | admin | monitored servers managed from the UI (docs/MONITORING.md) |
+| `GET /api/runtimes` | admin | → `RuntimeRegistry {providers, assignments}` (keys are never returned) |
+| `POST /api/runtimes/:providerId/test` | admin | runs the health check (CLI `--version`, or GET the API's models list) → `RuntimeProvider` |
+| `PUT /api/runtimes/assignments/:role` / `DELETE` | admin | `SetAssignmentRequest {providerId, model}` → `RuntimeAssignment` / 204 |
+
+Approvals follow SECURITY.md: a record binds requester, action, target, a SHA-256 of the canonical (sorted-key) arguments, the revision and an expiry. Only the owner decides. Consumption records an operation intent with idempotency key `approval:<id>`, so a side effect is tracked and never replayed; a Commander approval never replaces GitHub's own reviews or rules. The GitHub client reads with GET, refuses redirects, caches 30 s and never returns the credential.
+
+Each project can bind its own repository and GitHub account (`settings/github-bindings.json`, owner only), so several GitHub accounts are in use at once. The project's PR panel, its approval requests (the target must be the bound repo) and approved writes all use the binding. If the bound account is removed, the project shows that and makes no calls: it never falls back to another account. If the binding moves to another repository after an approval, execution refuses. Account-wide views (`/api/github/status`, `repos`, `pulls`, `checks`) take `?account=acc_…` to browse one stored account. Only the binding lives in Commander. The code stays on GitHub and on the project's server.
+
+GitHub writes run only through `execute` on an approved request, and only when `AICOMMANDER_GITHUB_WRITES=1` (off by default; the active GitHub token needs write access). The request binds the target to the project's own github source repo:
+
+| Action | Target | Args | Revision (bound) |
+|---|---|---|---|
+| `github.pr.merge` | `github:<owner>/<repo>#<n>` | `{method: merge \| squash \| rebase}` | the PR head SHA; merge sends it as `sha`, so GitHub refuses if the head moved |
+| `github.pr.comment` | `github:<owner>/<repo>#<n>` | `{body}` (≤ 10 000 chars) | optional head SHA |
+| `github.pr.create` | `github:<owner>/<repo>` | `{title, head, base, body?, draft?}` | the head branch SHA |
+
+Outcomes: a 2xx is `succeeded` (with the URL), a 4xx is `failed` with GitHub's message (branch protection, required reviews and checks stay authoritative), a 5xx or no answer is `unknown` and is never retried automatically: check GitHub before requesting again. Each run writes an audit line and emits `approvals.changed` and `github.changed`. In the web UI, the repo panel of a project has Request merge and Request comment on each open PR, and an approved GitHub request shows Run on GitHub now in the Approval Center.
+
+Runtimes file (`AICOMMANDER_RUNTIMES_FILE`), every field optional:
+
+```json
+{ "providers": {
+  "codex":         { "command": "/usr/local/bin/codex" },
+  "glm":           { "keyFile": "/home/modar/aic-secrets/zai_key" },
+  "anthropic-api": { "keyFile": "/home/modar/aic-secrets/anthropic_key", "models": ["claude-sonnet-5-5"] },
+  "openai-api":    { "disabled": true } },
+  "mcpCommands": ["/usr/local/bin/mcp-server-filesystem"] }
+```
+
+CLI runtimes use the owner's own logins (nothing is extracted); API keys are read only from 0600 files at check time. Role assignments are stored in the data root (`settings/runtimes.json`).
+
+Accounts and MCP servers (all owner only; no route ever returns a secret value):
+
+| Method and path | Body → response |
+|---|---|
+| `GET /api/accounts` | → `Observed<AccountsView {storeConfigured, accounts}>`; always lists this machine's own Claude and Codex sign-ins (read only) |
+| `POST /api/accounts` | `CreateAccountRequest`: `{kind: github-token \| *-api-key, label, secret}` (verified with the service first; 400 if refused, nothing stored) or `{kind: claude-cli \| codex-cli, label}` (new private profile) → 201 `Account` |
+| `PATCH /api/accounts/:id` | `{label?, secret?, active?: true}`: rename, replace a secret (verified first), or make a GitHub token the one the GitHub views use |
+| `DELETE /api/accounts/:id` | → 204; deletes the encrypted secret or the profile folder |
+| `POST /api/accounts/:id/check` | re-checks: `GET /user` for GitHub, the models list for API keys, `claude auth status` / `codex login status` for sign-ins |
+| `POST /api/accounts/:id/login`, `GET` same, `POST .../login/code {code}`, `DELETE .../login` | official CLI sign-in (`claude auth login`, `codex login --device-auth`) in the account's profile; the UI gets only the sign-in URL (allowlisted hosts) and device code; a pasted code goes to the CLI's stdin and is not stored |
+| `POST /api/accounts/:id/logout` | signs an isolated profile out (never this machine's own sign-in) |
+| `GET /api/mcp-servers` | → `Observed<McpServersView {storeConfigured, allowedCommands, servers}>` |
+| `POST /api/mcp-servers` | `{name, transport: "http", url, headers?, roles?}` (https, or http on localhost) or `{name, transport: "stdio", command, args?, env?, roles?}` (command must be listed in the runtimes file `mcpCommands`) → 201 |
+| `PATCH /api/mcp-servers/:id` / `DELETE` | `{name?, enabled?, roles?, headers?, env?}` / 204 |
+| `POST /api/mcp-servers/:id/test` | MCP `initialize` + `tools/list`; stores server name, version and tool names |
+
+Runtime assignments take an optional `accountId` (an account of the runtime's kind). Server code gets what a runtime needs with `ctx.runtimes.envFor(role)` (`CLAUDE_CONFIG_DIR` / `CODEX_HOME` for a profile, or the API key) and `ctx.mcpServers.configFor(role)` (an `mcpServers` object with secrets resolved). CLI binaries resolve as: runtimes file `command`, then `CLAUDE_PATH` / `CODEX_PATH`, then `PATH` without `node_modules/.bin`.
 
 A message is acknowledged (201) only after its event is fsynced; `deliveryState: "persisted"` means exactly that, nothing about delivery to a runtime.
 
@@ -121,8 +197,25 @@ What one process serves:
 - `/mcp`, `/authorize`, `/token`, `/register`, `/revoke`, `/oauth/consent`, `/.well-known/oauth-*`: the MCP app from `packages/mcp`, handed the raw request (it does its own auth and body parsing). Its consent page sends a signed-out browser to `/login?return=<path>`. ChatGPT cannot reach a localhost URL; see docs/MCP.md for tunnels.
 - `POST /api/projects/:pid/sessions/:sid/status {to, reason?}` (owner only): paused keeps conversation and stops new dispatch; archived refuses new conversation and dispatch (rules in `packages/contracts/src/policy.ts`).
 
+### Project steering and work location
+
+| Route | Scope | What |
+|---|---|---|
+| `GET /api/projects/:pid/steering` | owner | The project's steering documents and what the agents receive right now (documents, characters, fingerprint) |
+| `GET /api/projects/:pid/steering/:docId` | owner | One document `{meta, markdown}` |
+| `POST /api/projects/:pid/steering` | owner | New document `{title, kind, markdown?, shareWithAgents?}` |
+| `PUT /api/projects/:pid/steering/:docId` | owner | Edit; `ifUpdatedAt` refuses to overwrite a newer version (409) |
+| `DELETE /api/projects/:pid/steering/:docId` | owner | Remove (the two built-in documents stay) |
+| `GET /api/projects/:pid/workspace` | owner | The work location setting, where the orchestrator runs right now, whether work mode is allowed on this server, and the allowed local folders |
+| `PUT /api/projects/:pid/workspace` | owner | `{location: {kind: "none"} \| {kind: "local", path} \| {kind: "ssh", destination, port?, path, claudePath?}, access: "read" \| "write", allowedCommands: []}` |
+| `POST /api/projects/:pid/workspace/test` | owner | Checks the location step by step (connection, folder, git checkout, `claude --version`). Changes nothing |
+
+Steering files live in the data root, so backups include them. Steering edits and work location changes are recorded in the security log (`steering.changed`, `workspace.changed`). Workers in Agent Studio take an optional `instructions` field on `POST`/`PATCH /api/agents`.
+
+For Docker Compose on one host (advisor in its own container, secrets volume), see docs/DEPLOY.md.
+
 ## Not built yet
 
-- Docker image and Compose service for the server.
-- Audit stream for sign-ins and imports (currently structured log lines only).
-- Cleanup of superseded brain snapshots (old content-addressed files are kept).
+- A per-change approval step for the orchestrator's edits: work mode is the owner's standing permission for one project, with an explicit command list (RELAY.md).
+- Driving an orchestrator session while it is still open in a terminal: Commander continues an existing session by its id (Project setup, RELAY.md), but a terminal that has it open at the same time does not see Commander's turns.
+- Streaming the orchestrator's tool events to the UI while it works (the result and the delegations are recorded when the run ends).

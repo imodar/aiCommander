@@ -37,6 +37,8 @@ export interface ClaudeOrchestratorConfig {
   maxBudgetUsd?: number;
   timeoutMs?: number;
   maxResultChars?: number;
+  /** true = each request brings the project's work location; no default folder is required. */
+  workdirOptional?: boolean | undefined;
 }
 
 export type QueryFn = (params: { prompt: string; options?: Options }) => AsyncIterable<SDKMessage>;
@@ -50,7 +52,8 @@ const SYSTEM_APPEND = [
 ].join("\n");
 
 export class ClaudeOrchestrator implements Orchestrator {
-  readonly runtime = "claude-code";
+  /** Its own name: native sessions of the API runtime and of the CLI are not interchangeable. */
+  readonly runtime = "claude-api";
   private readonly cfg: {
     model: string;
     workdir: string | undefined;
@@ -79,14 +82,16 @@ export class ClaudeOrchestrator implements Orchestrator {
     };
     const missing: string[] = [];
     if (!this.apiKey) missing.push("ANTHROPIC_API_KEY");
-    if (!this.cfg.workdir) missing.push("CLAUDE_ORCHESTRATOR_WORKDIR");
-    else if (!existsSync(this.cfg.workdir) || !statSync(this.cfg.workdir).isDirectory()) missing.push("CLAUDE_ORCHESTRATOR_WORKDIR (not a directory)");
+    if (!this.cfg.workdir) {
+      if (!config.workdirOptional) missing.push("CLAUDE_ORCHESTRATOR_WORKDIR");
+    } else if (!existsSync(this.cfg.workdir) || !statSync(this.cfg.workdir).isDirectory()) missing.push("CLAUDE_ORCHESTRATOR_WORKDIR (not a directory)");
     if (!this.cfg.configDir) missing.push("CLAUDE_ORCHESTRATOR_CONFIG_DIR");
     this.reason = missing.length ? `missing ${missing.join(", ")}` : undefined;
   }
 
-  static fromEnv(env: NodeJS.ProcessEnv = process.env): ClaudeOrchestrator {
+  static fromEnv(env: NodeJS.ProcessEnv = process.env, extra: Pick<ClaudeOrchestratorConfig, "workdirOptional"> = {}): ClaudeOrchestrator {
     return new ClaudeOrchestrator({
+      ...extra,
       apiKey: env.ANTHROPIC_API_KEY,
       model: env.CLAUDE_ORCHESTRATOR_MODEL,
       workdir: env.CLAUDE_ORCHESTRATOR_WORKDIR,
@@ -96,7 +101,7 @@ export class ClaudeOrchestrator implements Orchestrator {
 
   status(): AdapterStatus {
     const base = {
-      runtime: "claude-code",
+      runtime: this.runtime,
       capabilities: { sendMessage: "supported", streamEvents: "supported", resume: "supported", cancel: "supported" } as const,
     };
     if (this.reason) return { ...base, state: "not_configured", reason: this.reason };
@@ -109,7 +114,7 @@ export class ClaudeOrchestrator implements Orchestrator {
     mkdirSync(configDir, { recursive: true, mode: 0o700 });
     const options: Options = {
       abortController,
-      cwd: this.cfg.workdir!,
+      cwd: req.workspace?.kind === "local" ? req.workspace.path : this.cfg.workdir!,
       model: this.cfg.model,
       tools: [...READ_ONLY_TOOLS],
       // Only these tools exist. They are deliberately not pre-approved: a blanket
@@ -137,6 +142,12 @@ export class ClaudeOrchestrator implements Orchestrator {
   async run(req: OrchestratorRequest, onEvent?: (e: OrchestratorEvent) => void): Promise<OrchestratorResult> {
     if (this.reason) return { ok: false, text: "", nativeSessionId: null, error: `Claude orchestrator not configured: ${this.reason}`, toolUses: [] };
     if (req.signal.aborted) return { ok: false, text: "", nativeSessionId: null, error: "cancelled", toolUses: [] };
+    // This runtime runs on this machine and stays read-only; say so instead of half-honouring a project's setup.
+    const refuse = (error: string): OrchestratorResult => ({ ok: false, text: "", nativeSessionId: null, error, toolUses: [] });
+    if (req.workspace?.kind === "ssh") return refuse("the Anthropic API orchestrator runs on this machine only; choose Claude Code as the orchestrator for a project that lives on another server");
+    if (req.workspace?.access === "write") return refuse("work mode needs the Claude Code orchestrator; the Anthropic API orchestrator is read-only");
+    const dir = req.workspace?.kind === "local" ? req.workspace.path : this.cfg.workdir;
+    if (!dir || !existsSync(dir) || !statSync(dir).isDirectory()) return refuse("this project has no work location on this machine: set one in Project setup, or configure CLAUDE_ORCHESTRATOR_WORKDIR");
 
     const ac = new AbortController();
     const onAbort = () => ac.abort();
@@ -187,7 +198,9 @@ export async function consumeClaudeStream(stream: AsyncIterable<SDKMessage>, o: 
       } else if (msg.type === "assistant" && msg.parent_tool_use_id === null) {
         for (const block of msg.message.content) {
           if (block.type === "tool_use") {
-            toolUses.push(block.name);
+            // Delegations name the subagent, so the log can show which project agent did the work.
+            const sub = (block.name === "Task" || block.name === "Agent") && typeof (block.input as { subagent_type?: unknown } | undefined)?.subagent_type === "string" ? (block.input as { subagent_type: string }).subagent_type : null;
+            toolUses.push(sub ? `Task:${sub.slice(0, 64)}` : block.name);
             o.onEvent?.({ type: "tool_use", tool: block.name });
           } else if (block.type === "text" && block.text.trim()) {
             lastText = block.text;

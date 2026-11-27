@@ -210,7 +210,12 @@ export class BrainService {
     private readonly importRoots: string[],
   ) {}
 
-  async import(project: Project, sourceIndex: number, actor: ActorRef): Promise<BrainIndex> {
+  /**
+   * Imports a fresh snapshot, then removes document files that the new manifest no longer points at
+   * (superseded snapshots). Removal runs only after the new manifest is durable, so a crash leaves
+   * extra files at worst, which the next import removes.
+   */
+  async import(project: Project, sourceIndex: number, actor: ActorRef): Promise<{ index: BrainIndex; prunedSnapshots: number }> {
     const ref = project.sourceRefs[sourceIndex];
     if (!ref) throw new HttpError(400, "invalid_input", "project has no source at that index");
     const root = await resolveSource(ref, this.importRoots);
@@ -252,7 +257,13 @@ export class BrainService {
         skipped: skipped.slice(0, 2000),
       };
       await this.store.files.writeJson(MANIFEST(project.id), BrainIndex, index);
-      return index;
+      const keep = new Set(documents.map((d) => `${d.id}.md`));
+      let prunedSnapshots = 0;
+      for (const name of await this.store.listDocuments(project.id, "brain")) {
+        if (!/^d[0-9a-f]{24}\.md$/.test(name) || keep.has(name)) continue;
+        if (await this.store.deleteDocument(project.id, "brain", name)) prunedSnapshots++;
+      }
+      return { index, prunedSnapshots };
     });
   }
 

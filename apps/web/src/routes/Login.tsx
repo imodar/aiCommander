@@ -66,7 +66,7 @@ export function Login() {
 
   return (
     <main className="min-h-screen flex items-center justify-center p-page-margin bg-surface-container-low">
-      <form onSubmit={submit} className="w-full max-w-sm rounded-lg bg-surface-container-lowest border border-outline-variant p-gutter-xl flex flex-col gap-gutter-lg" aria-labelledby="login-title">
+      <form onSubmit={submit} className="w-full max-w-sm rounded-md bg-surface-container-lowest p-gutter-xl flex flex-col gap-gutter-lg" aria-labelledby="login-title">
         <div className="flex items-center gap-gutter-sm">
           <div className="w-9 h-9 rounded bg-primary text-on-primary flex items-center justify-center">
             <Icon name="terminal" size={20} />

@@ -1,5 +1,5 @@
 ---
-name: "AI Command Center Design System"
+name: "AI Command Center — Lavender Telemetry Bento"
 description: "Enterprise engineering operations design system for multi-project, multi-agent orchestration across desktop and mobile."
 ---
 
@@ -11,201 +11,201 @@ The visual language is **calm, precise, and trustworthy**. Neutral surfaces and 
 
 ## Colors
 
-The palette pairs a high-authority **Cobalt Blue** primary for interactive focus and active state, **Slate** neutral surfaces for dense multi-panel layouts, and a **Deep Teal** tertiary accent for agent-to-agent handoffs and runtime telemetry. Semantic **Success**, **Warning**, and **Error** roles are reserved strictly for operational states, approvals, and evidence classifications—never for decoration.
+**Lavender Telemetry Bento** (owner restyle, 2026-11-26; reference: the Stitch `command_room_*` and `concept_lavender_telemetry_bento_reference_style_2` screens). A white canvas holds soft grey **bento cards**; white **inner tiles** sit inside the cards. One **lavender-violet** accent marks interactive focus and active state. Emerald, amber and rose are reserved for operational states, approvals and evidence, never decoration.
 
-- **Primary:** Interactive actions, active navigation states, and owner focus.
-- **Secondary:** Supporting controls, metadata chips, and muted chrome.
-- **Tertiary:** Agent-to-agent coordination, runtime links, and trace markers.
-- **Surfaces:** Tiered neutral containers (`surface-container-lowest` through `surface-container-highest`) separate panels without heavy drop shadows.
+- **Primary:** Lavender-violet (`#6B57D6`, dark `#8B7AE8`) for actions, active navigation and owner focus. Soft tint `primary-container`.
+- **Surfaces (bento mapping):** `surface` is the canvas, `surface-container-lowest` is the outer bento card (`#F4F5F8`, dark `#171A23`), `surface-container-low` is the inner tile inside a card (`#FFFFFF`, dark `#212533`), `surface-container` is hover.
+- **Text:** ink `on-surface` (`#1B1D24`), muted `on-surface-variant` (`#525866`), hairlines `outline-variant` (`#E5E7EB`).
+- **Inverse:** near-black `inverse-surface` for the round KPI icon badges.
 
 ```yaml
 colors:
   light:
-    primary: "#0037B0"
+    primary: "#6B57D6"
     on-primary: "#FFFFFF"
-    primary-container: "#1D4ED8"
-    on-primary-container: "#CAD3FF"
-    secondary: "#515F74"
+    primary-container: "#ECE9FC"
+    on-primary-container: "#5743C2"
+    secondary: "#525866"
     on-secondary: "#FFFFFF"
-    secondary-container: "#D5E3FC"
-    on-secondary-container: "#57657A"
-    tertiary: "#004E48"
+    secondary-container: "#ECEEF3"
+    on-secondary-container: "#3A3F4B"
+    tertiary: "#5743C2"
     on-tertiary: "#FFFFFF"
-    tertiary-container: "#006861"
-    on-tertiary-container: "#8FE4DA"
-    error: "#BF0715"
+    tertiary-container: "#ECE9FC"
+    on-tertiary-container: "#4433A8"
+    error: "#BE123C"
     on-error: "#FFFFFF"
-    error-container: "#FFDAD6"
-    on-error-container: "#93000B"
-    background: "#F8F9FF"
-    on-background: "#0B1C30"
-    surface: "#F8F9FF"
-    surface-dim: "#CBDBF5"
-    surface-bright: "#F8F9FF"
-    surface-container-lowest: "#FFFFFF"
-    surface-container-low: "#EFF4FF"
-    surface-container: "#E5EEFF"
-    surface-container-high: "#DCE9FF"
-    surface-container-highest: "#D3E4FE"
-    on-surface: "#0B1C30"
-    surface-variant: "#E0E1F4"
-    on-surface-variant: "#434655"
-    outline: "#747686"
-    outline-variant: "#C4C5D7"
-    inverse-surface: "#213145"
-    inverse-on-surface: "#EAF1FF"
-    inverse-primary: "#B7C4FF"
-    warning: "#904D00"
+    error-container: "#FFE4E6"
+    on-error-container: "#881337"
+    background: "#FFFFFF"
+    on-background: "#1B1D24"
+    surface: "#FFFFFF"
+    surface-dim: "#ECEEF3"
+    surface-bright: "#FFFFFF"
+    surface-container-lowest: "#F4F5F8"
+    surface-container-low: "#FFFFFF"
+    surface-container: "#ECEEF3"
+    surface-container-high: "#E5E7EB"
+    surface-container-highest: "#DDE0E7"
+    on-surface: "#1B1D24"
+    surface-variant: "#ECEEF3"
+    on-surface-variant: "#525866"
+    outline: "#8A90A0"
+    outline-variant: "#E5E7EB"
+    inverse-surface: "#1B1D24"
+    inverse-on-surface: "#F3F4F8"
+    inverse-primary: "#8B7AE8"
+    warning: "#B45309"
     on-warning: "#FFFFFF"
-    warning-container: "#FFDCC3"
-    on-warning-container: "#2F1500"
-    success: "#006D30"
+    warning-container: "#FEF3C7"
+    on-warning-container: "#78350F"
+    success: "#059669"
     on-success: "#FFFFFF"
-    success-container: "#95F8A7"
-    on-success-container: "#00210A"
+    success-container: "#D1FAE5"
+    on-success-container: "#065F46"
   dark:
-    primary: "#B7C4FF"
-    on-primary: "#002682"
-    primary-container: "#1D4ED8"
-    on-primary-container: "#CAD3FF"
-    secondary: "#B9C7DF"
-    on-secondary: "#233144"
-    secondary-container: "#3C4A5E"
-    on-secondary-container: "#ABB9D1"
-    tertiary: "#80D5CB"
-    on-tertiary: "#003733"
-    tertiary-container: "#006861"
-    on-tertiary-container: "#8FE4DA"
-    error: "#FFB4AB"
-    on-error: "#690005"
-    error-container: "#93000B"
-    on-error-container: "#FFDAD6"
-    background: "#031427"
-    on-background: "#D3E4FE"
-    surface: "#031427"
-    surface-dim: "#031427"
-    surface-bright: "#2A3A4F"
-    surface-container-lowest: "#000F21"
-    surface-container-low: "#0B1C30"
-    surface-container: "#102034"
-    surface-container-high: "#1B2B3F"
-    surface-container-highest: "#26364A"
-    on-surface: "#D3E4FE"
-    surface-variant: "#434655"
-    on-surface-variant: "#C4C5D7"
-    outline: "#8E90A0"
-    outline-variant: "#434655"
-    inverse-surface: "#D3E4FE"
-    inverse-on-surface: "#213145"
-    inverse-primary: "#2151DA"
-    warning: "#FFB77D"
-    on-warning: "#4D2600"
-    warning-container: "#6E3900"
-    on-warning-container: "#FFDCC3"
-    success: "#79DB8D"
-    on-success: "#003916"
-    success-container: "#005323"
-    on-success-container: "#95F8A7"
+    primary: "#8B7AE8"
+    on-primary: "#0E1016"
+    primary-container: "#2C2754"
+    on-primary-container: "#D4CCFA"
+    secondary: "#A3A9B8"
+    on-secondary: "#0E1016"
+    secondary-container: "#2A2F3F"
+    on-secondary-container: "#D3D7E2"
+    tertiary: "#A597F2"
+    on-tertiary: "#0E1016"
+    tertiary-container: "#2C2754"
+    on-tertiary-container: "#D4CCFA"
+    error: "#FB7185"
+    on-error: "#0E1016"
+    error-container: "#4C0519"
+    on-error-container: "#FFE4E6"
+    background: "#0E1016"
+    on-background: "#F3F4F8"
+    surface: "#0E1016"
+    surface-dim: "#0E1016"
+    surface-bright: "#212533"
+    surface-container-lowest: "#171A23"
+    surface-container-low: "#212533"
+    surface-container: "#2A2F3F"
+    surface-container-high: "#333950"
+    surface-container-highest: "#3B4259"
+    on-surface: "#F3F4F8"
+    surface-variant: "#2A2F3F"
+    on-surface-variant: "#A3A9B8"
+    outline: "#6B7280"
+    outline-variant: "#2A2F3F"
+    inverse-surface: "#F3F4F8"
+    inverse-on-surface: "#1B1D24"
+    inverse-primary: "#6B57D6"
+    warning: "#FBBF24"
+    on-warning: "#0E1016"
+    warning-container: "#451A03"
+    on-warning-container: "#FEF3C7"
+    success: "#34D399"
+    on-success: "#0E1016"
+    success-container: "#064E3B"
+    on-success-container: "#D1FAE5"
 ```
 
 ## Typography
 
-Typography pairs **Red Hat Display** for crisp geometric headings, **Commissioner** for high-legibility operational prose and UI labels, and **Source Code Pro** for commit SHAs, session IDs, tool calls, timestamps, and tabular telemetry. All numeric figures, timestamps, and durations use `tabular-nums` so live updates never cause horizontal jitter.
+Typography uses **Plus Jakarta Sans** (400, 500, 600, 700) for all UI and headings, and **JetBrains Mono** (500) for IDs, SHAs, timestamps and counters. Both are self-hosted (`@fontsource`), never loaded from a CDN, because the server CSP is `font-src 'self'`. All numeric figures, timestamps, and durations use `tabular-nums` so live updates never cause horizontal jitter.
 
 ```yaml
 typography:
   display-lg:
-    fontFamily: "Red Hat Display"
+    fontFamily: "Plus Jakarta Sans"
     fontSize: 36px
     fontWeight: 700
     lineHeight: 42px
     letterSpacing: -0.5px
   display-lg-mobile:
-    fontFamily: "Red Hat Display"
+    fontFamily: "Plus Jakarta Sans"
     fontSize: 28px
     fontWeight: 700
     lineHeight: 34px
     letterSpacing: -0.25px
   headline-lg:
-    fontFamily: "Red Hat Display"
-    fontSize: 24px
-    fontWeight: 600
-    lineHeight: 30px
+    fontFamily: "Plus Jakarta Sans"
+    fontSize: 26px
+    fontWeight: 700
+    lineHeight: 32px
     letterSpacing: -0.25px
   headline-md:
-    fontFamily: "Red Hat Display"
+    fontFamily: "Plus Jakarta Sans"
     fontSize: 18px
     fontWeight: 600
     lineHeight: 24px
     letterSpacing: -0.15px
   headline-sm:
-    fontFamily: "Red Hat Display"
+    fontFamily: "Plus Jakarta Sans"
     fontSize: 15px
     fontWeight: 600
     lineHeight: 20px
     letterSpacing: 0px
   title-lg:
-    fontFamily: "Commissioner"
+    fontFamily: "Plus Jakarta Sans"
     fontSize: 16px
     fontWeight: 600
     lineHeight: 22px
     letterSpacing: 0px
   title-md:
-    fontFamily: "Commissioner"
+    fontFamily: "Plus Jakarta Sans"
     fontSize: 14px
     fontWeight: 600
     lineHeight: 20px
     letterSpacing: 0px
   title-sm:
-    fontFamily: "Commissioner"
+    fontFamily: "Plus Jakarta Sans"
     fontSize: 13px
     fontWeight: 600
     lineHeight: 18px
     letterSpacing: 0px
   body-lg:
-    fontFamily: "Commissioner"
+    fontFamily: "Plus Jakarta Sans"
     fontSize: 15px
     fontWeight: 400
     lineHeight: 22px
     letterSpacing: 0px
   body-md:
-    fontFamily: "Commissioner"
+    fontFamily: "Plus Jakarta Sans"
     fontSize: 14px
     fontWeight: 400
     lineHeight: 20px
     letterSpacing: 0px
   body-sm:
-    fontFamily: "Commissioner"
+    fontFamily: "Plus Jakarta Sans"
     fontSize: 12px
     fontWeight: 400
     lineHeight: 16px
     letterSpacing: 0px
   label-lg:
-    fontFamily: "Commissioner"
+    fontFamily: "Plus Jakarta Sans"
     fontSize: 13px
     fontWeight: 500
     lineHeight: 18px
     letterSpacing: 0.1px
   label-md:
-    fontFamily: "Commissioner"
+    fontFamily: "Plus Jakarta Sans"
     fontSize: 12px
     fontWeight: 500
     lineHeight: 16px
     letterSpacing: 0.15px
   label-sm:
-    fontFamily: "Commissioner"
+    fontFamily: "Plus Jakarta Sans"
     fontSize: 11px
     fontWeight: 500
     lineHeight: 14px
     letterSpacing: 0.2px
   mono-md:
-    fontFamily: "Source Code Pro"
+    fontFamily: "JetBrains Mono"
     fontSize: 13px
     fontWeight: 500
     lineHeight: 18px
     letterSpacing: 0px
   mono-sm:
-    fontFamily: "Source Code Pro"
+    fontFamily: "JetBrains Mono"
     fontSize: 11px
     fontWeight: 500
     lineHeight: 16px
@@ -231,25 +231,25 @@ spacing:
 
 ## Elevation & Depth
 
-Hierarchy relies on **tonal surface layering** and **1px hairline borders** (`outline-variant`) rather than drop shadows. Base workspace backgrounds sit on `surface`, primary conversation and detail panes sit on `surface-container-lowest`, and sidebars, inspectors, and grouped cards step to `surface-container-low` and `surface-container`. Modals and floating command palettes use a subtle ambient shadow paired with a crisp `1px` border. Backdrop blur and decorative gradients are avoided.
+Hierarchy comes from **tonal bento layering**, not shadows or borders: canvas, then soft grey cards, then white inner tiles. Cards carry no border. Hairlines (`outline-variant`) only divide rows inside a card. The active item in a list gets a 2px `primary` ring. Backdrop blur and decorative gradients are avoided.
 
 ## Shapes
 
-Corner radii are restrained and architectural. Interactive controls, badges, and message cards use compact radii (`4px` to `8px`) so dense panels align cleanly. Pills (`9999px`) are reserved for status dots and compact filter chips.
+Soft and rounded. Outer bento cards use `rounded-md` (24px, Tailwind `rounded-3xl` in the reference); inner tiles, inputs and rows use `rounded` (16px, `rounded-2xl`). Buttons, nav items, search inputs, tabs and status badges are `rounded-full` pills. KPI icon badges are 36 to 40px circles in `inverse-surface`.
 
 ```yaml
 rounded:
-  sm: 4px
-  DEFAULT: 6px
-  md: 8px
-  lg: 12px
-  xl: 16px
+  sm: 10px
+  DEFAULT: 16px
+  md: 24px
+  lg: 24px
+  xl: 28px
   full: 9999px
 ```
 
 ## Motion & Micro-interaction
 
-Motion is crisp and functional: state transitions on buttons, tabs, and rows settle in `100ms`, while drawers and expandable tool-call panels open in `200ms` with a decelerating curve. Nothing loops decoratively; status indicators only pulse when an active execution stream is genuinely receiving events, and `prefers-reduced-motion` disables transitions.
+Motion is crisp and functional: state transitions on buttons, tabs, and rows settle in `100ms` (`state-change`), while page changes, new messages, drawers and expandable panels enter in `200ms` (`surface-enter`) with a decelerating curve and leave in `150ms` (`surface-exit`). Switching workspace eases the main pane in (the shell stays still, and moving within one workspace, such as to another session, does not animate); buttons and tabs press down slightly (scale 0.97) and primary buttons lift 1px on hover. All of it is CSS, uses only these tokens, and is switched off under `prefers-reduced-motion: reduce`. KPI counters count up once on first render (skipped under `prefers-reduced-motion: reduce`). Nothing loops decoratively; status indicators only pulse when an active execution stream is genuinely receiving events, and `prefers-reduced-motion` disables transitions.
 
 ```yaml
 motion:

@@ -85,3 +85,15 @@ To run the bridge directly on a host instead of in a container: `BRIDGE_SERVER_I
 - Metrics are kept in memory only. Persisting the 48 h raw and 90 d aggregate time series in the file store is not done yet.
 - No cgroup-level host throttling stats and no runner capacity yet.
 - Host CPU uses `/proc/stat`. Inside a VM, steal time is reported when the hypervisor exposes it.
+
+## Several servers, managed from the UI
+
+The Servers & Docker page lists every monitored server and lets the owner add or remove servers without editing files (`GET/POST /api/monitoring/servers`, `DELETE /api/monitoring/servers/:id`, owner only). Servers from `AICOMMANDER_INFRA_CONFIG` are still loaded and are shown as "config file"; they are managed only in that file.
+
+Adding a server is kept safe this way:
+- Each server runs its own host bridge. Commander only sends it GETs, so nothing on the server can be started, stopped or changed from Commander.
+- The address is `unix:/path/to/bridge.sock` or `tcp:<ip>:<port>` with a loopback, private (10/8, 172.16/12, 192.168/16), CGNAT/Tailscale (100.64/10) or IPv6 ULA (fc00::/7) address. Hostnames and public addresses are refused: the bridge speaks plain HTTP with a bearer token, so a remote server is reached over WireGuard, Tailscale or an SSH tunnel. Docker's own socket is refused.
+- The token (32+ characters) is checked against the bridge (`hello`) before anything is saved. Then it goes into the encrypted secret store (`monitor-<id>`) and is never returned. `settings/monitored-servers.json` holds only the id, name and address. Adding needs `AICOMMANDER_SECRETS_DIR`.
+- Each add and remove is in the security log (`monitoring.server_added`, `monitoring.server_removed`).
+
+On a remote server, run the bridge listening on its VPN address, for example `BRIDGE_LISTEN=tcp:100.101.1.2:9300` (see `packages/hostbridge/src/main.ts` for the variables), and give it a token file as above.

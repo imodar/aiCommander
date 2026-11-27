@@ -2,7 +2,8 @@
 
 @layer base {
   html, body, #root { min-height: 100%; }
-  body { background: var(--ac-surface); color: var(--ac-on-surface); }
+  body { background: var(--ac-surface); color: var(--ac-on-surface); font-family: var(--font-body); }
+  .font-mono, time { font-variant-numeric: tabular-nums; }
   :focus-visible { outline: 2px solid var(--ac-primary); outline-offset: 2px; }
 }
 
@@ -53,8 +54,8 @@
 .prose-ac :where(th, td) { border: 1px solid var(--ac-outline-variant); padding: 4px 8px; }
 
 /* Command Room fills the viewport between the top bar (3rem) and, below lg, the bottom nav. */
-.room-h { height: calc(100dvh - 3rem - 64px - env(safe-area-inset-bottom)); }
-@media (min-width: 1024px) { .room-h { height: calc(100dvh - 3rem); } }
+.room-h { height: calc(100dvh - 3.5rem - 64px - env(safe-area-inset-bottom)); }
+@media (min-width: 1024px) { .room-h { height: calc(100dvh - 3.5rem - 48px); } }
 
 /*
  * The UI copy is English for now. In RTL layout, let each text block take its
@@ -67,4 +68,57 @@
 [dir="rtl"] time {
   direction: ltr;
   unicode-bidi: isolate;
+}
+
+/* ---- Motion (DESIGN.md "Motion & Micro-interaction"; tokens only) ------------ */
+
+/* Press and hover feedback on every button, tab and pill link. */
+:where(button, [role="tab"], a.press, summary) {
+  transition-property: transform, background-color, color, border-color, box-shadow, opacity;
+  transition-duration: var(--duration-state-change);
+  transition-timing-function: var(--ease-state-change);
+}
+:where(button, [role="tab"], a.press, summary):not(:disabled):active {
+  transform: scale(0.97);
+}
+.lift:not(:disabled):hover {
+  transform: translateY(-1px);
+  box-shadow: 0 4px 14px -6px color-mix(in srgb, var(--ac-primary) 55%, transparent);
+}
+.lift:not(:disabled):active {
+  transform: translateY(0) scale(0.97);
+  box-shadow: none;
+}
+
+/* Content arriving in place (new messages, timeline rows, page body). */
+@keyframes ac-enter-up {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes ac-fade-out {
+  to { opacity: 0; }
+}
+.enter-up {
+  animation: ac-enter-up var(--duration-surface-enter) var(--ease-surface-enter) both;
+}
+
+/*
+ * Page changes: the Shell keys a wrapper by workspace section, so the main
+ * pane eases in when you switch workspaces, while the sidebar, header and
+ * bottom bar stay still. Moving within one workspace (another session or
+ * document) does not remount or animate it.
+ */
+.page-enter {
+  animation: ac-enter-up var(--duration-surface-enter) var(--ease-surface-enter) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+  :where(button, [role="tab"], a.press, summary):not(:disabled):active,
+  .lift:not(:disabled):hover,
+  .lift:not(:disabled):active { transform: none; box-shadow: none; }
 }

@@ -3,16 +3,40 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import cookie from "@fastify/cookie";
 import { LoginRequest, type MeResponse, nowTimestamp } from "@aicommander/contracts";
 import type { CommanderStore } from "@aicommander/filestore";
+import { type Advisor, type Orchestrator, Relay, type RuntimeLookup } from "@aicommander/relay";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import { parseHash, verifyPassword } from "./auth/password";
 import { ownerPrincipal, type Principal, type Scope, ServicePrincipals } from "./auth/principals";
 import { LoginLimiter } from "./auth/ratelimit";
 import { SessionStore } from "./auth/sessions";
+import { projectSubagents } from "./agents/project-agents";
+import { AgentRegistry } from "./agents/registry";
+import { workerSubagents } from "./agents/workers";
 import { BrainService } from "./brain/importer";
 import type { ServerConfig } from "./config";
 import { ChangeBus, ProjectFeed } from "./events/feed";
 import { HttpError, toApiError } from "./http/errors";
+import { registerAgents } from "./agents/routes";
+import { SecurityLog, WritePause } from "./ops/security";
 import { registerApiRoutes } from "./routes";
+import { ApprovalService } from "./approvals/service";
+import { registerApprovalRoutes } from "./approvals/routes";
+import { OwnerEvents, registerOwnerEvents } from "./events/owner";
+import { GitHubClient } from "./github/client";
+import { AccountsService } from "./accounts/service";
+import { registerAccountRoutes } from "./accounts/routes";
+import type { SecretVault } from "./accounts/vault";
+import { McpServersService } from "./mcp-servers/service";
+import { registerMcpServerRoutes } from "./mcp-servers/routes";
+import { registerGitHubRoutes } from "./github/routes";
+import { GitHubBindings } from "./github/bindings";
+import { GitHubExecutor } from "./github/executor";
+import { RuntimeRegistryService, type RuntimesFile } from "./runtimes/registry";
+import { registerRuntimeRoutes } from "./runtimes/routes";
+import { registerSteering } from "./steering/routes";
+import { SteeringService } from "./steering/service";
+import { registerWorkspace } from "./workspace/routes";
+import { type Exec, WorkspaceService } from "./workspace/service";
 
 declare module "fastify" {
   interface FastifyRequest {
@@ -29,6 +53,20 @@ export interface AppDeps {
   /** Overridable for tests. */
   now?: () => number;
   sseHeartbeatMs?: number;
+  /** Advisor and orchestrator runtimes. When given, owner chat to the advisor goes through the relay. */
+  advisorRuntimes?: { advisor: Advisor; orchestrator: Orchestrator } | undefined;
+  /** Runtime registry lookup for Agent Studio choices (provider and model per agent). */
+  runtimeLookup?: RuntimeLookup | undefined;
+  /** Parsed AICOMMANDER_RUNTIMES_FILE (paths only, never keys). */
+  runtimesFile?: RuntimesFile;
+  /** Overridable for tests: outbound fetch for GitHub and provider health checks. */
+  fetch?: typeof fetch;
+  /** Opened AICOMMANDER_SECRETS_DIR (main.ts); null/absent = accounts and MCP servers cannot store secrets. */
+  vault?: SecretVault | null;
+  /** The orchestrator's default folder and CLI path (CLAUDE_ORCHESTRATOR_WORKDIR, CLAUDE_PATH), for display and the location test. */
+  orchestratorDefaults?: { workdir?: string | undefined; claudePath?: string | undefined } | undefined;
+  /** Overridable for tests: how the work location test runs `claude --version` and `ssh`. */
+  workspaceExec?: Exec;
 }
 
 export interface AppContext {
@@ -39,6 +77,32 @@ export interface AppContext {
   brain: BrainService;
   sessions: SessionStore;
   sseHeartbeatMs: number;
+  /** Advisor relay, or null when no advisor runtimes are configured. */
+  relay: Relay | null;
+  ownerEvents: OwnerEvents;
+  approvals: ApprovalService;
+  runtimes: RuntimeRegistryService;
+  accounts: AccountsService;
+  mcpServers: McpServersService;
+  /** A project's operational files (memory, notes, plans): kept in Commander, never in the project's code. */
+  steering: SteeringService;
+  /** Where each project's code lives and what the orchestrator may do there. */
+  workspace: WorkspaceService;
+  /** Runs approved GitHub writes. */
+  githubExec: GitHubExecutor;
+  /** The GitHub client: env configuration first, else the active GitHub account. null = not connected. */
+  githubClient(): Promise<GitHubClient | null>;
+  /** Per-project repository and GitHub account. Project reads and writes resolve through it. */
+  githubBindings: GitHubBindings;
+  /** Platform security log (sign-ins, controls, backups, endpoint changes). */
+  security: SecurityLog;
+  /** Emergency stop for AI write actions. In-process writers must check `writePause.paused` too. */
+  writePause: WritePause;
+  /** Service principals, for the Security page (never their digests). */
+  principals: ServicePrincipals;
+  /** Last authenticated request per actor (kind:id), in this process. */
+  lastSeen: Map<string, string>;
+  now: () => number;
   requireScope(req: FastifyRequest, scope: Scope): Principal;
   /** Resolves the signed-in owner from a raw Cookie header without extending the session (for mounted sub-apps). */
   ownerFromCookieHeader(header: string | undefined): { id: string; displayName?: string } | null;
@@ -89,6 +153,12 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
     }
   });
   await app.register(cookie);
+
+  const security = new SecurityLog(store, now);
+  const writePause = await WritePause.load(store);
+  const lastSeen = new Map<string, string>();
+  const audit = (e: Parameters<SecurityLog["record"]>[0]) =>
+    security.record(e).catch((err: unknown) => app.log.error({ err }, "security log write failed"));
 
   app.decorateRequest("principal", null);
   app.decorateRequest("loginToken", null);
@@ -142,6 +212,14 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
       const p = m ? principals.authenticate(m[1]!) : null;
       if (!p) throw new HttpError(401, "unauthorized", "invalid bearer token");
       req.principal = p;
+      lastSeen.set(`${p.actor.kind}:${p.actor.id}`, nowTimestamp(new Date(now())));
+      // Emergency pause: every token-authenticated write stops; reads continue.
+      if (writePause.paused && req.method !== "GET" && req.method !== "HEAD") {
+        await security
+          .recordThrottled(`refused:${p.actor.id}`, 60_000, { type: "control.write_refused", outcome: "refused", actor: p.actor, ip: req.ip, detail: `${req.method} ${req.routeOptions.url ?? "?"}` })
+          .catch((err: unknown) => req.log.error({ err }, "security log write failed"));
+        throw new HttpError(423, "unavailable", "AI write actions are paused by the owner", true);
+      }
       return;
     }
     const token = req.cookies[cookieName];
@@ -149,6 +227,7 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
     if (!s || !token) throw new HttpError(401, "unauthorized", "sign in required");
     req.principal = ownerPrincipal(s.actor);
     req.loginToken = token;
+    lastSeen.set(`${s.actor.kind}:${s.actor.id}`, nowTimestamp(new Date(now())));
     if (req.method !== "GET" && req.method !== "HEAD") {
       checkOrigin(req);
       const sent = req.headers["x-csrf-token"];
@@ -173,6 +252,9 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
     const body = LoginRequest.parse(req.body);
     if (loginsInFlight >= MAX_LOGINS_IN_FLIGHT) throw new HttpError(429, "unavailable", "sign-in busy, retry shortly", true, { "retry-after": "1" });
     const wait = limiter.reserve(key);
+    if (wait > 0) {
+      await security.recordThrottled(`limited:${key}`, 60_000, { type: "auth.rate_limited", outcome: "refused", ip: key }).catch((err: unknown) => req.log.error({ err }, "security log write failed"));
+    }
     if (wait > 0) throw new HttpError(429, "unavailable", "too many failed sign-in attempts", true, { "retry-after": String(wait) });
     loginsInFlight++;
     let passwordOk: boolean;
@@ -185,6 +267,7 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
     const userOk = safeEqual(body.username, config.owner.username);
     if (!passwordOk || !userOk) {
       req.log.warn({ ip: key }, "sign-in failed");
+      await audit({ type: "auth.sign_in_failed", outcome: "failed", ip: key });
       throw new HttpError(401, "unauthorized", "invalid username or password");
     }
     limiter.succeed(key);
@@ -197,6 +280,7 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
       maxAge: Math.floor(config.sessionAbsoluteMs / 1000),
     });
     req.log.info("owner signed in");
+    await audit({ type: "auth.sign_in", outcome: "succeeded", actor: ownerActor, ip: key });
     return reply.status(204).send();
   });
 
@@ -204,6 +288,7 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
 
   app.post("/api/auth/logout", async (req, reply) => {
     if (req.loginToken) sessions.destroy(req.loginToken);
+    if (req.principal) await audit({ type: "auth.sign_out", outcome: "succeeded", actor: req.principal.actor, ip: req.ip });
     void reply.clearCookie(cookieName, { path: "/", secure: config.secureCookies, httpOnly: true, sameSite: "strict" });
     return reply.status(204).send();
   });
@@ -216,14 +301,103 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
   });
 
   const bus = new ChangeBus();
+  // The orchestrator may delegate to the project's own agents (read from its last import), each on its chosen model.
+  const late: { brain?: BrainService } = {};
+  const agentRegistry = AgentRegistry.forDataRoot(config.dataRoot);
+  const steering = new SteeringService(store, (pid) => bus.notify(pid));
+  const workspace = new WorkspaceService(store, {
+    roots: [...new Set([...(config.workspaceRoots ?? []), ...config.importRoots])],
+    writesEnabled: config.orchestratorWrites ?? false,
+    defaultWorkdir: deps.orchestratorDefaults?.workdir ?? null,
+    claudePath: deps.orchestratorDefaults?.claudePath,
+    paused: () => writePause.paused,
+    onChange: (pid) => bus.notify(pid),
+    now,
+    ...(deps.workspaceExec ? { exec: deps.workspaceExec } : {}),
+  });
+  const relay = deps.advisorRuntimes
+    ? new Relay(notifyingStore(store, bus), deps.advisorRuntimes.advisor, deps.advisorRuntimes.orchestrator, {
+        // Whom the orchestrator may delegate to: the owner's own team members, then the project's agents
+        // (a project agent wins a name clash: it belongs to the project being worked on).
+        projectAgents: async (pid) => ({
+          ...(await workerSubagents(agentRegistry, deps.runtimeLookup).catch(() => ({}))),
+          ...(late.brain ? await projectSubagents(late.brain, deps.runtimeLookup, pid) : {}),
+        }),
+        // The project's own work location; a broken one fails the request instead of falling back.
+        workspaceFor: (pid) => workspace.resolve(pid),
+        steering: {
+          contextFor: async (pid) => {
+            const c = await steering.agentContext(pid);
+            return { text: c.text, fingerprint: c.fingerprint };
+          },
+          remember: async (pid, note, by) => {
+            const kept = await steering.remember(pid, note, by);
+            // What an agent adds to the project memory is on the security record, not only in the chat.
+            if (kept) await audit({ type: "steering.changed", outcome: "succeeded", actor: { kind: "agent", id: by.slice(0, 60) }, projectId: pid, detail: `agent note saved: ${note.replace(/\s+/g, " ").slice(0, 300)}` });
+            return kept;
+          },
+        },
+      })
+    : null;
+  if (relay) {
+    // Hops interrupted by a previous crash or restart become "unknown" and are never re-sent.
+    for (const project of await store.listProjects()) {
+      for (const session of await store.listSessions(project.id)) {
+        if (session.status === "closed") continue;
+        const changed = await relay.reconcile(project.id, session.id);
+        if (changed.length) bus.notify(project.id);
+      }
+    }
+  }
+  const ownerEvents = new OwnerEvents();
+  const approvals = new ApprovalService(store, (event, fields) => app.log.info({ audit: event, ...fields }, "approval audit"), deps.now);
+  const fetchOpt = deps.fetch ? { fetch: deps.fetch } : {};
+  const runtimesFile = deps.runtimesFile ?? { providers: {}, mcpCommands: [] };
+  const accounts = new AccountsService(store, deps.vault ?? null, runtimesFile, {
+    ...fetchOpt,
+    githubApiUrl: config.githubApiUrl,
+    onChange: (what) => ownerEvents.emit(what === "github" ? { type: "github.changed" } : { type: "accounts.changed" }),
+  });
+  const runtimes = new RuntimeRegistryService(store, runtimesFile, fetchOpt);
+  runtimes.useAccounts(accounts);
+  const envGitHub = config.github ? new GitHubClient(config.github, fetchOpt) : null;
+  let accountGitHub: { key: string; client: GitHubClient } | null = null;
+  const githubClient = async (): Promise<GitHubClient | null> => {
+    if (envGitHub) return envGitHub;
+    const active = await accounts.activeGitHub();
+    if (!active) return null;
+    const key = `${active.id}:${active.updatedAt}`;
+    if (accountGitHub?.key !== key) {
+      accountGitHub = { key, client: new GitHubClient({ mode: "token", apiUrl: config.githubApiUrl, tokenSource: () => accounts.secretOf(active.id) }, fetchOpt) };
+    }
+    return accountGitHub.client;
+  };
+  const githubBindings = new GitHubBindings(store, accounts, githubClient, (tokenSource) => new GitHubClient({ mode: "token", apiUrl: config.githubApiUrl, tokenSource }, fetchOpt));
+  app.addHook("preClose", async () => accounts.close());
   const ctx: AppContext = {
+    relay,
     config,
     store,
     bus,
     feed: new ProjectFeed(store),
-    brain: new BrainService(store, config.importRoots),
+    brain: (late.brain = new BrainService(store, config.importRoots)),
     sessions,
     sseHeartbeatMs: deps.sseHeartbeatMs ?? 15_000,
+    ownerEvents,
+    approvals,
+    steering,
+    workspace,
+    githubExec: new GitHubExecutor(approvals, (project) => githubBindings.resolve(project), config.githubWrites),
+    githubBindings,
+    runtimes,
+    accounts,
+    mcpServers: new McpServersService(store, deps.vault ?? null, runtimesFile.mcpCommands ?? [], { ...fetchOpt, onChange: () => ownerEvents.emit({ type: "mcp.changed" }) }),
+    githubClient,
+    security,
+    writePause,
+    principals,
+    lastSeen,
+    now,
     requireScope,
     ownerFromCookieHeader: (header) => {
       if (!header) return null;
@@ -234,5 +408,42 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
     mountRaw: (match, handler) => void rawMounts.push({ match, handler }),
   };
   registerApiRoutes(app, ctx);
+  registerAgents(app, ctx, { runtimes: deps.advisorRuntimes, lookup: deps.runtimeLookup, registry: agentRegistry });
+  registerApprovalRoutes(app, ctx);
+  registerGitHubRoutes(app, ctx);
+  registerRuntimeRoutes(app, ctx);
+  registerOwnerEvents(app, ctx);
+  registerAccountRoutes(app, ctx);
+  registerMcpServerRoutes(app, ctx);
+  // Every agent is told which repository and which place this project works on.
+  steering.facts = async (pid) => {
+    const project = await store.getProject(pid);
+    if (!project) return [];
+    const out: string[] = [];
+    const gh = await ctx.githubBindings.view(project).catch(() => null);
+    if (gh?.effective) out.push(`GitHub repository: ${gh.effective.repo}`);
+    const ws = await workspace.view(pid).catch(() => null);
+    if (ws && ws.effective.source === "project") out.push(`Work location: ${ws.effective.summary} (${ws.effective.access === "write" ? "work mode: edits and the allowed commands" : "read-only"})`);
+    return out;
+  };
+  registerSteering(app, ctx);
+  registerWorkspace(app, ctx);
   return { app, ctx };
+}
+
+const RELAY_WRITES = new Set(["appendMessage", "setDeliveryState", "bindRuntime"]);
+
+/** The relay writes to the store directly; this view pushes each of its writes to live event streams. */
+function notifyingStore(store: CommanderStore, bus: ChangeBus): CommanderStore {
+  return new Proxy(store, {
+    get(target, prop, receiver) {
+      const v = Reflect.get(target, prop, receiver);
+      if (typeof prop !== "string" || !RELAY_WRITES.has(prop) || typeof v !== "function") return typeof v === "function" ? v.bind(target) : v;
+      return async (...args: unknown[]) => {
+        const r = await (v as (...a: unknown[]) => Promise<unknown>).apply(target, args);
+        bus.notify(args[0] as Parameters<ChangeBus["notify"]>[0]);
+        return r;
+      };
+    },
+  });
 }

@@ -1,9 +1,11 @@
+import { SecretVault } from "../src/accounts/vault";
+import type { RuntimesFile } from "../src/runtimes/registry";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { CommanderStore } from "@aicommander/filestore";
 import type { FastifyInstance } from "fastify";
-import { buildApp, type AppContext } from "../src/app";
+import { type AppDeps, buildApp, type AppContext } from "../src/app";
 import { hashPassword } from "../src/auth/password";
 import { newServiceToken, ServicePrincipals } from "../src/auth/principals";
 import type { ServerConfig } from "../src/config";
@@ -28,6 +30,14 @@ export async function startServer(opts: {
   config?: Partial<ServerConfig>;
   principals?: (tokens: Record<string, string>) => unknown[];
   sseHeartbeatMs?: number;
+  advisorRuntimes?: AppDeps["advisorRuntimes"];
+  runtimeLookup?: AppDeps["runtimeLookup"];
+  runtimesFile?: RuntimesFile;
+  fetch?: typeof fetch;
+  orchestratorDefaults?: AppDeps["orchestratorDefaults"];
+  workspaceExec?: AppDeps["workspaceExec"];
+  /** Opens a secret store (vault) in <root>/secrets for accounts and MCP servers. */
+  secrets?: boolean;
   /** Registers extra routes/mounts before the app boots. */
   setup?: (t: { app: FastifyInstance; ctx: AppContext; store: CommanderStore }) => Promise<void> | void;
 } = {}): Promise<TestServer> {
@@ -50,13 +60,23 @@ export async function startServer(opts: {
     webDist: null,
     infraConfigFile: null,
     mcp: null,
+    github: null,
+    runtimesFile: null,
+    secretsDir: null,
+    githubApiUrl: "https://api.github.com",
+    githubWrites: false,
     allowUntrustedFilesystem: true,
     ...opts.config,
   };
   const tokens: Record<string, string> = {};
   const principals = opts.principals ? ServicePrincipals.fromJson(opts.principals(tokens)) : ServicePrincipals.empty();
   const clock = { t: Date.now() };
-  const { app, ctx } = await buildApp({ config, store, principals, now: () => clock.t, sseHeartbeatMs: opts.sseHeartbeatMs ?? 15_000 });
+  let vault: SecretVault | null = null;
+  if (opts.secrets) {
+    await mkdir(path.join(root, "secrets"), { mode: 0o700 });
+    vault = await SecretVault.open(path.join(root, "secrets"), path.join(root, "data"));
+  }
+  const { app, ctx } = await buildApp({ config, store, principals, vault, now: () => clock.t, sseHeartbeatMs: opts.sseHeartbeatMs ?? 15_000, advisorRuntimes: opts.advisorRuntimes, runtimeLookup: opts.runtimeLookup, ...(opts.runtimesFile ? { runtimesFile: opts.runtimesFile } : {}), ...(opts.fetch ? { fetch: opts.fetch } : {}), ...(opts.orchestratorDefaults ? { orchestratorDefaults: opts.orchestratorDefaults } : {}), ...(opts.workspaceExec ? { workspaceExec: opts.workspaceExec } : {}) });
   await opts.setup?.({ app, ctx, store });
   await app.ready();
   return {

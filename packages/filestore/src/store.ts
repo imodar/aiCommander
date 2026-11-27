@@ -107,6 +107,27 @@ export class FileStore {
     return entries.filter((d) => d.isDirectory() && !d.name.startsWith(".")).map((d) => d.name).sort();
   }
 
+  /** Regular files (not directories, not dot-files, not symlinks) directly in a directory. */
+  async listFiles(segments: string[]): Promise<string[]> {
+    const p = await this.checkedFile(segments);
+    const entries = await readdir(p, { withFileTypes: true }).catch((e: NodeJS.ErrnoException) => {
+      if (e.code === "ENOENT") return [];
+      throw e;
+    });
+    return entries.filter((d) => d.isFile() && !d.name.startsWith(".")).map((d) => d.name).sort();
+  }
+
+  /** Removes one regular file. Missing is fine; anything else that is not a regular file is refused. */
+  async removeFile(segments: string[]): Promise<boolean> {
+    await this.guard();
+    const p = await this.checkedFile(segments);
+    const st = await lstat(p).catch(() => null);
+    if (!st) return false;
+    if (!st.isFile()) throw new StoreError("UNSAFE_PATH", "target is not a regular file", { path: segments.join("/") });
+    await unlink(p);
+    return true;
+  }
+
   private async readBounded(segments: string[], max: number): Promise<Buffer | null> {
     if (this.closed) throw new StoreError("CLOSED", "store is closed");
     const p = await this.checkedFile(segments);

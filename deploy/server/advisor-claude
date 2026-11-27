@@ -1,0 +1,4 @@
+#!/bin/sh
+# Commander's CLAUDE_ADVISOR_PATH. Runs Claude Code in the separate advisor container (as the
+# advisor user, own home and sign-in) through the advisor runner socket. See deploy/advisor-runner.
+exec node /app/deploy/advisor-runner/client.mjs claude "$@"

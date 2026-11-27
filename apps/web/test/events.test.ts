@@ -97,3 +97,23 @@ describe("ProjectEventStream default scheduler", () => {
     }
   });
 });
+
+describe("ProjectEventStream frame size", () => {
+  it("accepts a frame at the contract's worst case (64 KiB of escaped text)", () => {
+    const { items, es } = setup();
+    es().open();
+    const ev = appended(message({ content: { type: "text", text: "\u0001".repeat(64 * 1024) } }));
+    const raw = JSON.stringify(ev);
+    expect(raw.length).toBeGreaterThan(256 * 1024);
+    es().emit("message.appended", raw, "c9");
+    expect(items.at(-1)).toMatchObject({ kind: "platform" });
+  });
+
+  it("drops an oversized frame and asks listeners to resync", () => {
+    const { items, es, onResync } = setup();
+    es().open();
+    es().emit("message.appended", "x".repeat(1024 * 1024 + 1), "c10");
+    expect(items.at(-1)).toMatchObject({ kind: "invalid", reason: "frame too large" });
+    expect(onResync).toHaveBeenCalled();
+  });
+});

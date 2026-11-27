@@ -17,6 +17,9 @@ import { canAccessProject } from "../auth/principals";
 import { MAX_CURSOR_CHARS } from "../events/feed";
 import { serveProjectEvents } from "../events/sse";
 import { fromStore, HttpError } from "../http/errors";
+import { ACTORS, RelayBusyError } from "@aicommander/relay";
+import type { ActorRef, Message } from "@aicommander/contracts";
+import type { FastifyReply } from "fastify";
 
 const MAX_SSE_PER_ACTOR = 8;
 
@@ -123,6 +126,15 @@ export function registerApiRoutes(app: FastifyInstance, ctx: AppContext): void {
     const body = AppendMessageRequest.parse(req.body);
     // "system" messages are platform notices; only the owner may author one over HTTP.
     if (body.kind === "system" && p.actor.kind !== "owner") throw new HttpError(403, "forbidden", "system messages are owner-only");
+    if (ctx.relay && p.actor.kind === "owner" && body.kind === "chat" && body.content.type === "text" && addressedToAdvisor(body.recipients)) {
+      // Emergency pause (Backup & Recovery): no new advisor/orchestrator runs. A run already in progress finishes and records its result.
+      if (ctx.writePause.paused) {
+        await ctx.security.recordThrottled(`refused:relay:${p.actor.id}`, 60_000, { type: "control.write_refused", outcome: "refused", actor: p.actor, ip: req.ip, detail: "advisor relay request while AI writes are paused" }).catch(() => {});
+        throw new HttpError(423, "unavailable", "AI actions are paused (Backup & Recovery). Resume them to send this to the advisor.", true);
+      }
+      const session = await store.getSession(pid, sid);
+      if (session?.status === "open") return dispatchToAdvisor(ctx, req, reply, pid, sid, p.actor, body.content.text, body.id);
+    }
     // The sender is always the authenticated identity, never client-supplied.
     const res = await store.appendMessage(pid, sid, { ...body, sender: p.actor });
     if (!res.duplicate) bus.notify(pid);
@@ -186,8 +198,25 @@ export function registerApiRoutes(app: FastifyInstance, ctx: AppContext): void {
     const pid = projectParam(req);
     const project = await requireProject(pid);
     const { sourceIndex } = ImportBrainRequest.parse(req.body ?? {});
-    const index = await ctx.brain.import(project, sourceIndex, p.actor);
-    req.log.info({ projectId: pid, documents: index.documents.length, skipped: index.skipped.length }, "brain imported");
+    let result: Awaited<ReturnType<typeof ctx.brain.import>>;
+    try {
+      result = await ctx.brain.import(project, sourceIndex, p.actor);
+    } catch (e) {
+      const why = e instanceof HttpError ? e.message : e instanceof Error ? e.message : "unknown error";
+      await ctx.security.record({ type: "brain.imported", outcome: "failed", actor: p.actor, ip: req.ip, projectId: pid, detail: `source ${sourceIndex}: ${why}`.slice(0, 500) }).catch(() => {});
+      throw e;
+    }
+    const { index, prunedSnapshots } = result;
+    const redactions = index.documents.reduce((n, d) => n + d.redactions, 0);
+    await ctx.security.record({
+      type: "brain.imported",
+      outcome: "succeeded",
+      actor: p.actor,
+      ip: req.ip,
+      projectId: pid,
+      detail: `${index.documents.length} document(s), ${index.skipped.length} skipped, ${redactions} redaction(s), ${prunedSnapshots} superseded snapshot file(s) removed${index.source.commit ? `, commit ${index.source.commit.slice(0, 12)}` : ""}`,
+    });
+    req.log.info({ projectId: pid, documents: index.documents.length, skipped: index.skipped.length, prunedSnapshots }, "brain imported");
     return reply.status(201).send(index);
   });
 
@@ -200,4 +229,34 @@ export function registerApiRoutes(app: FastifyInstance, ctx: AppContext): void {
     if (!doc) throw new HttpError(404, "not_found", "document not found");
     return fromStore(doc);
   });
+}
+
+/** Owner chat goes to the advisor when it names the advisor, or names nobody. */
+function addressedToAdvisor(recipients: readonly ActorRef[] | undefined): boolean {
+  if (!recipients || recipients.length === 0) return true;
+  return recipients.every((r) => r.kind === ACTORS.advisor.kind && r.id === ACTORS.advisor.id);
+}
+
+/**
+ * Hands an owner message to the relay. Answers as soon as the owner's message is durably stored;
+ * the advisor and orchestrator hops continue in the background and arrive over the event stream.
+ */
+async function dispatchToAdvisor(ctx: AppContext, req: FastifyRequest, reply: FastifyReply, pid: ProjectIdT, sid: Message["platformSessionId"], owner: ActorRef, text: string, clientId: Message["id"] | undefined) {
+  const relay = ctx.relay!;
+  const accepted = new Promise<{ message: Message; duplicate: boolean }>((resolve, reject) => {
+    relay
+      .submit(pid, sid, owner, text, clientId, { onAccepted: (message, duplicate) => resolve({ message, duplicate }) })
+      .then((out) => req.log.info({ projectId: pid, sessionId: sid, status: out.status }, "advisor request finished"))
+      .catch((e: unknown) => {
+        reject(e);
+        req.log.error({ err: e, projectId: pid, sessionId: sid }, "advisor request failed");
+      });
+  });
+  try {
+    const { message, duplicate } = await accepted;
+    return reply.status(duplicate ? 200 : 201).send(message);
+  } catch (e) {
+    if (e instanceof RelayBusyError) throw new HttpError(409, "conflict", "the advisor is still answering the previous message in this session", true);
+    throw e;
+  }
 }

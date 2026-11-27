@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { sanitizeLogText } from "../src/sanitize";
+import { redactPemBlocks, sanitizeLogText } from "../src/sanitize";
 
 describe("sanitizeLogText", () => {
   const cases: Array<[string, string]> = [
@@ -86,3 +86,51 @@ describe("sanitizeLogText", () => {
   });
 });
 
+
+describe("escape-aware quoted values and multi-line keys (issue 5)", () => {
+  it("redacts a quoted value containing an escaped quote, suffix included", () => {
+    const r = sanitizeLogText('{"password":"prefix\\"hunter2"}');
+    expect(r.text).not.toContain("hunter2");
+    expect(r.text).not.toContain("prefix");
+    expect(r.text).toBe('{"password":"[REDACTED]"}');
+  });
+
+  it("redacts an embedded password=\\\"...\\\" value inside a JSON string", () => {
+    const r = sanitizeLogText('{"msg":"login password=\\"hunter2 extra\\" ok"}');
+    expect(r.text).not.toContain("hunter2");
+    expect(r.text).not.toContain("extra");
+    expect(r.text).toContain(" ok");
+  });
+
+  it("redacts a private key body that spans lines, per stream", () => {
+    const lines = [
+      { stream: "stdout", text: "starting" },
+      { stream: "stdout", text: "-----BEGIN PRIVATE KEY-----" },
+      { stream: "stderr", text: "unrelated error" },
+      { stream: "stdout", text: "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC" },
+      { stream: "stdout", text: "AoIBAQC7VJTUt9Us8cKjMzEfYyjiWA4R" },
+      { stream: "stdout", text: "-----END PRIVATE KEY----- done" },
+      { stream: "stdout", text: "listening" },
+    ];
+    const r = redactPemBlocks(lines);
+    const all = r.lines.map((l) => l.text).join("\n");
+    expect(all).not.toContain("MIIEvQ");
+    expect(all).not.toContain("AoIBAQ");
+    expect(r.lines.map((l) => l.text)).toEqual(["starting", "[REDACTED:private-key]", "unrelated error", "[REDACTED:private-key]", "[REDACTED:private-key]", "[REDACTED:private-key] done", "listening"]);
+    expect(r.redactions).toBe(1);
+  });
+
+  it("redacts earlier lines when the tail cut off the BEGIN marker", () => {
+    const r = redactPemBlocks([
+      { stream: "stdout", text: "AoIBAQC7VJTUt9Us8cKjMzEfYyjiWA4R" },
+      { stream: "stdout", text: "-----END RSA PRIVATE KEY-----" },
+      { stream: "stdout", text: "after" },
+    ]);
+    expect(r.lines.map((l) => l.text)).toEqual(["[REDACTED:private-key]", "[REDACTED:private-key]", "after"]);
+  });
+
+  it("redacts to the end when a key never ends", () => {
+    const r = redactPemBlocks([{ stream: "stdout", text: "-----BEGIN EC PRIVATE KEY-----" }, { stream: "stdout", text: "MHcCAQEEIBkg" }]);
+    expect(r.lines.every((l) => l.text === "[REDACTED:private-key]")).toBe(true);
+  });
+});

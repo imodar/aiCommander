@@ -494,6 +494,27 @@ export class CommanderStore {
     });
   }
 
+  /**
+   * Checks, under the project and session locks, that a new provider call may be dispatched now.
+   * Both statuses come from one consistent snapshot, so a pause or archive either happened before
+   * (refused, with the reason) or after this decision. Returns null when dispatch is allowed.
+   */
+  async dispatchRefusal(projectId: ProjectId, sessionId: SessionId): Promise<string | null> {
+    try {
+      return await this.withProject(projectId, (project) =>
+        this.files.mutex.run(`session:${sessionId}`, async () => {
+          const { ev, msgs } = await this.requireSessionLogs(projectId, sessionId);
+          const { session } = await this.syncSessionProjection(projectId, sessionId, ev, msgs);
+          this.enforce(project, session, "dispatch");
+          return null;
+        }),
+      );
+    } catch (e) {
+      if (e instanceof StoreError && (e.code === "CONFLICT" || e.code === "NOT_FOUND")) return e.message;
+      throw e;
+    }
+  }
+
   private async beginOperationLocked(
     projectId: ProjectId,
     project: Project,
@@ -563,6 +584,17 @@ export class CommanderStore {
     if (!DOC_NAME.test(name)) throw new StoreError("UNSAFE_PATH", "invalid document name", { name: name.slice(0, 64) });
     if (!(await this.getProject(projectId))) throw new StoreError("NOT_FOUND", "project not found");
     await this.files.mutex.run(`doc:${projectId}/${area}/${name}`, () => this.files.writeText(["projects", projectId, area, name], markdown));
+  }
+
+  async listDocuments(projectId: ProjectId, area: "brain" | "checkpoints"): Promise<string[]> {
+    parseOrThrow(ProjectIdSchema, projectId, "project id");
+    return (await this.files.listFiles(["projects", projectId, area])).filter((n) => DOC_NAME.test(n));
+  }
+
+  async deleteDocument(projectId: ProjectId, area: "brain" | "checkpoints", name: string): Promise<boolean> {
+    if (!DOC_NAME.test(name)) throw new StoreError("UNSAFE_PATH", "invalid document name", { name: name.slice(0, 64) });
+    parseOrThrow(ProjectIdSchema, projectId, "project id");
+    return this.files.mutex.run(`doc:${projectId}/${area}/${name}`, () => this.files.removeFile(["projects", projectId, area, name]));
   }
 
   async readDocument(projectId: ProjectId, area: "brain" | "checkpoints", name: string): Promise<string | null> {

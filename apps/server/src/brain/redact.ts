@@ -25,7 +25,8 @@ const KEY_TOKEN = /[A-Za-z0-9_-]+/g;
 const SECRET_WORD = /password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key/i;
 const SEPARATOR = /(["']?)([ \t]*[:=][ \t]*)(["']?)/y;
 const BARE_VALUE = /[^\s"'<>$`{}]{8,}/y;
-const QUOTED_VALUE = /[^"'\n<>$`{}]{8,}/y;
+/** Whole-value placeholders left alone: <token>, ${VAR}, $VAR, {{ var }}, ***. */
+const PLACEHOLDER = /^(?:<[^<>]*>|\$\{[^{}]*\}|\$[A-Za-z_][A-Za-z0-9_]*|\{\{[^{}]*\}\}|\*+)$/;
 
 function redactAssignments(text: string): { text: string; count: number } {
   let out = "";
@@ -49,12 +50,32 @@ function redactAssignments(text: string): { text: string; count: number } {
       if (close > 0) KEY_TOKEN.lastIndex = valueStart + close + 1;
       continue;
     }
-    const re = q ? QUOTED_VALUE : BARE_VALUE;
-    re.lastIndex = valueStart;
-    const v = re.exec(text);
-    if (!v) continue;
-    const valueEnd = valueStart + v[0].length;
-    if (q && text[valueEnd] !== q) continue;
+    let valueEnd: number;
+    if (q) {
+      // Scan to the matching close quote of the same kind, honouring backslash escapes, so the other
+      // quote character inside the value ("horse's") does not end it. Same line only.
+      let close = -1;
+      for (let i = valueStart; i < text.length && text[i] !== "\n"; i++) {
+        if (text[i] === "\\") i++;
+        else if (text[i] === q) {
+          close = i;
+          break;
+        }
+      }
+      if (close < 0) continue;
+      const value = text.slice(valueStart, close);
+      // Resume after a skipped value too: its contents must not be rescanned for every key inside it.
+      if (value.length < 8 || PLACEHOLDER.test(value)) {
+        KEY_TOKEN.lastIndex = close;
+        continue;
+      }
+      valueEnd = close;
+    } else {
+      BARE_VALUE.lastIndex = valueStart;
+      const v = BARE_VALUE.exec(text);
+      if (!v) continue;
+      valueEnd = valueStart + v[0].length;
+    }
     // Resume after the value: the keys inside it must not re-scan the same text.
     KEY_TOKEN.lastIndex = valueEnd;
     out += `${text.slice(pos, valueStart)}[REDACTED:assignment]`;

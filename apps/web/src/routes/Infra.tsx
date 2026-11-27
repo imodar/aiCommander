@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../api/endpoints";
+import { ServersManager } from "../components/ServersManager";
 import { Badge, Card, ErrorState, Loading, ObservedMeta, PageHeader, StateBox, type Tone } from "../components/ui";
 import { bytes, duration, num } from "../lib/format";
 import { useInfraEvents, useObserved } from "../lib/hooks";
@@ -69,6 +70,7 @@ export function Infra() {
   return (
     <div className="max-w-6xl mx-auto flex flex-col gap-gutter-lg">
       <PageHeader title="Servers & Docker" subtitle="Read-only view through the host bridge. Unknown values are shown as Unknown, never as zero." />
+      <ServersManager onChanged={reloadServers} />
       {servers.state === "loading" && <Loading />}
       {servers.state === "error" && (
         <ErrorState error={servers.error} onRetry={reloadServers} what={servers.error.status === 404 ? "endpoint:Infrastructure monitoring" : "servers"} />
@@ -77,12 +79,12 @@ export function Infra() {
         <>
           <ObservedMeta o={servers.observed} />
           {list.length === 0 ? (
-            <Card><StateBox icon="dns" title="No servers configured">The operator has not registered any host with the bridge.</StateBox></Card>
+            <Card><StateBox icon="dns" title="No servers yet">Add a server above: each one runs the read-only host bridge.</StateBox></Card>
           ) : (
             <>
               <div role="tablist" aria-label="Servers" className="flex flex-wrap gap-gutter-xs">
                 {list.map((s) => (
-                  <button key={s.id} role="tab" type="button" aria-selected={s.id === serverId} onClick={() => setPicked(s.id)} className={`flex items-center gap-gutter-xs px-gutter-md py-1.5 rounded border font-label text-label-md ${s.id === serverId ? "border-primary bg-surface-container-lowest" : "border-outline-variant hover:bg-surface-container"}`}>
+                  <button key={s.id} role="tab" type="button" aria-selected={s.id === serverId} onClick={() => setPicked(s.id)} className={`flex items-center gap-gutter-xs px-gutter-md py-1.5 rounded-full border font-label text-label-md ${s.id === serverId ? "border-primary bg-surface-container-lowest" : "border-outline-variant hover:bg-surface-container"}`}>
                     {s.displayName}
                     <Badge tone={s.reachable ? "success" : "error"} dot>{s.reachable ? "reachable" : "unreachable"}</Badge>
                   </button>
@@ -210,7 +212,7 @@ function ServerPanel({ server }: { server: ServerSummary }) {
             ) : (
               <ul className="mt-gutter-sm grid gap-gutter-sm sm:grid-cols-2 lg:grid-cols-3">
                 {stacks.data.map((s) => (
-                  <li key={s.name} className="rounded border border-outline-variant p-gutter-sm flex flex-col gap-gutter-xs">
+                  <li key={s.name} className="rounded bg-surface-container-low p-gutter-md flex flex-col gap-gutter-xs">
                     <div className="flex items-center justify-between gap-gutter-xs">
                       <span className="font-mono text-mono-md truncate">{s.name}</span>
                       <Badge tone={stateTone(s.health)} dot>{s.health}</Badge>

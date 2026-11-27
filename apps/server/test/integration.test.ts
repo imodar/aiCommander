@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { registerStatic } from "../src/http/static";
 import { registerInfra } from "../src/integrations/infra";
 import { isMcpPath, mountMcp } from "../src/integrations/mcp";
+import type { Advisor, Orchestrator } from "@aicommander/relay";
 import { createProject, login, openSession, servicePrincipal, startServer, type TestServer } from "./helpers";
 
 let s: TestServer | null = null;
@@ -170,5 +171,61 @@ describe("session status", () => {
     const refused = await s.app.inject({ method: "POST", url: msgUrl, headers: b.headers(), payload: msg("too late") });
     expect(refused.statusCode).toBe(409);
     expect((await s.app.inject({ method: "POST", url: statusUrl, headers: b.headers(), payload: { to: "frozen" } })).statusCode).toBe(400);
+  });
+});
+
+describe("advisor relay", () => {
+  const caps = { sendMessage: "supported", streamEvents: "supported", resume: "supported", cancel: "supported" } as const;
+  const advisor: Advisor = {
+    runtime: "codex",
+    status: () => ({ runtime: "codex", state: "ready", capabilities: caps }),
+    respond: async (req) => ({ ok: true, text: `advisor heard: ${await req.askOrchestrator("what is here?")}`, orchestratorCalls: 1 }),
+  };
+  const orchestrator: Orchestrator = {
+    runtime: "claude-code",
+    status: () => ({ runtime: "claude-code", state: "ready", capabilities: caps }),
+    run: async () => ({ ok: true, text: "two packages", nativeSessionId: "native-1", toolUses: ["Glob"] }),
+  };
+
+  it("routes owner chat through the advisor and pushes every hop to the session", async () => {
+    s = await startServer({ advisorRuntimes: { advisor, orchestrator } });
+    const b = await login(s.app);
+    const p = await createProject(s.app, b, "alpha");
+    const sess = await openSession(s.app, b, p.id);
+    const msgUrl = `/api/projects/${p.id}/sessions/${sess.id}/messages`;
+
+    const res = await s.app.inject({ method: "POST", url: msgUrl, headers: b.headers(), payload: { kind: "chat", content: { type: "text", text: "status?" } } });
+    expect(res.statusCode).toBe(201);
+    expect(res.json()).toMatchObject({ sender: { kind: "owner" }, recipients: [{ id: "openai:advisor" }] });
+
+    let msgs: { sender: { id: string }; kind: string; content: { text?: string } }[] = [];
+    for (let i = 0; i < 50; i++) {
+      msgs = (await s.app.inject({ method: "GET", url: msgUrl, headers: b.headers() })).json().data;
+      if (msgs.length >= 4) break;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    expect(msgs.map((m) => [m.sender.id, m.kind])).toEqual([
+      ["owner", "chat"],
+      ["openai:advisor", "instruction"],
+      ["claude-code:orchestrator", "chat"],
+      ["openai:advisor", "chat"],
+    ]);
+    expect(msgs[3]!.content.text).toBe("advisor heard: two packages");
+  });
+
+  it("leaves messages to other recipients, and paused sessions, to the plain store path", async () => {
+    let calls = 0;
+    const counting: Advisor = { ...advisor, respond: async (req) => (calls++, advisor.respond(req)) };
+    s = await startServer({ advisorRuntimes: { advisor: counting, orchestrator } });
+    const b = await login(s.app);
+    const p = await createProject(s.app, b, "alpha");
+    const sess = await openSession(s.app, b, p.id);
+    const msgUrl = `/api/projects/${p.id}/sessions/${sess.id}/messages`;
+    const other = { kind: "agent", id: "glm:worker-1", displayName: "GLM" };
+    expect((await s.app.inject({ method: "POST", url: msgUrl, headers: b.headers(), payload: { kind: "chat", recipients: [other], content: { type: "text", text: "hi" } } })).statusCode).toBe(201);
+    await s.app.inject({ method: "POST", url: `/api/projects/${p.id}/sessions/${sess.id}/status`, headers: b.headers(), payload: { to: "paused" } });
+    expect((await s.app.inject({ method: "POST", url: msgUrl, headers: b.headers(), payload: { kind: "chat", content: { type: "text", text: "while paused" } } })).statusCode).toBe(201);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(calls).toBe(0);
   });
 });

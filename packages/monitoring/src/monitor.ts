@@ -66,27 +66,38 @@ export class InfraMonitor extends EventEmitter<{ event: [InfraLiveEvent] }> {
   private readonly now: () => Date;
   private timer: NodeJS.Timeout | null = null;
   private polling = false;
+  private readonly factory: NonNullable<MonitorOptions["clientFactory"]>;
 
   constructor(opts: MonitorOptions) {
     super();
     this.intervalMs = opts.intervalMs ?? 10_000;
     this.now = opts.now ?? (() => new Date());
-    const factory = opts.clientFactory ?? ((s: MonitoredServer) => new BridgeClient({ endpoint: s.endpoint, token: s.token }));
-    for (const s of opts.servers) {
-      if (this.servers.has(s.id)) throw new Error(`duplicate server id ${s.id}`);
-      this.servers.set(s.id, {
-        cfg: s,
-        client: factory(s),
-        hello: null,
-        reachable: false,
-        lastError: null,
-        metrics: null,
-        metricsError: null,
-        docker: null,
-        containers: null,
-        dockerError: null,
-      });
-    }
+    this.factory = opts.clientFactory ?? ((s: MonitoredServer) => new BridgeClient({ endpoint: s.endpoint, token: s.token }));
+    for (const s of opts.servers) this.addServer(s, { poll: false });
+  }
+
+  /** Adds a server at runtime (servers managed from the UI). Polls it right away when the monitor runs. */
+  addServer(s: MonitoredServer, opts: { poll?: boolean } = {}): void {
+    if (this.servers.has(s.id)) throw new Error(`duplicate server id ${s.id}`);
+    const st: ServerState = {
+      cfg: s,
+      client: this.factory(s),
+      hello: null,
+      reachable: false,
+      lastError: null,
+      metrics: null,
+      metricsError: null,
+      docker: null,
+      containers: null,
+      dockerError: null,
+    };
+    this.servers.set(s.id, st);
+    if (opts.poll !== false && this.timer) void this.pollOne(st);
+  }
+
+  /** Removes a server and forgets everything observed about it. */
+  removeServer(serverId: string): boolean {
+    return this.servers.delete(serverId);
   }
 
   start(): void {
@@ -117,6 +128,8 @@ export class InfraMonitor extends EventEmitter<{ event: [InfraLiveEvent] }> {
   }
 
   private emitEvent(e: InfraLiveEvent) {
+    // A poll that was in flight when its server was removed reports nothing.
+    if (!this.servers.has(e.serverId)) return;
     this.emit("event", e);
   }
 

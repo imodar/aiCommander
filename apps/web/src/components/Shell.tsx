@@ -1,11 +1,11 @@
 import type { Project } from "@aicommander/contracts";
 import { useEffect, useState, type ReactNode } from "react";
-import { NavLink, Outlet, useNavigate, useParams } from "react-router-dom";
+import { NavLink, Outlet, useLocation, useNavigate, useParams } from "react-router-dom";
 import { api } from "../api/endpoints";
 import type { StreamStatus } from "../api/events";
 import type { IconName } from "../icons";
 import { useAuth } from "../auth/AuthContext";
-import { useObserved, useProjectEvents, usePersistentState } from "../lib/hooks";
+import { useApprovalSummary, useObserved, useProjectEvents, usePersistentState } from "../lib/hooks";
 import { Button, Dot, Icon, type Tone } from "./ui";
 
 interface NavItem {
@@ -32,11 +32,13 @@ export function navItems(pid: string | undefined): NavGroup[] {
         { to: `${p}/chat`, icon: "forum", label: "Command Room", short: "Chat", needsProject: true },
         { to: `${p}/sessions`, icon: "chat", label: "Sessions", short: "Sessions", needsProject: true },
         { to: `${p}/ops`, icon: "monitoring", label: "Live Operations", short: "Live Ops", needsProject: true },
+        { to: `${p}/setup`, icon: "deployed_code", label: "Project setup", short: "Setup", needsProject: true },
       ],
     },
     {
       group: "Intelligence",
       items: [
+        { to: `${p}/steering`, icon: "edit", label: "Steering", short: "Steering", needsProject: true },
         { to: `${p}/brain`, icon: "menu_book", label: "Project Brain", short: "Brain", needsProject: true },
         { to: `${p}/instructions`, icon: "rule", label: "Effective Instructions", short: "Instructions", needsProject: true },
         { to: `${p}/agents`, icon: "smart_toy", label: "Agent Studio", short: "Agents", needsProject: true },
@@ -50,6 +52,7 @@ export function navItems(pid: string | undefined): NavGroup[] {
         { to: `${p}/endpoints`, icon: "account_tree", label: "Endpoints", short: "Endpoints", needsProject: true },
         { to: "/connections", icon: "hub", label: "Connections", short: "Connections" },
         { to: "/providers", icon: "swap_horiz", label: "Providers & Runtimes", short: "Providers" },
+        { to: "/accounts", icon: "key", label: "Accounts & Keys", short: "Accounts" },
       ],
     },
     {
@@ -105,7 +108,7 @@ function ThemeDirToggles() {
   useEffect(() => {
     document.documentElement.dir = dir;
   }, [dir]);
-  const cls = "w-8 h-8 rounded flex items-center justify-center text-on-surface-variant hover:bg-surface-container";
+  const cls = "w-9 h-9 rounded-full flex items-center justify-center text-on-surface-variant hover:bg-surface-container";
   return (
     <>
       <button type="button" className={cls} aria-label={`Switch to ${theme === "dark" ? "light" : "dark"} theme`} onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>
@@ -126,7 +129,7 @@ function ProjectPicker({ current }: { current: Project | null }) {
     <label className="flex flex-col gap-gutter-xs">
       <span className="font-label text-label-sm text-on-surface-variant px-gutter-xs">Active project</span>
       <select
-        className="w-full px-gutter-sm py-gutter-xs rounded bg-surface-container-lowest border border-outline-variant font-title text-title-sm"
+        className="w-full px-gutter-md py-2 rounded-full bg-surface-container-lowest border border-transparent focus-visible:border-primary font-title text-title-sm"
         value={current?.id ?? ""}
         onChange={(e) => e.target.value && nav(`/p/${encodeURIComponent(e.target.value)}/chat`)}
       >
@@ -141,7 +144,14 @@ function ProjectPicker({ current }: { current: Project | null }) {
   );
 }
 
+/** Workspace a path belongs to, ignoring ids inside it (/p/:pid/chat/:sid -> "p:<pid>:chat"). */
+export function sectionKey(pathname: string): string {
+  const parts = pathname.split("/").filter(Boolean);
+  return parts[0] === "p" ? `p:${parts[1] ?? ""}:${parts[2] ?? ""}` : (parts[0] ?? "");
+}
+
 export function Shell() {
+  const location = useLocation();
   const { projectId } = useParams();
   const { auth, logout } = useAuth();
   const [logoutError, setLogoutError] = useState<string | null>(null);
@@ -155,26 +165,29 @@ export function Shell() {
   const stream = useProjectEvents(projectId, {});
   const groups = navItems(projectId);
   const mini = collapsed === "1";
+  const approvals = useApprovalSummary();
+  const pendingHere = projectId ? (approvals?.byProject[projectId] ?? 0) : 0;
+  const badgeFor = (it: NavItem) => (it.to.endsWith("/approvals") ? pendingHere : 0);
 
   const linkCls = ({ isActive }: { isActive: boolean }) =>
-    `flex items-center gap-gutter-sm px-gutter-sm py-1.5 rounded font-label text-label-md transition-colors duration-100 ${
-      isActive ? "bg-primary text-on-primary" : "text-on-surface-variant hover:bg-surface-container"
+    `flex items-center gap-gutter-sm px-gutter-md py-2 rounded-full font-label text-label-lg transition-colors duration-100 ${
+      isActive ? "bg-primary text-on-primary font-semibold" : "text-on-surface-variant hover:bg-surface-container hover:text-on-surface"
     } ${mini ? "justify-center" : ""}`;
 
   return (
     <div className="min-h-screen flex bg-surface">
       <aside
-        className={`hidden lg:flex ${mini ? "w-16" : "w-56"} shrink-0 h-screen sticky top-0 bg-surface-container-low border-e border-outline-variant flex-col justify-between transition-[width] duration-200 ease-surface-enter`}
+        className={`hidden lg:flex ${mini ? "w-20" : "w-60"} shrink-0 h-screen sticky top-0 bg-surface border-e border-outline-variant flex-col justify-between transition-[width] duration-200 ease-surface-enter`}
       >
         <div className="flex flex-col gap-gutter-md p-gutter-md overflow-y-auto">
-          <div className={`flex items-center ${mini ? "justify-center" : "justify-between"} gap-gutter-sm pb-gutter-sm border-b border-outline-variant`}>
+          <div className={`flex items-center ${mini ? "justify-center" : "justify-between"} gap-gutter-sm pb-gutter-sm`}>
             {!mini && (
               <div className="flex items-center gap-gutter-sm min-w-0">
-                <div className="w-7 h-7 rounded bg-primary text-on-primary flex items-center justify-center shrink-0">
-                  <Icon name="terminal" size={16} />
+                <div className="w-9 h-9 rounded-full bg-primary text-on-primary flex items-center justify-center shrink-0">
+                  <Icon name="terminal" size={18} />
                 </div>
                 <div className="flex flex-col min-w-0">
-                  <span className="font-headline text-headline-sm">AI Command</span>
+                  <span className="font-headline text-headline-md">AI Command</span>
                   <span className="font-label text-label-sm text-on-surface-variant">Self-Hosted Ops</span>
                 </div>
               </div>
@@ -184,7 +197,7 @@ export function Shell() {
               aria-label={mini ? "Expand sidebar" : "Collapse sidebar"}
               aria-expanded={!mini}
               onClick={() => setCollapsed(mini ? "0" : "1")}
-              className="w-8 h-8 rounded flex items-center justify-center text-on-surface-variant hover:bg-surface-container"
+              className="w-9 h-9 rounded-full flex items-center justify-center text-on-surface-variant hover:bg-surface-container"
             >
               <Icon name="dock_to_left" className="flip-rtl" />
             </button>
@@ -200,7 +213,12 @@ export function Shell() {
                   {visible.map((it) => (
                     <NavLink key={it.label} to={it.to} end={it.to === "/"} className={linkCls} title={mini ? it.label : undefined}>
                       <Icon name={it.icon} />
-                      {!mini && <span>{it.label}</span>}
+                      {!mini && <span className="flex-1">{it.label}</span>}
+                      {badgeFor(it) > 0 && (
+                        <span aria-label={`${badgeFor(it)} pending`} className="min-w-5 h-5 px-1 rounded-full bg-error text-on-error font-label text-label-sm flex items-center justify-center">
+                          {badgeFor(it)}
+                        </span>
+                      )}
                     </NavLink>
                   ))}
                 </div>
@@ -208,7 +226,7 @@ export function Shell() {
             })}
           </nav>
         </div>
-        <div className="p-gutter-md border-t border-outline-variant flex flex-col gap-gutter-xs">
+        <div className="p-gutter-md flex flex-col gap-gutter-xs">
           {!mini && auth.status === "signed-in" && (
             <span className="font-label text-label-sm text-on-surface-variant truncate">Signed in as {auth.actor.displayName ?? auth.actor.id}</span>
           )}
@@ -220,9 +238,9 @@ export function Shell() {
       </aside>
 
       <div className="flex-1 min-w-0 flex flex-col">
-        <header className="sticky top-0 z-20 h-12 bg-surface-container-lowest border-b border-outline-variant px-gutter-md flex items-center justify-between gap-gutter-sm">
+        <header className="sticky top-0 z-20 h-14 bg-surface border-b border-outline-variant px-gutter-md lg:px-gutter-xl flex items-center justify-between gap-gutter-sm">
           <div className="flex items-center gap-gutter-sm min-w-0">
-            <div className="lg:hidden w-7 h-7 rounded bg-primary text-on-primary flex items-center justify-center shrink-0">
+            <div className="lg:hidden w-8 h-8 rounded-full bg-primary text-on-primary flex items-center justify-center shrink-0">
               <Icon name="terminal" size={16} />
             </div>
             <span className="font-title text-title-sm truncate">{current?.name ?? (projectId ? "…" : "All projects")}</span>
@@ -235,7 +253,7 @@ export function Shell() {
             <ThemeDirToggles />
             <button
               type="button"
-              className="lg:hidden w-8 h-8 rounded flex items-center justify-center text-on-surface-variant hover:bg-surface-container"
+              className="lg:hidden w-9 h-9 rounded-full flex items-center justify-center text-on-surface-variant hover:bg-surface-container"
               aria-label="Sign out"
               onClick={signOut}
             >
@@ -253,24 +271,27 @@ export function Shell() {
           </div>
         )}
         <main className="flex-1 min-w-0 p-page-margin lg:p-gutter-xl pb-24 lg:pb-gutter-xl">
-          <Outlet />
+          <div key={sectionKey(location.pathname)} className="page-enter">
+            <Outlet />
+          </div>
         </main>
       </div>
 
-      <MobileNav items={mobileItems(projectId)} />
+      <MobileNav items={mobileItems(projectId)} badgeFor={badgeFor} />
     </div>
   );
 }
 
-function MobileNav({ items }: { items: NavItem[] }) {
+function MobileNav({ items, badgeFor }: { items: NavItem[]; badgeFor: (it: NavItem) => number }) {
   return (
     <nav
       aria-label="Mobile navigation"
-      className="lg:hidden fixed bottom-0 inset-x-0 z-20 h-16 box-content bg-surface-container-lowest border-t border-outline-variant px-gutter-sm grid items-center"
+      className="lg:hidden fixed bottom-0 inset-x-0 z-20 h-16 box-content bg-surface border-t border-outline-variant px-gutter-sm grid items-center"
       style={{ gridTemplateColumns: `repeat(${items.length}, minmax(0, 1fr))`, paddingBottom: "env(safe-area-inset-bottom)" }}
     >
       {items.map((it) => (
         <NavLink
+         
           key={it.label}
           to={it.to}
           end={it.to === "/"}
@@ -278,7 +299,14 @@ function MobileNav({ items }: { items: NavItem[] }) {
         >
           {({ isActive }) => (
             <>
-              <Icon name={it.icon} size={20} filled={isActive} />
+              <span className="relative">
+                <Icon name={it.icon} size={20} filled={isActive} />
+                {badgeFor(it) > 0 && (
+                  <span aria-label={`${badgeFor(it)} pending`} className="absolute -top-1 -end-2 min-w-4 h-4 px-0.5 rounded-full bg-error text-on-error text-[10px] leading-4 text-center">
+                    {badgeFor(it)}
+                  </span>
+                )}
+              </span>
               <span className="font-label text-label-sm">{it.short}</span>
             </>
           )}

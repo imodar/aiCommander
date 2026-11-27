@@ -1,6 +1,7 @@
 import type { Observed } from "@aicommander/contracts";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiRequestError } from "../api/client";
+import { api } from "../api/endpoints";
 import { infraStream, projectStream, type ProjectEventStream, type StreamItem, type StreamStatus } from "../api/events";
 
 export type Load<T> =
@@ -100,4 +101,49 @@ export function usePersistentState<T extends string>(key: string, initial: T): [
     [key],
   );
   return [v, set];
+}
+
+export type OwnerEventType = "ready" | "runtimes.changed" | "approvals.changed" | "github.changed" | "accounts.changed" | "mcp.changed";
+
+/**
+ * Owner-wide change hints (GET /api/events): runtime assignments and
+ * approvals. No history: `ready` fires on every (re)connect, so re-fetch then.
+ * The browser's EventSource reconnects by itself.
+ */
+export function useOwnerEvents(onEvent: (type: OwnerEventType, data: unknown) => void) {
+  const ref = useRef(onEvent);
+  ref.current = onEvent;
+  useEffect(() => {
+    if (typeof EventSource === "undefined") return;
+    const es = new EventSource("/api/events");
+    const types: OwnerEventType[] = ["ready", "runtimes.changed", "approvals.changed", "github.changed", "accounts.changed", "mcp.changed"];
+    const handlers = types.map((t) => {
+      const h = (e: MessageEvent) => {
+        let data: unknown = null;
+        try {
+          data = JSON.parse(String(e.data));
+        } catch {
+          /* hints only */
+        }
+        ref.current(t, data);
+      };
+      es.addEventListener(t, h as EventListener);
+      return [t, h] as const;
+    });
+    return () => {
+      for (const [t, h] of handlers) es.removeEventListener?.(t, h as EventListener);
+      es.close();
+    };
+  }, []);
+}
+
+/** Pending approvals per project, kept current by owner events and a slow poll. */
+export function useApprovalSummary() {
+  const [load, reload] = useObserved((s) => api.approvalSummary(s), []);
+  useOwnerEvents((t) => (t === "approvals.changed" || t === "ready") && reload());
+  useEffect(() => {
+    const t = setInterval(reload, 60_000);
+    return () => clearInterval(t);
+  }, [reload]);
+  return load.state === "ready" ? load.data : null;
 }

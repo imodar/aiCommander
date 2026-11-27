@@ -1,4 +1,4 @@
-import type { ActorRef, AppendMessageInput } from "@aicommander/contracts";
+import type { ActorRef, AppendMessageInput, RuntimeProvider, RuntimeRegistry } from "@aicommander/contracts";
 
 /*
  * Request/response shapes agreed with the backend thread. The backend will
@@ -18,3 +18,7 @@ export interface MeResponse {
 
 /** The server sets `sender` from the signed-in identity; sending it is a 400. */
 export type AppendMessageRequest = Omit<AppendMessageInput, "sender">;
+
+/** The runtime registry (GET /api/runtimes), from the shared contract. */
+export type RuntimeProviderView = RuntimeProvider;
+export type RuntimeRegistryView = RuntimeRegistry;

@@ -60,11 +60,30 @@ function redactAssignments(text: string): { text: string; redactions: number } {
     const valueStart = ASSIGN_KEY.lastIndex;
     if (!SECRET_KEY.test(m[2]!)) continue; // resume scanning inside the value
     let valueEnd: number;
-    const q = text[valueStart];
+    let q = text[valueStart];
+    // An escaped quote opener (`password=\"x\"` inside a JSON string) closes at the next escaped quote.
+    const escapedOpen = q === "\\" && (text[valueStart + 1] === '"' || text[valueStart + 1] === "'");
+    if (escapedOpen) {
+      q = text[valueStart + 1]!;
+      const close = text.indexOf(`\\${q}`, valueStart + 2);
+      valueEnd = close === -1 ? text.length : close + 2;
+      out += text.slice(copied, valueStart) + `\\${q}[REDACTED]\\${q}`;
+      copied = valueEnd;
+      redactions++;
+      ASSIGN_KEY.lastIndex = valueEnd;
+      continue;
+    }
     if (q === '"' || q === "'") {
-      const close = text.indexOf(q, valueStart + 1);
+      // Escape-aware: a backslash escapes the next character, so `"a\"b"` is one value.
       // Unterminated quote: treat the rest of the line as the value.
-      valueEnd = close === -1 ? text.length : close + 1;
+      valueEnd = text.length;
+      for (let i = valueStart + 1; i < text.length; i++) {
+        if (text[i] === "\\") i++;
+        else if (text[i] === q) {
+          valueEnd = i + 1;
+          break;
+        }
+      }
     } else {
       valueEnd = valueStart;
       while (valueEnd < text.length && !VALUE_END.test(text[valueEnd]!)) valueEnd++;
@@ -76,6 +95,54 @@ function redactAssignments(text: string): { text: string; redactions: number } {
     ASSIGN_KEY.lastIndex = valueEnd;
   }
   return { text: out + text.slice(copied), redactions };
+}
+
+const PEM_BEGIN = /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----/;
+const PEM_END = /-----END [A-Z0-9 ]{0,40}PRIVATE KEY-----/;
+
+/**
+ * Private keys span lines, and logs are sanitized line by line, so the key body would pass.
+ * This runs over a stream's lines in order first: lines between BEGIN and END are replaced
+ * whole. An END with no BEGIN before it (the tail cut the start off) redacts every earlier
+ * line of that stream, the safe direction. An unterminated BEGIN redacts to the end.
+ */
+export function redactPemBlocks<T extends { stream: string; text: string }>(lines: T[]): { lines: T[]; redactions: number } {
+  const open = new Map<string, boolean>();
+  const seenBegin = new Set<string>();
+  const out = lines.map((l) => ({ ...l }));
+  let redactions = 0;
+  const KEY = "[REDACTED:private-key]";
+  for (let i = 0; i < out.length; i++) {
+    const l = out[i]!;
+    if (open.get(l.stream)) {
+      const e = PEM_END.exec(l.text);
+      if (e) {
+        l.text = KEY + l.text.slice(e.index + e[0].length);
+        open.set(l.stream, false);
+      } else l.text = KEY;
+      continue;
+    }
+    const b = PEM_BEGIN.exec(l.text);
+    const e = PEM_END.exec(l.text);
+    if (b && (!e || e.index < b.index)) {
+      // Same-line BEGIN...END is left to sanitizeLogText; this is a BEGIN that continues below.
+      if (e && e.index < b.index && !seenBegin.has(l.stream)) {
+        for (let j = 0; j < i; j++) if (out[j]!.stream === l.stream) out[j]!.text = KEY;
+      }
+      l.text = l.text.slice(0, b.index) + KEY;
+      open.set(l.stream, true);
+      seenBegin.add(l.stream);
+      redactions++;
+    } else if (b) {
+      seenBegin.add(l.stream);
+    } else if (e && !seenBegin.has(l.stream)) {
+      for (let j = 0; j < i; j++) if (out[j]!.stream === l.stream) out[j]!.text = KEY;
+      l.text = KEY + l.text.slice(e.index + e[0].length);
+      seenBegin.add(l.stream);
+      redactions++;
+    }
+  }
+  return { lines: out, redactions };
 }
 
 export type SanitizeResult = { text: string; redactions: number };
