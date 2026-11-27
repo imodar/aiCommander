@@ -18,12 +18,14 @@ const json = (status: number, body: unknown) => new Response(JSON.stringify(body
 
 let posts: { id: string; body: Record<string, unknown>; csrf: string | undefined }[];
 let failNextPost: boolean;
+let sessionsFail = false;
 const existing = message({ sender: advisor, content: { type: "text", text: "GLM workers are idle." }, timestamp: now });
 
 beforeEach(() => {
   session = { ...baseSession };
   posts = [];
   failNextPost = true;
+  sessionsFail = false;
   FakeEventSource.instances = [];
   vi.stubGlobal("EventSource", FakeEventSource);
   vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit = {}) => {
@@ -31,7 +33,8 @@ beforeEach(() => {
     if (p === "/api/auth/me") return json(200, { actor: owner, csrfToken: "csrf-123", expiresAt: "2026-11-27T00:00:00.000Z" });
     if (p === "/api/projects") return json(200, observed([]));
     if (p === `/api/projects/${projectId}`) return json(200, observed({ id: projectId, name: "plusINTRANET" }));
-    if (p === `/api/projects/${projectId}/sessions`) return json(200, observed([session]));
+    if (p === `/api/projects/${projectId}/sessions`)
+      return sessionsFail ? json(503, { error: { code: "unavailable", message: "Store busy.", retryable: true } }) : json(200, observed([session]));
     if (p === `/api/projects/${projectId}/sessions/${sessionId}/messages`) {
       if (init.method !== "POST") return json(200, observed([existing]));
       const body = JSON.parse(String(init.body)) as Record<string, unknown>;
@@ -100,6 +103,22 @@ describe("Command Room", () => {
     es.emit("message.appended", earlyAppend, "cur-3");
     const card = (await within(convo).findByText("Early delivery.")).closest("article")!;
     expect(within(card as HTMLElement).getByText("Delivered")).toBeTruthy();
+  });
+
+  it("a failed session-list refresh keeps the conversation and the unsent composer text", async () => {
+    const user = userEvent.setup();
+    renderAt(`/p/${projectId}/chat/${sessionId}`);
+    const convo = await screen.findByRole("region", { name: "Conversation" });
+    await within(convo).findByText("GLM workers are idle.");
+    await user.type(screen.getByRole("textbox", { name: "Message" }), "half-written instruction");
+    sessionsFail = true;
+    const es = FakeEventSource.instances.find((x) => x.url.endsWith(`/projects/${projectId}/events`))!;
+    es.open();
+    es.fail(false); // stream hiccup, then back: the page refetches
+    es.open();
+    expect(await screen.findByText(/Could not refresh sessions/)).toBeTruthy();
+    expect(within(convo).getByText("GLM workers are idle.")).toBeTruthy();
+    expect((screen.getByRole("textbox", { name: "Message" }) as HTMLTextAreaElement).value).toBe("half-written instruction");
   });
 
   it("paused sessions accept messages with a notice; archived ones refuse new messages", async () => {

@@ -103,3 +103,15 @@ describe("chat reducer", () => {
     expect(stateOf(once, m)).toBe("delivered");
   });
 });
+
+describe("chat reducer delivery history", () => {
+  it("a snapshot still replays the event it predates after thousands of other delivery events", () => {
+    const m = message();
+    const started = rx; // snapshot request begins
+    let s = run([{ type: "appended", message: m, seq: 1, rx: ++rx }, delivery(m, "delivered", 2)]);
+    // Busy session: many delivery events for other messages arrive while the snapshot is in flight.
+    for (let i = 0; i < 3000; i++) s = chatReducer(s, delivery(message(), "dispatched", 10 + i));
+    s = chatReducer(s, snapshot([{ ...m, deliveryState: "persisted" }], started));
+    expect(stateOf(s, m)).toBe("delivered");
+  });
+});

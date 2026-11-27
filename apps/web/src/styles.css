@@ -69,3 +69,56 @@
   direction: ltr;
   unicode-bidi: isolate;
 }
+
+/* ---- Motion (DESIGN.md "Motion & Micro-interaction"; tokens only) ------------ */
+
+/* Press and hover feedback on every button, tab and pill link. */
+:where(button, [role="tab"], a.press, summary) {
+  transition-property: transform, background-color, color, border-color, box-shadow, opacity;
+  transition-duration: var(--duration-state-change);
+  transition-timing-function: var(--ease-state-change);
+}
+:where(button, [role="tab"], a.press, summary):not(:disabled):active {
+  transform: scale(0.97);
+}
+.lift:not(:disabled):hover {
+  transform: translateY(-1px);
+  box-shadow: 0 4px 14px -6px color-mix(in srgb, var(--ac-primary) 55%, transparent);
+}
+.lift:not(:disabled):active {
+  transform: translateY(0) scale(0.97);
+  box-shadow: none;
+}
+
+/* Content arriving in place (new messages, timeline rows, page body). */
+@keyframes ac-enter-up {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes ac-fade-out {
+  to { opacity: 0; }
+}
+.enter-up {
+  animation: ac-enter-up var(--duration-surface-enter) var(--ease-surface-enter) both;
+}
+
+/*
+ * Page changes: the Shell keys a wrapper by workspace section, so the main
+ * pane eases in when you switch workspaces, while the sidebar, header and
+ * bottom bar stay still. Moving within one workspace (another session or
+ * document) does not remount or animate it.
+ */
+.page-enter {
+  animation: ac-enter-up var(--duration-surface-enter) var(--ease-surface-enter) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+  :where(button, [role="tab"], a.press, summary):not(:disabled):active,
+  .lift:not(:disabled):hover,
+  .lift:not(:disabled):active { transform: none; box-shadow: none; }
+}

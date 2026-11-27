@@ -159,8 +159,11 @@
   --spacing-section: 32px;
   --spacing-page-margin: 16px;
   --ease-state-change: ease-out;
+  --duration-state-change: 100ms;
   --ease-surface-enter: cubic-bezier(0.2, 0, 0, 1);
+  --duration-surface-enter: 200ms;
   --ease-surface-exit: cubic-bezier(0.3, 0, 1, 1);
+  --duration-surface-exit: 150ms;
   --text-display-lg: 36px;
   --text-display-lg--line-height: 42px;
   --text-display-lg--letter-spacing: -0.5px;

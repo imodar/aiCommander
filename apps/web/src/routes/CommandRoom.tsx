@@ -29,7 +29,14 @@ export function CommandRoom() {
   const nav = useNavigate();
   const [tab, setTab] = useState<Tab>("chat");
   const [sessions, reloadSessions] = useObserved((s) => api.sessions(projectId, s), [projectId]);
-  const list = sessions.state === "ready" ? sortSessions(sessions.data ?? []) : [];
+  // Keep the last good list through a failed refresh, so a transient error does not
+  // unmount the conversation (and lose the composer text or failed local sends).
+  const lastGood = useRef<{ projectId: string; data: Session[] } | null>(null);
+  if (sessions.state === "ready") lastGood.current = { projectId, data: sessions.data ?? [] };
+  const kept = lastGood.current?.projectId === projectId ? lastGood.current.data : null;
+  const refreshFailed = sessions.state === "error" && kept !== null;
+  const list = sessions.state === "ready" ? sortSessions(sessions.data ?? []) : refreshFailed ? sortSessions(kept) : [];
+  const listReady = sessions.state === "ready" || refreshFailed;
   const active = list.find((s) => s.id === sessionId) ?? null;
 
   // No session in the URL: open the most recent one.
@@ -96,13 +103,19 @@ export function CommandRoom() {
         </aside>
         <section className={`${tab === "chat" ? "flex" : "hidden"} lg:flex flex-1 min-w-0 flex-col min-h-0 lg:rounded-md bg-surface-container-lowest overflow-hidden`} aria-label="Conversation">
           {sessions.state === "loading" && <Loading />}
-          {sessions.state === "error" && <ErrorState error={sessions.error} onRetry={reloadSessions} what="sessions" />}
-          {sessions.state === "ready" && !active && !list.length && (
+          {sessions.state === "error" && !refreshFailed && <ErrorState error={sessions.error} onRetry={reloadSessions} what="sessions" />}
+          {refreshFailed && (
+            <p role="status" className="flex items-center justify-between gap-gutter-sm px-gutter-md py-gutter-xs bg-warning-container text-on-warning-container font-body text-body-sm">
+              <span>Could not refresh sessions. Showing the last list.</span>
+              <Button onClick={reloadSessions} className="py-0.5">Retry</Button>
+            </p>
+          )}
+          {listReady && !active && !list.length && (
             <StateBox icon="forum" title="No sessions yet" action={<Button variant="primary" onClick={() => setTab("sessions")} className="lg:hidden">Open a session</Button>}>
               Open a session to start a durable conversation. Messages are saved before they are acknowledged.
             </StateBox>
           )}
-          {sessions.state === "ready" && sessionId && !active && list.length > 0 && (
+          {listReady && sessionId && !active && list.length > 0 && (
             <StateBox icon="search_off" title="Session not found">It may belong to another project.</StateBox>
           )}
           {active && <Conversation key={active.id} projectId={projectId as ProjectId} session={active} />}
@@ -335,7 +348,7 @@ function Conversation({ projectId, session }: { projectId: ProjectId; session: S
 function MessageCard({ item, mine, onRetry }: { item: ChatItem; mine: boolean; onRetry: () => void }) {
   const m = item.message;
   return (
-    <article className={`rounded bg-surface-container-low p-gutter-lg flex flex-col gap-gutter-xs ${mine ? "lg:ms-16" : "lg:me-16"} ${item.local && item.status === "failed" ? "ring-2 ring-error" : ""}`}>
+    <article className={`enter-up rounded bg-surface-container-low p-gutter-lg flex flex-col gap-gutter-xs ${mine ? "lg:ms-16" : "lg:me-16"} ${item.local && item.status === "failed" ? "ring-2 ring-error" : ""}`}>
       <header className="flex flex-wrap items-center justify-between gap-gutter-xs">
         <div className="flex items-center gap-gutter-xs min-w-0">
           <span className="font-title text-title-sm truncate">{actorName(m.sender)}</span>

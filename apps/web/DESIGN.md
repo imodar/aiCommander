@@ -249,7 +249,7 @@ rounded:
 
 ## Motion & Micro-interaction
 
-Motion is crisp and functional: state transitions on buttons, tabs, and rows settle in `100ms`, while drawers and expandable tool-call panels open in `200ms` with a decelerating curve. KPI counters count up once on first render (skipped under `prefers-reduced-motion: reduce`). Nothing loops decoratively; status indicators only pulse when an active execution stream is genuinely receiving events, and `prefers-reduced-motion` disables transitions.
+Motion is crisp and functional: state transitions on buttons, tabs, and rows settle in `100ms` (`state-change`), while page changes, new messages, drawers and expandable panels enter in `200ms` (`surface-enter`) with a decelerating curve and leave in `150ms` (`surface-exit`). Switching workspace eases the main pane in (the shell stays still, and moving within one workspace, such as to another session, does not animate); buttons and tabs press down slightly (scale 0.97) and primary buttons lift 1px on hover. All of it is CSS, uses only these tokens, and is switched off under `prefers-reduced-motion: reduce`. KPI counters count up once on first render (skipped under `prefers-reduced-motion: reduce`). Nothing loops decoratively; status indicators only pulse when an active execution stream is genuinely receiving events, and `prefers-reduced-motion` disables transitions.
 
 ```yaml
 motion:
