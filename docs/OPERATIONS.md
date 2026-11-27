@@ -20,7 +20,11 @@ be observed is returned as `null` and shown as Unknown.
 `system/audit/security.jsonl` is an append-only, checksummed log in the same
 format as the project streams. It records sign-ins (and failures, and rate
 limiting), sign-outs, the emergency pause, refused writes during the pause,
-backups, dry-runs, restores, storage verification and endpoint changes.
+backups, dry-runs, restores, storage verification, endpoint changes and
+project-instruction (brain) imports, successful or failed, with document,
+redaction and removed-snapshot counts. An import removes the stored document
+files its new manifest no longer points at, only after that manifest is
+durable.
 
 `GET /api/audit` merges that log with every project stream, newest first,
 with filters (`source`, `type` prefix, `actorKind`, `projectId`) and a
@@ -32,6 +36,14 @@ sign-ins and rate limits in the last 24 hours, the pause, a failed
 verification, torn log tails at startup, quarantined files, a staged restore,
 no or stale backups, operations awaiting reconciliation, recent operation or
 delivery failures, endpoints that are down, and an enabled MCP endpoint.
+
+The same response carries production-readiness checks (ids `ready.*`, shown
+under "Production readiness" on the Security page): development cookies
+(`AICOMMANDER_SECURE_COOKIES` off), no secret store (`AICOMMANDER_SECRETS_DIR`),
+backups on the same filesystem as the data, and a non-loopback bind with
+`AICOMMANDER_TRUST_PROXY` off. On localhost the development settings are
+expected and shown as info; on any other address they are warnings, and
+insecure cookies are critical.
 
 ## Emergency write pause
 

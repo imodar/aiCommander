@@ -586,6 +586,17 @@ export class CommanderStore {
     await this.files.mutex.run(`doc:${projectId}/${area}/${name}`, () => this.files.writeText(["projects", projectId, area, name], markdown));
   }
 
+  async listDocuments(projectId: ProjectId, area: "brain" | "checkpoints"): Promise<string[]> {
+    parseOrThrow(ProjectIdSchema, projectId, "project id");
+    return (await this.files.listFiles(["projects", projectId, area])).filter((n) => DOC_NAME.test(n));
+  }
+
+  async deleteDocument(projectId: ProjectId, area: "brain" | "checkpoints", name: string): Promise<boolean> {
+    if (!DOC_NAME.test(name)) throw new StoreError("UNSAFE_PATH", "invalid document name", { name: name.slice(0, 64) });
+    parseOrThrow(ProjectIdSchema, projectId, "project id");
+    return this.files.mutex.run(`doc:${projectId}/${area}/${name}`, () => this.files.removeFile(["projects", projectId, area, name]));
+  }
+
   async readDocument(projectId: ProjectId, area: "brain" | "checkpoints", name: string): Promise<string | null> {
     if (!DOC_NAME.test(name)) throw new StoreError("UNSAFE_PATH", "invalid document name", { name: name.slice(0, 64) });
     parseOrThrow(ProjectIdSchema, projectId, "project id");

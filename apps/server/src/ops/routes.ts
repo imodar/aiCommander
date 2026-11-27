@@ -10,6 +10,8 @@ import {
   RestoreRequest,
   WritePauseRequest,
 } from "@aicommander/contracts";
+import { stat } from "node:fs/promises";
+import path from "node:path";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
 import type { AppContext } from "../app";
@@ -19,7 +21,7 @@ import { EndpointInputError, type EndpointService, type InfraView } from "./endp
 import { readProjectEvents } from "./events";
 import { hostActivity, projectAnalytics, projectLive } from "./insights";
 import type { RecoveryService } from "./recovery";
-import { computeAlerts, queryAudit } from "./security";
+import { computeAlerts, queryAudit, readinessAlerts } from "./security";
 
 /*
  * Operations API: Security & Audit, Backup & Recovery, Endpoints,
@@ -59,6 +61,19 @@ function observed<T>(data: T, source: string, freshness: Observed<T>["freshness"
 }
 
 const DAY = 86_400_000;
+
+/** Same filesystem device? The backup root may not exist yet: its nearest existing parent decides. */
+async function sameDisk(dataRoot: string, backupRoot: string): Promise<boolean | null> {
+  const dev = async (p: string): Promise<number | null> => {
+    for (let cur = path.resolve(p); ; cur = path.dirname(cur)) {
+      const st = await stat(cur).catch(() => null);
+      if (st) return st.dev;
+      if (path.dirname(cur) === cur) return null;
+    }
+  };
+  const [a, b] = await Promise.all([dev(dataRoot), dev(backupRoot)]);
+  return a === null || b === null ? null : a === b;
+}
 
 export function registerOps(app: FastifyInstance, ctx: AppContext, deps: OpsDeps): void {
   const { store, security } = ctx;
@@ -131,7 +146,15 @@ export function registerOps(app: FastifyInstance, ctx: AppContext, deps: OpsDeps
       endpointsDown: endpoints.down(),
       mcpPublic: ctx.config.mcp ? ctx.config.mcp.publicBaseUrl.origin : null,
     });
-    return observed(alerts, "filestore");
+    const ready = readinessAlerts({
+      host: ctx.config.host,
+      secureCookies: ctx.config.secureCookies,
+      trustProxy: ctx.config.trustProxy,
+      secretsDirConfigured: Boolean(ctx.config.secretsDir),
+      backupsOnDataDisk: await sameDisk(ctx.config.dataRoot, recovery.opts.backupRoot),
+      backupRoot: recovery.opts.backupRoot,
+    });
+    return observed([...alerts, ...ready], "filestore");
   });
 
   app.get("/api/security/principals", async (req) => {

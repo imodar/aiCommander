@@ -148,6 +148,7 @@ function securityEntry(e: SecurityEvent): AuditEntry {
     "storage.verified": `Storage verification run by ${who}`,
     "endpoint.added": `Endpoint added by ${who}`,
     "endpoint.removed": `Endpoint removed by ${who}`,
+    "brain.imported": `Project instructions imported by ${who}`,
   };
   return {
     id: e.id,
@@ -233,6 +234,48 @@ export interface AlertInputs {
 }
 
 const DAY = 24 * 3_600_000;
+
+/** Facts about this server's configuration that decide whether it is ready to leave localhost. */
+export interface ReadinessInputs {
+  host: string;
+  secureCookies: boolean;
+  trustProxy: boolean | number | string;
+  secretsDirConfigured: boolean;
+  /** true = backups are on the same filesystem as the data; null = could not tell. */
+  backupsOnDataDisk: boolean | null;
+  backupRoot: string;
+}
+
+const isLoopback = (host: string) => /^(127\.\d+\.\d+\.\d+|::1|localhost)$/.test(host);
+
+/**
+ * Production-readiness checks, shown on the Security page next to the alerts. On localhost the
+ * development settings are expected, so they are "info" there and become warnings or critical
+ * once the server listens on another address.
+ */
+export function readinessAlerts(i: ReadinessInputs): SecurityAlert[] {
+  const local = isLoopback(i.host);
+  const out: SecurityAlert[] = [];
+  const add = (id: string, severity: SecurityAlert["severity"], title: string, detail: string) =>
+    out.push({ id: `ready.${id}`, severity, title, detail, firstAt: null, lastAt: null, count: null, projectId: null });
+  if (!i.secureCookies) {
+    add("cookies", local ? "info" : "critical", "Sign-in cookies are in development mode", local
+      ? "Fine on localhost. On the server, serve Commander over HTTPS and set AICOMMANDER_SECURE_COOKIES=1."
+      : "This server is reachable on another address but its cookies are not marked Secure. Serve it over HTTPS and set AICOMMANDER_SECURE_COOKIES=1.");
+  }
+  if (!i.secretsDirConfigured) {
+    add("secrets", "warning", "No secret store is configured", "Accounts and MCP server keys cannot be saved. Set AICOMMANDER_SECRETS_DIR to a directory outside the data root.");
+  }
+  if (i.backupsOnDataDisk === true) {
+    add("backup-disk", local ? "info" : "warning", "Backups are on the same disk as the data", `Backups in ${i.backupRoot} are lost with that disk. Point AICOMMANDER_BACKUP_ROOT at another disk or copy them off the server.`);
+  } else if (i.backupsOnDataDisk === null) {
+    add("backup-disk", "info", "Backup disk is Unknown", `Could not tell whether ${i.backupRoot} is on the same disk as the data.`);
+  }
+  if (!local && i.trustProxy === false) {
+    add("proxy", "warning", "Listening on another address without proxy settings", `Commander listens on ${i.host} and AICOMMANDER_TRUST_PROXY is off. Behind a reverse proxy, every client then shares one address for sign-in limits and audit. Set it to the proxy hop count.`);
+  }
+  return out;
+}
 
 export function computeAlerts(i: AlertInputs): SecurityAlert[] {
   const out: SecurityAlert[] = [];

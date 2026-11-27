@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -227,6 +227,27 @@ describe("brain import", () => {
     const t = await s.app.inject({ url: `/api/projects/${p.id}/brain/${claude.id}`, headers: { cookie: b.cookie } });
     expect(t.statusCode).toBe(500);
     expect(t.json().error.code).toBe("storage_corrupt");
+  });
+
+  it("records imports in the security log and removes superseded snapshot files", async () => {
+    const { roots, repo } = await fixtureTree();
+    s = await startServer({ config: { importRoots: [roots] } });
+    const b = await login(s.app);
+    const p = await createProject(s.app, b, "demo", [{ kind: "workspace", uri: repo, readOnly: true }]);
+    const brainDir = path.join(s.ctx.config.dataRoot, "projects", p.id, "brain");
+    const first = (await s.app.inject({ method: "POST", url: `/api/projects/${p.id}/brain/import`, headers: b.headers(), payload: {} })).json();
+    const oldClaude = first.documents.find((d: { path: string }) => d.path === "CLAUDE.md").id;
+    await writeFile(path.join(repo, "CLAUDE.md"), "# Changed instructions\n");
+    const second = (await s.app.inject({ method: "POST", url: `/api/projects/${p.id}/brain/import`, headers: b.headers(), payload: {} })).json();
+    const files = (await readdir(brainDir)).filter((f) => f.endsWith(".md")).sort();
+    expect(files).toEqual(second.documents.map((d: { id: string }) => `${d.id}.md`).sort());
+    expect(files).not.toContain(`${oldClaude}.md`);
+    // A failed import is recorded too, and changes nothing.
+    expect((await s.app.inject({ method: "POST", url: `/api/projects/${p.id}/brain/import`, headers: b.headers(), payload: { sourceIndex: 5 } })).statusCode).toBe(400);
+    const log = (await s.ctx.security.all()).filter((e) => e.type === "brain.imported");
+    expect(log.map((e) => e.outcome)).toEqual(["succeeded", "succeeded", "failed"]);
+    expect(log[1]!.detail).toMatch(/3 document\(s\).*1 superseded snapshot file\(s\) removed/);
+    expect(log[0]!.projectId).toBe(p.id);
   });
 
   it("refuses sources outside the import roots, git URLs, and a disabled importer", async () => {

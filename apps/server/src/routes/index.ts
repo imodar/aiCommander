@@ -198,8 +198,25 @@ export function registerApiRoutes(app: FastifyInstance, ctx: AppContext): void {
     const pid = projectParam(req);
     const project = await requireProject(pid);
     const { sourceIndex } = ImportBrainRequest.parse(req.body ?? {});
-    const index = await ctx.brain.import(project, sourceIndex, p.actor);
-    req.log.info({ projectId: pid, documents: index.documents.length, skipped: index.skipped.length }, "brain imported");
+    let result: Awaited<ReturnType<typeof ctx.brain.import>>;
+    try {
+      result = await ctx.brain.import(project, sourceIndex, p.actor);
+    } catch (e) {
+      const why = e instanceof HttpError ? e.message : e instanceof Error ? e.message : "unknown error";
+      await ctx.security.record({ type: "brain.imported", outcome: "failed", actor: p.actor, ip: req.ip, projectId: pid, detail: `source ${sourceIndex}: ${why}`.slice(0, 500) }).catch(() => {});
+      throw e;
+    }
+    const { index, prunedSnapshots } = result;
+    const redactions = index.documents.reduce((n, d) => n + d.redactions, 0);
+    await ctx.security.record({
+      type: "brain.imported",
+      outcome: "succeeded",
+      actor: p.actor,
+      ip: req.ip,
+      projectId: pid,
+      detail: `${index.documents.length} document(s), ${index.skipped.length} skipped, ${redactions} redaction(s), ${prunedSnapshots} superseded snapshot file(s) removed${index.source.commit ? `, commit ${index.source.commit.slice(0, 12)}` : ""}`,
+    });
+    req.log.info({ projectId: pid, documents: index.documents.length, skipped: index.skipped.length, prunedSnapshots }, "brain imported");
     return reply.status(201).send(index);
   });
 

@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { EndpointService } from "../src/ops/endpoints";
 import { applyPendingRestore, RecoveryService } from "../src/ops/recovery";
 import { registerOps } from "../src/ops/routes";
-import { WritePause } from "../src/ops/security";
+import { readinessAlerts, WritePause } from "../src/ops/security";
 import { createProject, login, openSession, ORIGIN, servicePrincipal, startServer, type TestServer } from "./helpers";
 
 let s: TestServer | null = null;
@@ -297,5 +297,19 @@ describe("analytics and live", () => {
     expect(host.json().data.process.pid).toBe(process.pid);
     expect(host.json().data.recent.length).toBeGreaterThan(0);
     expect((await t.app.inject({ url: "/api/live", headers: { authorization: `Bearer ${t.tokens.bridge}` } })).statusCode).toBe(403);
+  });
+});
+
+describe("production readiness checks", () => {
+  const base = { host: "127.0.0.1", secureCookies: true, trustProxy: 1 as boolean | number | string, secretsDirConfigured: true, backupsOnDataDisk: false as boolean | null, backupRoot: "/srv/backups" };
+  it("is quiet for a server that is ready", () => {
+    expect(readinessAlerts({ ...base, host: "0.0.0.0" })).toEqual([]);
+  });
+  it("treats development settings as info on localhost and as problems elsewhere", () => {
+    const local = readinessAlerts({ ...base, secureCookies: false, backupsOnDataDisk: true, trustProxy: false });
+    expect(local.map((a) => [a.id, a.severity])).toEqual([["ready.cookies", "info"], ["ready.backup-disk", "info"]]);
+    const remote = readinessAlerts({ ...base, host: "0.0.0.0", secureCookies: false, secretsDirConfigured: false, backupsOnDataDisk: true, trustProxy: false });
+    expect(remote.map((a) => [a.id, a.severity])).toEqual([["ready.cookies", "critical"], ["ready.secrets", "warning"], ["ready.backup-disk", "warning"], ["ready.proxy", "warning"]]);
+    expect(readinessAlerts({ ...base, backupsOnDataDisk: null })[0]).toMatchObject({ id: "ready.backup-disk", title: "Backup disk is Unknown" });
   });
 });

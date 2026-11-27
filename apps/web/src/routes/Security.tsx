@@ -56,22 +56,32 @@ export function Security() {
           {alerts.state === "ready" && (
             <>
               <ObservedMeta o={alerts.observed} />
-              {!alerts.data?.length ? (
-                <StateBox icon="verified_user" title="No alerts">Nothing in the security log, the stores or the endpoint probes needs attention.</StateBox>
-              ) : (
-                <ul className="flex flex-col gap-gutter-sm">
-                  {alerts.data.map((a) => (
-                    <li key={a.id} className="rounded border border-outline-variant p-gutter-sm flex flex-col gap-gutter-xs">
-                      <div className="flex flex-wrap items-center justify-between gap-gutter-xs">
-                        <span className="font-title text-title-sm">{a.title}</span>
-                        <Badge tone={severityTone[a.severity]} dot>{a.severity}</Badge>
-                      </div>
-                      <p className="bidi-plain font-body text-body-sm text-on-surface-variant">{a.detail}</p>
-                      {(a.lastAt || a.firstAt) && <p className="font-label text-label-sm text-on-surface-variant">{a.lastAt ? `last ${relativeTime(a.lastAt)}` : `since ${relativeTime(a.firstAt ?? undefined)}`}{a.projectId ? ` · ${projectName(a.projectId)}` : ""}</p>}
-                    </li>
-                  ))}
-                </ul>
-              )}
+              {(() => {
+                const all = alerts.data ?? [];
+                const live = all.filter((a) => !a.id.startsWith("ready."));
+                const ready = all.filter((a) => a.id.startsWith("ready."));
+                const list = (xs: typeof all) => (
+                  <ul className="flex flex-col gap-gutter-sm">
+                    {xs.map((a) => (
+                      <li key={a.id} className="rounded border border-outline-variant p-gutter-sm flex flex-col gap-gutter-xs">
+                        <div className="flex flex-wrap items-center justify-between gap-gutter-xs">
+                          <span className="font-title text-title-sm">{a.title}</span>
+                          <Badge tone={severityTone[a.severity]} dot>{a.severity}</Badge>
+                        </div>
+                        <p className="bidi-plain font-body text-body-sm text-on-surface-variant">{a.detail}</p>
+                        {(a.lastAt || a.firstAt) && <p className="font-label text-label-sm text-on-surface-variant">{a.lastAt ? `last ${relativeTime(a.lastAt)}` : `since ${relativeTime(a.firstAt ?? undefined)}`}{a.projectId ? ` · ${projectName(a.projectId)}` : ""}</p>}
+                      </li>
+                    ))}
+                  </ul>
+                );
+                return (
+                  <>
+                    {live.length ? list(live) : <StateBox icon="verified_user" title="No alerts">Nothing in the security log, the stores or the endpoint probes needs attention.</StateBox>}
+                    <h3 className="font-title text-title-sm mt-gutter-sm">Production readiness</h3>
+                    {ready.length ? list(ready) : <p className="font-body text-body-sm text-on-surface-variant">This server's settings are ready to leave localhost.</p>}
+                  </>
+                );
+              })()}
             </>
           )}
         </Panel>
