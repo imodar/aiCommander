@@ -96,12 +96,15 @@ export function registerDirect(
       else if (!s.claude) channel = { state: "manual", reason: "Not a Claude Code session." };
       else {
         const c = connecting.get(key);
-        const shared = live.sessions.find((o) => o !== s && o.source === s.source && o.path === s.path);
+        // Local scope is per folder: of sessions sharing one folder, only one can hold the token there.
+        const group = live.sessions.filter((o) => o.source === s.source && o.path === s.path && o.claude);
+        const holder = group.find((o) => members.some((m) => m.source === o.source && m.session === o.name)) ?? group.find((o) => o.name === "orch") ?? [...group].sort((a, b) => a.name.localeCompare(b.name))[0];
+        const shared = holder && holder !== s ? holder : undefined;
         const url = s.sourceKind === "docker" ? publicUrl : localUrl;
         if (c && !c.reason) channel = { state: "connecting" };
         else if (c?.reason && Date.now() - c.at < RETRY_MS) channel = { state: "manual", reason: c.reason };
         else if (ch.autoConnect === false) channel = { state: "manual", reason: "Automatic connection is off on this server." };
-        else if (shared) channel = { state: "manual", reason: `It shares its folder with ${shared.name}, so it needs its own connection.` };
+        else if (shared) channel = { state: "manual", reason: `It runs in the same folder as ${shared.name}, which holds the channel there. Start it in its own folder (a worktree) and it connects by itself.` };
         else if (!url) channel = { state: "manual", reason: "This server has no public https address for the container to reach (AICOMMANDER_ALLOWED_ORIGINS)." };
         else if (direct.paused()) channel = { state: "manual", reason: "AI actions are paused." };
         else {

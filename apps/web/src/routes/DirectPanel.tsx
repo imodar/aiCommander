@@ -68,6 +68,12 @@ export function DirectPanel({ projectId }: { projectId: string }) {
               <Badge tone={src.state === "ok" ? "neutral" : "error"}>{src.kind}</Badge>
             </div>
             {src.error && <p className="font-mono text-mono-sm text-error break-words">{src.error}</p>}
+            {src.setup && src.state === "error" && (
+              <details className="font-body text-body-sm" open>
+                <summary className="cursor-pointer">allow this container (run once as root)</summary>
+                <pre className="mt-1 p-gutter-xs rounded bg-surface-container-low font-mono text-mono-sm whitespace-pre-wrap break-all">{src.setup}</pre>
+              </details>
+            )}
             {src.sudoers && src.state === "error" && (
               <details className="font-body text-body-sm">
                 <summary className="cursor-pointer">sudoers rule this source needs</summary>
@@ -183,7 +189,7 @@ function ConnectSession({ projectId, source, session, onDone }: { projectId: str
     return (
       <div className="mt-1 flex flex-col gap-gutter-xs font-body text-body-sm">
         <p>
-          Run this once as the user that runs <span className="font-mono text-mono-sm">{session}</span> (inside its container for a container session). The token is shown only now.
+          Run this once in <span className="font-mono text-mono-sm">{session}</span>&apos;s own folder, as the user that runs it (inside its container for a container session). The token is shown only now.
         </p>
         {result.commands.length > 1 && (
           <label className="flex flex-col gap-1">
@@ -278,7 +284,7 @@ function StartSession({ projectId, disabled, onStarted }: { projectId: string; d
   );
 }
 
-const blank: TmuxSourceConfig = { id: "", label: "", kind: "docker" };
+const blank: TmuxSourceConfig = { id: "", label: "", kind: "docker", helper: true };
 
 function SourcesEditor({ projectId, onSaved }: { projectId: string; onSaved: () => void }) {
   const [list, setList] = useState<TmuxSourceConfig[] | null>(null);
@@ -303,7 +309,8 @@ function SourcesEditor({ projectId, onSaved }: { projectId: string; onSaved: () 
     if (d.kind === "docker") {
       if (d.container?.trim()) out.container = d.container.trim();
       if (d.user?.trim()) out.user = d.user.trim();
-      if (d.sudo) out.sudo = true;
+      if (d.helper) out.helper = true;
+      else if (d.sudo) out.sudo = true;
     }
     if (onlyHere) out.projectId = projectId;
     return out;
@@ -318,8 +325,14 @@ function SourcesEditor({ projectId, onSaved }: { projectId: string; onSaved: () 
           <div className="min-w-0">
             <p className="font-title text-title-sm truncate">{s.label}</p>
             <p className="font-mono text-mono-sm text-on-surface-variant break-all">
-              {s.kind === "docker" ? `${s.sudo ? "sudo " : ""}docker exec ${s.user ? `-u ${s.user} ` : ""}${s.container} tmux` : "tmux"}{s.socket ? ` -L ${s.socket}` : ""}
+              {s.kind === "docker" ? `${s.helper ? "(docker helper) " : s.sudo ? "sudo " : ""}docker exec ${s.user ? `-u ${s.user} ` : ""}${s.container} tmux` : "tmux"}{s.socket ? ` -L ${s.socket}` : ""}
             </p>
+            {s.setup && (
+              <details className="font-body text-body-sm">
+                <summary className="cursor-pointer">allow it (run once as root)</summary>
+                <pre className="mt-1 p-gutter-xs rounded bg-surface-container-low font-mono text-mono-sm whitespace-pre-wrap break-all">{s.setup}</pre>
+              </details>
+            )}
             {s.sudoers && (
               <details className="font-body text-body-sm">
                 <summary className="cursor-pointer">sudoers rule (install as root)</summary>
@@ -354,8 +367,18 @@ function SourcesEditor({ projectId, onSaved }: { projectId: string; onSaved: () 
           )}
         </div>
         {draft.kind === "docker" && (
-          <label className="flex items-center gap-gutter-xs font-body text-body-sm">
-            <input type="checkbox" checked={!!draft.sudo} onChange={(e) => setDraft({ ...draft, sudo: e.target.checked })} /> Use sudo (a sudoers rule allows only these docker commands)
+          <label className="flex flex-col gap-1 font-body text-body-sm">
+            <span className="text-on-surface-variant">How Commander reaches docker</span>
+            <select
+              className={field}
+              aria-label="Docker access"
+              value={draft.helper ? "helper" : draft.sudo ? "sudo" : "direct"}
+              onChange={(e) => setDraft({ ...draft, helper: e.target.value === "helper", sudo: e.target.value === "sudo" })}
+            >
+              <option value="helper">Commander&apos;s docker helper (cPanel install; one root command allows it)</option>
+              <option value="sudo">sudo (a sudoers rule allows only these docker commands)</option>
+              <option value="direct">docker directly (Commander&apos;s user may run docker)</option>
+            </select>
           </label>
         )}
         <label className="flex items-center gap-gutter-xs font-body text-body-sm">

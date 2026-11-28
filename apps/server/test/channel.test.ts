@@ -93,7 +93,7 @@ describe.skipIf(!hasTmux)("agent channel: native sessions talk to Commander and 
       const conn = await s.app.inject({ method: "POST", url: `/api/direct/projects/${p.id}/channel`, headers: b.headers(), payload: { source: "lab", session: "orch", name: "orch" } });
       expect(conn.statusCode).toBe(201);
       const { token: orchToken, member, commands } = conn.json() as { token: string; member: { id: string }; commands: Array<{ command: string }> };
-      expect(commands[0]!.command).toMatch(/^claude mcp add --scope user --transport http commander http:\/\/127\.0\.0\.1:\d+\/agent-channel\/mcp --header "Authorization: Bearer acht_/);
+      expect(commands[0]!.command).toMatch(/^(cd '[^']+' && )?claude mcp add --scope local --transport http commander http:\/\/127\.0\.0\.1:\d+\/agent-channel\/mcp --header "Authorization: Bearer acht_/);
       const list = (await s.app.inject({ method: "GET", url: `/api/direct/projects/${p.id}/channel`, headers: b.headers() })).json() as { members: Array<{ name: string; tokenHash?: string }> };
       expect(list.members.map((m) => m.name).sort()).toEqual(["main", "orch"]);
       expect(list.members.every((m) => m.tokenHash === undefined)).toBe(true);

@@ -53,7 +53,7 @@ beforeEach(() => {
       return json(201, {
         member: { id: "am_0123456789abcdef", projectId, name: "orch", source: "lane1", session: "orch", createdAt: now },
         token: "acht_TOKEN",
-        commands: [{ url: "https://ai.example/agent-channel/mcp", command: 'claude mcp add --scope user --transport http commander https://ai.example/agent-channel/mcp --header "Authorization: Bearer acht_TOKEN"' }],
+        commands: [{ url: "https://ai.example/agent-channel/mcp", command: 'claude mcp add --scope local --transport http commander https://ai.example/agent-channel/mcp --header "Authorization: Bearer acht_TOKEN"' }],
       });
     }
     if (p === "/api/accounts") return json(200, observed({ storeConfigured: true, accounts: [] }));
@@ -93,7 +93,7 @@ describe("Command Room modes", () => {
     await user.click(within(list).getByRole("button", { name: "Connect" }));
     await user.click(within(list).getByRole("button", { name: "Create token" }));
     const cmd = await within(list).findByLabelText("Command to connect");
-    expect(cmd.textContent).toContain("claude mcp add --scope user --transport http commander https://ai.example/agent-channel/mcp");
+    expect(cmd.textContent).toContain("claude mcp add --scope local --transport http commander https://ai.example/agent-channel/mcp");
     expect(posts.find((x) => x.url.endsWith("/channel"))?.body).toEqual({ source: "lane1", session: "orch", name: "orch" });
     expect(posts.filter((x) => x.url.includes("/messages"))).toEqual([]);
   });

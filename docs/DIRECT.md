@@ -63,9 +63,10 @@ Tools a connected session gets (server name `commander`):
   `--mcp-config <file>` with a new token (the file is 0600 under `system/direct/mcp/`). The name
   other agents use is taken from the session title.
 - **Existing sessions** (`orch`, `tl`): in the Direct panel, press *Connect* on the session,
-  choose its name, and run the command shown once, as the user that runs that session (inside its
-  container for a container session):
-  `claude mcp add --scope user --transport http commander <url> --header "Authorization: Bearer <token>"`.
+  choose its name, and run the command shown once in that session's own folder, as the user that
+  runs it (inside its container for a container session). It uses Claude Code's local scope, so two
+  sessions of the same user keep their own tokens:
+  `claude mcp add --scope local --transport http commander <url> --header "Authorization: Bearer <token>"`.
   Claude Code loads MCP servers at start, so the tools appear once that session restarts. Commander
   never restarts it.
 - **Which URL**: the panel offers Commander's own address (for sessions on the same machine) and
@@ -83,6 +84,23 @@ and refused while AI actions are paused. Ending a Commander session or pressing 
 revokes its token. Connecting and disconnecting are in the security log. Text from another agent
 reaches the receiving session as a typed message, and Claude Code's own permissions still apply
 to anything it does next.
+
+## Containers on a cPanel install: the docker helper
+
+Commander's systemd unit runs with `NoNewPrivileges`, so `sudo` cannot work from it (you see
+"sudo: effective uid is not 0"). Use the **docker helper** instead, the default access for a new
+container source:
+
+1. As root, once per container: `bash ~modarai/aicommander/src/deploy/account/docker-access.sh lane1 [USER]`.
+   It installs a root-owned copy of `deploy/account/docker-helper.py` in `/usr/local/libexec`, a
+   socket `/run/aicommander-docker-<account>.sock` (only that account may connect), and lists the
+   container in `/etc/aicommander/docker-<account>.conf`.
+2. In the Direct panel, add the source with *How Commander reaches docker: Commander's docker helper*.
+
+The helper runs `docker exec [-it] [-u USER] CONTAINER tmux ...` only for Commander's own tmux
+command lines (list, attach, deliver a message, a read-only preview of the last lines, and the fixed
+agent-channel connect line), and refuses everything else. `check.sh` (run by `update.sh`) warns when
+the installed helper is older than the code; then run `docker-access.sh --refresh` as root.
 
 ## Authentication and billing
 

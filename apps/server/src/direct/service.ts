@@ -20,6 +20,7 @@ import {
   parseList,
   sq,
   sudoersFor,
+  helperSetupFor,
   type TmuxBinaries,
   type TmuxSession,
   TmuxSource,
@@ -78,7 +79,7 @@ export interface DirectDeps {
   /** The OS account Commander runs as (for the sudoers hint). */
   account?: string;
   /** sessionClaude: the claude command run inside a session's tmux server (tests use a stand-in). */
-  binaries?: Partial<TmuxBinaries> & { python?: string; sessionClaude?: string };
+  binaries?: Partial<Omit<TmuxBinaries, "helper">> & { python?: string; helperSocket?: string; sessionClaude?: string };
   /** tmux socket name for Commander's own sessions (tests use a private one). */
   commanderSocket?: string;
   /** Agent channel: path of an --mcp-config file that connects this session to Commander (a fresh token each launch). */
@@ -90,8 +91,11 @@ export interface DirectDeps {
    * own, so the owner never fills a source form for them.
    */
   linkedContainers?: (projectId: ProjectId) => Promise<string[]>;
-  /** How Commander reaches docker for those containers (AICOMMANDER_DIRECT_DOCKER: direct or sudo). */
-  autoDocker?: { sudo?: boolean };
+  /**
+   * How Commander reaches docker for those containers (AICOMMANDER_DIRECT_DOCKER). Unset: directly
+   * as root, through the docker helper once its socket exists, else with sudo.
+   */
+  autoDocker?: { mode?: "direct" | "sudo" | "helper" };
   /** Users tried inside a linked container besides its default one (uids or names). */
   probeUsers?: string[];
   /** Overridable for tests. */
@@ -108,6 +112,8 @@ export interface SourceView {
   error?: string;
   /** For a docker source with sudo: the exact sudoers lines it needs. */
   sudoers?: string;
+  /** For a docker source through the helper: the root command that allows it. */
+  setup?: string;
   sessions: Array<TmuxSession & { direct?: DirectSessionView }>;
 }
 
@@ -139,6 +145,11 @@ export function paneState(lines: string[] | null, running: boolean): LiveSession
   if (/esc to interrupt|ctrl\+c to interrupt/i.test(tail)) return "working";
   if (/Do you want to|Would you like to|\(y\/n\)|❯\s*1\.\s|Yes, and don't ask again|Press Enter to continue/i.test(tail)) return "waiting";
   return "idle";
+}
+
+/** Claude Code's own terminal UI, recognised from what it shows. Pure, for tests. */
+export function looksLikeClaude(lines: string[]): boolean {
+  return /Claude Code|\? for shortcuts|esc to interrupt|bypass permissions|accept edits on|auto-accept edits|plan mode on|\/help for help/i.test(lines.slice(-30).join("\n"));
 }
 
 /** Plain text of a captured pane: no trailing blank lines, long lines cut. */
@@ -185,6 +196,9 @@ function findPython(explicit?: string): string {
 }
 
 const HELPER = fileURLToPath(new URL("./pty-helper.py", import.meta.url));
+const DOCKER_CLIENT = fileURLToPath(new URL("./docker-client.py", import.meta.url));
+/** The root script that installs the docker helper for a container (shown to the owner). */
+const HELPER_SETUP = fileURLToPath(new URL("../../../../deploy/account/docker-access.sh", import.meta.url));
 const MAX_BUFFER = 1024 * 1024;
 const STREAM_WAIT_MS = 20_000;
 
@@ -196,6 +210,7 @@ export class DirectService {
   private readonly delivering = new Map<string, Promise<void>>();
   private readonly bin: TmuxBinaries;
   private readonly python: string;
+  private readonly helperSocket: string;
   private readonly spawnFn: typeof spawn;
   private readonly maxBridges: number;
   /** Sources found in the project's linked containers, per project (refreshed every minute). */
@@ -203,8 +218,14 @@ export class DirectService {
   private readonly autoById = new Map<string, TmuxSource>();
 
   private constructor(private readonly deps: DirectDeps) {
-    this.bin = { tmux: deps.binaries?.tmux ?? process.env.AICOMMANDER_TMUX ?? "tmux", docker: deps.binaries?.docker ?? process.env.AICOMMANDER_DOCKER ?? "/usr/bin/docker" };
     this.python = findPython(deps.binaries?.python);
+    const account = deps.account ?? os.userInfo().username;
+    this.helperSocket = deps.binaries?.helperSocket ?? process.env.AICOMMANDER_DOCKER_HELPER_SOCKET ?? `/run/aicommander-docker-${account}.sock`;
+    this.bin = {
+      tmux: deps.binaries?.tmux ?? process.env.AICOMMANDER_TMUX ?? "tmux",
+      docker: deps.binaries?.docker ?? process.env.AICOMMANDER_DOCKER ?? "/usr/bin/docker",
+      helper: [this.python, DOCKER_CLIENT, this.helperSocket],
+    };
     this.spawnFn = deps.spawnFn ?? spawn;
     this.maxBridges = deps.maxBridges ?? 8;
   }
@@ -218,10 +239,11 @@ export class DirectService {
 
   // ---- sources ---------------------------------------------------------------
 
-  listSources(): Array<TmuxSource & { sudoers?: string }> {
+  listSources(): Array<TmuxSource & { sudoers?: string; setup?: string }> {
     return this.sources.map((s) => {
       const hint = sudoersFor(this.deps.account ?? os.userInfo().username, s, this.bin.docker);
-      return hint ? { ...s, sudoers: hint } : { ...s };
+      const setup = helperSetupFor(s, HELPER_SETUP);
+      return { ...s, ...(hint ? { sudoers: hint } : {}), ...(setup ? { setup } : {}) };
     });
   }
 
@@ -233,7 +255,8 @@ export class DirectService {
       if (ids.has(s.id)) throw new HttpError(400, "invalid_input", `duplicate source id ${s.id}`);
       ids.add(s.id);
       if (s.kind === "docker" && !s.container) throw new HttpError(400, "invalid_input", `source ${s.id}: a docker source needs a container`);
-      if (s.kind === "local" && (s.container || s.user || s.sudo)) throw new HttpError(400, "invalid_input", `source ${s.id}: container, user and sudo are for docker sources`);
+      if (s.sudo && s.helper) throw new HttpError(400, "invalid_input", `source ${s.id}: choose sudo or the docker helper, not both`);
+      if (s.kind === "local" && (s.container || s.user || s.sudo || s.helper)) throw new HttpError(400, "invalid_input", `source ${s.id}: container, user, sudo and helper are for docker sources`);
     }
     await this.deps.store.files.mutex.run("settings:direct-sources", () => this.deps.store.files.writeJson(SOURCES_FILE, SourcesFile, parsed));
     this.sources = parsed.sources;
@@ -243,7 +266,7 @@ export class DirectService {
     return { kind: "local", socket: this.deps.commanderSocket ?? COMMANDER_SOCKET };
   }
 
-  private sourceById(id: string): Pick<TmuxSource, "kind" | "container" | "user" | "socket" | "sudo"> | null {
+  private sourceById(id: string): Pick<TmuxSource, "kind" | "container" | "user" | "socket" | "sudo" | "helper"> | null {
     if (id === COMMANDER_SOURCE_ID) return this.commanderSource();
     return this.sources.find((s) => s.id === id) ?? this.autoById.get(id) ?? null;
   }
@@ -292,6 +315,7 @@ export class DirectService {
     const names = [...new Set(await this.deps.linkedContainers!(projectId).catch(() => [] as string[]))].filter((n) => CONTAINER_NAME.test(n)).slice(0, 10);
     const configured = new Set(this.sources.filter((s) => s.kind === "docker" && (!s.projectId || s.projectId === projectId)).map((s) => s.container));
     const users = ["", ...(this.deps.probeUsers ?? ["1000", "1001", "1002"])];
+    const mode = this.deps.autoDocker?.mode ?? (process.getuid?.() === 0 ? "direct" : existsSync(this.helperSocket) ? "helper" : "sudo");
     const perContainer = await Promise.all(
       names
         .filter((c) => !configured.has(c))
@@ -302,7 +326,7 @@ export class DirectService {
             kind: "docker",
             container,
             ...(user ? { user } : {}),
-            ...(this.deps.autoDocker?.sudo ? { sudo: true } : {}),
+            ...(mode === "sudo" ? { sudo: true } : mode === "helper" ? { helper: true } : {}),
             projectId,
           });
           const first = await this.tmuxSessions(mk(""));
@@ -333,7 +357,7 @@ export class DirectService {
     });
   }
 
-  private async tmuxSessions(src: Pick<TmuxSource, "kind" | "container" | "user" | "socket" | "sudo">): Promise<{ sessions: TmuxSession[] } | { error: string }> {
+  private async tmuxSessions(src: Pick<TmuxSource, "kind" | "container" | "user" | "socket" | "sudo" | "helper">): Promise<{ sessions: TmuxSession[] } | { error: string }> {
     const r = await this.run(listArgv(src, this.bin));
     if (r.code === 0) return { sessions: parseList(r.stdout) };
     if (noServer(r.stderr)) return { sessions: [] };
@@ -370,6 +394,7 @@ export class DirectService {
         .map(async (s): Promise<SourceView> => {
           const r = await this.tmuxSessions(s);
           const hint = sudoersFor(this.deps.account ?? os.userInfo().username, s, this.bin.docker);
+          const setup = helperSetupFor(s, HELPER_SETUP);
           return {
             id: s.id,
             label: s.label,
@@ -378,6 +403,7 @@ export class DirectService {
             state: "error" in r ? "error" : "ok",
             ...("error" in r ? { error: r.error } : {}),
             ...(hint ? { sudoers: hint } : {}),
+            ...(setup ? { setup } : {}),
             sessions: "sessions" in r ? r.sessions : [],
           };
         }),
@@ -427,6 +453,8 @@ export class DirectService {
         if (!row.running) continue;
         row.preview = await this.capture(row.source, row.name).catch(() => null);
         row.state = paneState(row.preview, row.running);
+        // Claude Code runs as node (or a wrapper such as pi-claude): its screen says what it is.
+        if (!row.claude && row.preview && looksLikeClaude(row.preview)) row.claude = true;
       }
     };
     await Promise.all(Array.from({ length: Math.min(6, rows.length) }, worker));
@@ -576,7 +604,8 @@ export class DirectService {
     const buf = `achan-${randomBytes(6).toString("hex")}`;
     const fail = (r: { code: number | null; stderr: string }) =>
       new HttpError(409, "conflict", `could not reach that agent's session (is it running?): ${r.stderr.trim().split("\n").slice(-1)[0]?.slice(0, 200) || `exit ${r.code}`}`);
-    let r = await this.run(tmuxArgv(src, this.bin, ["set-buffer", "-b", buf, text]));
+    // "--": the text is never read as options. tmux ends a command at a trailing ";", so one is padded.
+    let r = await this.run(tmuxArgv(src, this.bin, ["set-buffer", "-b", buf, "--", text.endsWith(";") ? `${text} ` : text]));
     if (r.code !== 0) throw fail(r);
     r = await this.run(tmuxArgv(src, this.bin, ["paste-buffer", "-p", "-d", "-b", buf, "-t", `=${session}:`]));
     if (r.code !== 0) {

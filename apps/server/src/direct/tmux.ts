@@ -27,6 +27,11 @@ export const TmuxSource = z.strictObject({
   socket: z.string().regex(NAME).optional(),
   /** docker only: run `sudo -n <docker>` (a sudoers rule allows exactly these commands). */
   sudo: z.boolean().optional(),
+  /**
+   * docker only: go through Commander's root docker helper (deploy/account/docker-access.sh)
+   * instead of sudo. For installs whose systemd unit has NoNewPrivileges, where sudo cannot run.
+   */
+  helper: z.boolean().optional(),
   /** Project this source belongs to; absent = shown in every project. */
   projectId: z.string().max(80).optional(),
 });
@@ -38,18 +43,24 @@ export const COMMANDER_SOCKET = "aicommander";
 export interface TmuxBinaries {
   tmux: string;
   docker: string;
+  /** argv prefix that reaches the root docker helper: [python, docker-client.py, socket]. */
+  helper?: string[];
 }
 
 /** tmux list-sessions format: fields cannot contain a tab (tmux replaces control characters). */
 export const LIST_FORMAT = ["#{session_name}", "#{session_attached}", "#{session_created}", "#{pane_current_command}", "#{pane_current_path}"].join("\t");
 
-type Source = Pick<TmuxSource, "kind" | "container" | "user" | "socket" | "sudo">;
+type Source = Pick<TmuxSource, "kind" | "container" | "user" | "socket" | "sudo" | "helper">;
 
 /** argv that runs `tmux <args>` in that source. `tty` adds docker's -it (attach needs a terminal). */
 export function tmuxArgv(src: Source, bin: TmuxBinaries, args: string[], tty = false): string[] {
   const sock = src.socket ? ["-L", src.socket] : [];
   if (src.kind === "local") return [bin.tmux, ...sock, ...args];
   if (!src.container) throw new Error("a docker source needs a container");
+  if (src.helper) {
+    if (!bin.helper) throw new Error("the docker helper is not configured");
+    return [...bin.helper, ...(tty ? ["-t"] : []), ...(src.user ? ["-u", src.user] : []), src.container, "tmux", ...sock, ...args];
+  }
   return [
     ...(src.sudo ? ["sudo", "-n"] : []),
     bin.docker,
@@ -58,7 +69,10 @@ export function tmuxArgv(src: Source, bin: TmuxBinaries, args: string[], tty = f
     ...(src.user ? ["-u", src.user] : []),
     ...(tty ? ["-e", "TERM=xterm-256color"] : []),
     src.container,
+    // docker exec passes no LANG: without -u, tmux in the container takes the client for
+    // non-UTF-8 and prints "_" for the tabs in list-sessions (and for Claude Code's symbols).
     "tmux",
+    "-u",
     ...sock,
     ...args,
   ];
@@ -114,12 +128,18 @@ export function noServer(stderr: string): boolean {
  * for tmux, nothing else. Shown to the owner to install as root.
  */
 export function sudoersFor(account: string, src: Source, docker: string): string | null {
-  if (src.kind !== "docker" || !src.sudo || !src.container) return null;
+  if (src.kind !== "docker" || !src.sudo || src.helper || !src.container) return null;
   const u = src.user ? ` -u ${src.user}` : "";
   return [
     `${account} ALL=(root) NOPASSWD: ${docker} exec${u} ${src.container} tmux *`,
     `${account} ALL=(root) NOPASSWD: ${docker} exec -it${u} -e TERM=xterm-256color ${src.container} tmux *`,
   ].join("\n");
+}
+
+/** The one root command that allows a docker source through the helper (shown to the owner). */
+export function helperSetupFor(src: Source, script: string): string | null {
+  if (src.kind !== "docker" || !src.helper || !src.container) return null;
+  return `bash ${script} ${src.container}${src.user ? ` ${src.user}` : ""}`;
 }
 
 /** POSIX shell single-quoting. */

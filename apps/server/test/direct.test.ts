@@ -74,9 +74,9 @@ describe("direct mode: tmux argv", () => {
     const bin = { tmux: "tmux", docker: "/usr/bin/docker" };
     expect(attachArgv({ kind: "local", socket: "aicommander" }, bin, "cc-1", false)).toEqual(["tmux", "-L", "aicommander", "attach-session", "-t", "=cc-1"]);
     expect(attachArgv({ kind: "docker", container: "lane1", user: "modar", sudo: true }, bin, "orch", true)).toEqual([
-      "sudo", "-n", "/usr/bin/docker", "exec", "-it", "-u", "modar", "-e", "TERM=xterm-256color", "lane1", "tmux", "attach-session", "-r", "-t", "=orch",
+      "sudo", "-n", "/usr/bin/docker", "exec", "-it", "-u", "modar", "-e", "TERM=xterm-256color", "lane1", "tmux", "-u", "attach-session", "-r", "-t", "=orch",
     ]);
-    expect(listArgv({ kind: "docker", container: "lane1" }, bin)).toEqual(["/usr/bin/docker", "exec", "lane1", "tmux", "list-sessions", "-F", expect.any(String)]);
+    expect(listArgv({ kind: "docker", container: "lane1" }, bin)).toEqual(["/usr/bin/docker", "exec", "lane1", "tmux", "-u", "list-sessions", "-F", expect.any(String)]);
     expect(() => attachArgv({ kind: "local" }, bin, "x; rm -rf /", false)).toThrow();
     expect(sudoersFor("modarai", { kind: "docker", container: "lane1", user: "modar", sudo: true }, "/usr/bin/docker")).toBe(
       "modarai ALL=(root) NOPASSWD: /usr/bin/docker exec -u modar lane1 tmux *\nmodarai ALL=(root) NOPASSWD: /usr/bin/docker exec -it -u modar -e TERM=xterm-256color lane1 tmux *",

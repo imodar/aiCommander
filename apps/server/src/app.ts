@@ -91,7 +91,7 @@ export interface AppDeps {
   /** Where this machine's ssh key and known_hosts are (tests); default ~/.ssh. */
   sshDir?: string;
   /** Direct mode terminal bridge overrides (tests). */
-  direct?: { binaries?: { tmux?: string; docker?: string; python?: string; sessionClaude?: string }; commanderSocket?: string };
+  direct?: { binaries?: { tmux?: string; docker?: string; python?: string; helperSocket?: string; sessionClaude?: string }; commanderSocket?: string };
 }
 
 export interface AppContext {
@@ -599,7 +599,7 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
       }
       return names;
     },
-    autoDocker: { sudo: (process.env.AICOMMANDER_DIRECT_DOCKER ?? (process.getuid?.() === 0 ? "direct" : "sudo")) === "sudo" },
+    ...(["direct", "sudo", "helper"].includes(process.env.AICOMMANDER_DIRECT_DOCKER ?? "") ? { autoDocker: { mode: process.env.AICOMMANDER_DIRECT_DOCKER as "direct" | "sudo" | "helper" } } : {}),
     ...(process.env.AICOMMANDER_DIRECT_USERS ? { probeUsers: process.env.AICOMMANDER_DIRECT_USERS.split(",").map((u) => u.trim()).filter(Boolean) } : {}),
     channelConfig,
     onEnded: (rec) => channel.forget("commander", rec.name),
