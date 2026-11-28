@@ -43,16 +43,19 @@ function register(server: McpServer, me: MemberView, channel: ChannelService, st
     "list_agents",
     {
       title: "List agents",
-      description: "Who you are in Commander, and the other Claude Code sessions of this project you can message with send_to_agent.",
+      description:
+        "Who you are in Commander, and every agent of this project: the Claude Code sessions you can message with send_to_agent, plus Commander's team (advisor, orchestrator, workers), the project's agent files (.claude/agents) and sessions not connected yet, each with its state and how it is reached.",
       inputSchema: {},
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
     run(async () => {
       const project = await store.getProject(me.projectId as ProjectId);
+      const o = await channel.overview(me);
       return ok({
-        you: me.name,
         project: project ? { id: project.id, name: project.name } : { id: me.projectId },
-        agents: channel.peers(me).map((p) => ({ name: p.name, where: p.source === "commander" ? "started from Commander" : `${p.source}/${p.session}` })),
+        you: o.you,
+        canMessage: o.messageable,
+        otherAgents: o.others,
       });
     }),
   );

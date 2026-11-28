@@ -68,6 +68,7 @@ describe.skipIf(!hasTmux)("agent channel: native sessions talk to Commander and 
     const lab = `aic-chan-${process.pid}-lab`;
     sockets.push(own, lab);
     // An existing session Commander did not start ("orch" in a container, here a local tmux).
+    execFileSync("tmux", ["-L", lab, "new-session", "-d", "-s", "tl", "-x", "80", "-y", "20", "sh"]);
     execFileSync("tmux", ["-L", lab, "new-session", "-d", "-s", "orch", "-x", "200", "-y", "40", "sh", "-c", `while IFS= read -r l; do echo "orch-got[$l]"; done`]);
     try {
       s = await startServer({ config: { workspaceRoots: [path.join(base, "repos")] }, orchestratorDefaults: { claudePath: fake }, direct: { commanderSocket: own } });
@@ -107,7 +108,12 @@ describe.skipIf(!hasTmux)("agent channel: native sessions talk to Commander and 
       const orch = await mcp(url, orchToken);
       const tools = (await orch.listTools()).tools.map((t) => t.name).sort();
       expect(tools).toEqual(["list_agents", "post_note", "read_channel", "read_project_document", "send_to_agent"]);
-      expect(JSON.parse(text(await orch.callTool({ name: "list_agents", arguments: {} }))).data).toMatchObject({ you: "orch", agents: [{ name: "main" }] });
+      const seen = JSON.parse(text(await orch.callTool({ name: "list_agents", arguments: {} }))).data as { you: string; canMessage: Array<{ name: string }>; otherAgents: Array<{ name: string; kind: string; howToReach: string }> };
+      expect(seen).toMatchObject({ you: "orch", canMessage: [{ name: "main" }] });
+      // Commander's team is listed with how it is reached; connected sessions are not listed twice.
+      expect(seen.otherAgents.filter((a) => a.kind === "team").map((a) => a.name)).toEqual(expect.arrayContaining(["advisor", "orchestrator"]));
+      expect(seen.otherAgents.find((a) => a.name === "advisor")?.howToReach).toMatch(/owner chooses/);
+      expect(seen.otherAgents.filter((a) => a.kind === "session")).toEqual([expect.objectContaining({ name: "lab/tl", state: "running, not connected" })]);
 
       // orch -> main: typed into main's session.
       const sent = await orch.callTool({ name: "send_to_agent", arguments: { to: "main", message: "please run the tests" } });

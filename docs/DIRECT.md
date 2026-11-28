@@ -51,7 +51,7 @@ Tools a connected session gets (server name `commander`):
 
 | Tool | |
 |---|---|
-| `list_agents` | who this session is, and the project's other connected sessions |
+| `list_agents` | who this session is, the sessions it can message, and every other agent of the project with its state and how it is reached: Commander's team (advisor, orchestrator, workers: not live sessions, run by Commander on the owner's request), the project's agent files in `.claude/agents` (subagent definitions the session can start with its own Agent tool), and sessions not connected yet |
 | `send_to_agent` | types a message into another session (prefixed `[from <name> via Commander]`), as a paste plus Enter, and logs it |
 | `post_note` | adds a note to the project's shared log without interrupting anyone |
 | `read_channel` | reads the shared log |
