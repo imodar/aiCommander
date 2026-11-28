@@ -1,6 +1,6 @@
 import { type ChildProcess, execFile, spawn } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { readdir } from "node:fs/promises";
 import type { ServerResponse } from "node:http";
 import os from "node:os";
@@ -79,7 +79,7 @@ export interface DirectDeps {
   /** The OS account Commander runs as (for the sudoers hint). */
   account?: string;
   /** sessionClaude: the claude command run inside a session's tmux server (tests use a stand-in). */
-  binaries?: Partial<Omit<TmuxBinaries, "helper">> & { python?: string; helperSocket?: string; sessionClaude?: string };
+  binaries?: Partial<Omit<TmuxBinaries, "helper">> & { python?: string; helperSocket?: string; helperConf?: string; sessionClaude?: string };
   /** tmux socket name for Commander's own sessions (tests use a private one). */
   commanderSocket?: string;
   /** Agent channel: path of an --mcp-config file that connects this session to Commander (a fresh token each launch). */
@@ -91,6 +91,8 @@ export interface DirectDeps {
    * own, so the owner never fills a source form for them.
    */
   linkedContainers?: (projectId: ProjectId) => Promise<Array<{ name: string; explicit: boolean }>>;
+  /** Containers linked by name to other projects: a helper-allowed container stays with its own project. */
+  linkedElsewhere?: (projectId: ProjectId) => Promise<Set<string>>;
   /**
    * How Commander reaches docker for those containers (AICOMMANDER_DIRECT_DOCKER). Unset: directly
    * as root, through the docker helper once its socket exists, else with sudo.
@@ -213,6 +215,7 @@ export class DirectService {
   private readonly bin: TmuxBinaries;
   private readonly python: string;
   private readonly helperSocket: string;
+  private readonly helperConf: string;
   private readonly spawnFn: typeof spawn;
   private readonly maxBridges: number;
   /** Sources found in the project's linked containers, per project (refreshed every minute). */
@@ -223,6 +226,7 @@ export class DirectService {
     this.python = findPython(deps.binaries?.python);
     const account = deps.account ?? os.userInfo().username;
     this.helperSocket = deps.binaries?.helperSocket ?? process.env.AICOMMANDER_DOCKER_HELPER_SOCKET ?? `/run/aicommander-docker-${account}.sock`;
+    this.helperConf = deps.binaries?.helperConf ?? process.env.AICOMMANDER_DOCKER_HELPER_CONF ?? `/etc/aicommander/docker-${account}.conf`;
     this.bin = {
       tmux: deps.binaries?.tmux ?? process.env.AICOMMANDER_TMUX ?? "tmux",
       docker: deps.binaries?.docker ?? process.env.AICOMMANDER_DOCKER ?? "/usr/bin/docker",
@@ -334,42 +338,83 @@ export class DirectService {
     else this.auto.clear();
   }
 
+  /**
+   * The containers root allowed through the docker helper (its root-owned config, readable by all),
+   * each with the users allowed there ("*" = any). Null when there is no config to read.
+   */
+  private helperAllowed(): Map<string, Set<string>> | null {
+    let text: string;
+    try {
+      text = readFileSync(this.helperConf, "utf8");
+    } catch {
+      return null;
+    }
+    const out = new Map<string, Set<string>>();
+    for (const raw of text.split("\n")) {
+      const f = raw.split("#", 1)[0]!.trim().split(/\s+/);
+      if (f[0] !== "container" || (f.length !== 2 && f.length !== 3) || !CONTAINER_NAME.test(f[1]!)) continue;
+      if (!out.has(f[1]!)) out.set(f[1]!, new Set());
+      out.get(f[1]!)!.add(f[2] ?? "*");
+    }
+    return out;
+  }
+
   private async findAutoSources(projectId: ProjectId): Promise<TmuxSource[]> {
     const linked = await this.deps.linkedContainers!(projectId).catch(() => [] as Array<{ name: string; explicit: boolean }>);
     const explicit = new Set(linked.filter((l) => l.explicit).map((l) => l.name));
-    const names = [...new Set(linked.map((l) => l.name))].filter((n) => CONTAINER_NAME.test(n)).slice(0, 30);
-    const configured = new Set(this.sources.filter((s) => s.kind === "docker" && (!s.projectId || s.projectId === projectId)).map((s) => s.container));
-    const users = ["", ...(this.deps.probeUsers ?? ["1000", "1001", "1002"])];
+    const linkedNames = new Set(linked.map((l) => l.name));
     const mode = this.deps.autoDocker?.mode ?? (process.getuid?.() === 0 ? "direct" : existsSync(this.helperSocket) ? "helper" : "sudo");
+    // Through the helper, only what root allowed can be read: those containers are searched first
+    // (every project sees them unless another project linked them by name); nothing else is probed.
+    const allowed = mode === "helper" ? (this.helperAllowed() ?? new Map<string, Set<string>>()) : null;
+    const elsewhere = allowed ? await (this.deps.linkedElsewhere?.(projectId) ?? Promise.resolve(new Set<string>())).catch(() => new Set<string>()) : new Set<string>();
+    const order: string[] = [];
+    const add = (n: string) => {
+      if (CONTAINER_NAME.test(n) && !order.includes(n)) order.push(n);
+    };
+    for (const n of allowed?.keys() ?? []) if (linkedNames.has(n) || !elsewhere.has(n)) add(n);
+    for (const l of linked) if (l.explicit) add(l.name);
+    let members = 0;
+    for (const l of linked) if (!l.explicit && !order.includes(l.name) && members++ < 30) add(l.name);
+    const mine = this.sources.filter((s) => s.kind === "docker" && (!s.projectId || s.projectId === projectId));
+    const configured = new Set(mine.map((s) => `${s.container}|${s.user ?? ""}`));
+    const defaultUsers = ["", ...(this.deps.probeUsers ?? ["1000", "1001", "1002", "1003"])];
     const perContainer = await Promise.all(
-      names
-        .filter((c) => !configured.has(c))
-        .map(async (container): Promise<TmuxSource[]> => {
-          const mk = (user: string): TmuxSource => ({
-            id: autoId(container, user),
-            label: user ? `${container} (user ${user})` : container,
-            kind: "docker",
-            container,
-            ...(user ? { user } : {}),
-            ...(mode === "sudo" ? { sudo: true } : mode === "helper" ? { helper: true } : {}),
-            projectId,
-          });
-          const first = await this.tmuxSessions(this.effective(mk("")));
-          if ("error" in first) {
-            // Not on this server (another host's container): nothing to show here.
-            if (/no such container|not running|is paused/i.test(first.error)) return [];
-            // Only a container the owner linked by name is worth a fix; the members of a linked
-            // stack (CI runs, databases) that cannot be read are left out instead of listed.
-            return explicit.has(container) || !looksThrowaway(container) ? [mk("")] : [];
-          }
-          const found: TmuxSource[] = first.sessions.length ? [mk("")] : [];
-          for (const u of users.slice(1)) {
-            const r = await this.tmuxSessions(this.effective(mk(u)));
-            if ("sessions" in r && r.sessions.length) found.push(mk(u));
-          }
-          // A stack member without tmux sessions is not shown; a container linked by name always is.
-          return found.length ? found : explicit.has(container) ? [mk("")] : [];
-        }),
+      order.map(async (container): Promise<TmuxSource[]> => {
+        const mk = (user: string): TmuxSource => ({
+          id: autoId(container, user),
+          label: user ? `${container} (user ${user})` : container,
+          kind: "docker",
+          container,
+          ...(user ? { user } : {}),
+          ...(mode === "sudo" ? { sudo: true } : mode === "helper" ? { helper: true } : {}),
+          projectId,
+        });
+        const allowedUsers = allowed?.get(container);
+        if (allowed && !allowedUsers) {
+          // Not allowed through the helper: never probed. A container the owner linked by name
+          // (not a CI run) is shown once so the single root command can include it.
+          return explicit.has(container) && !looksThrowaway(container) ? [mk("")] : [];
+        }
+        const users = (allowedUsers && !allowedUsers.has("*") ? [...allowedUsers] : defaultUsers).filter((u) => !configured.has(`${container}|${u}`));
+        if (!users.length) return [];
+        const keep = explicit.has(container) || !!allowedUsers;
+        const first = await this.tmuxSessions(this.effective(mk(users[0]!)));
+        if ("error" in first) {
+          // Not on this server (another host's container): nothing to show here.
+          if (/no such container|not running|is paused/i.test(first.error)) return [];
+          return keep && !looksThrowaway(container) ? [mk(users[0]!)] : [];
+        }
+        const found: TmuxSource[] = first.sessions.length ? [mk(users[0]!)] : [];
+        for (const u of users.slice(1)) {
+          const r = await this.tmuxSessions(this.effective(mk(u)));
+          if ("sessions" in r && r.sessions.length) found.push(mk(u));
+        }
+        if (found.length) return found;
+        // Searched and empty: a container linked by name or allowed by root is still listed (as
+        // "no sessions yet"), unless a configured source already shows it; stack members are not.
+        return keep && !mine.some((s) => s.container === container) ? [mk(users[0]!)] : [];
+      }),
     );
     return perContainer.flat();
   }
@@ -419,8 +464,10 @@ export class DirectService {
     const auto = await this.autoSources(projectId);
     const others = await Promise.all(
       [...this.sources.filter((s) => !s.projectId || s.projectId === projectId), ...auto]
-        .map(async (s): Promise<SourceView> => {
+        .map(async (s): Promise<SourceView | null> => {
           const r = await this.tmuxSessions(this.effective(s));
+          // A saved source for a CI run's container that the helper refuses is noise, not a task.
+          if ("error" in r && s.container && looksThrowaway(s.container) && /not allowed/i.test(r.error)) return null;
           const fix = "error" in r ? this.fixFor(s, r.error) : null;
           const hint = fix ? null : sudoersFor(this.deps.account ?? os.userInfo().username, this.effective(s), this.bin.docker);
           const setup = fix ?? helperSetupFor(this.effective(s), HELPER_SETUP);
@@ -437,7 +484,7 @@ export class DirectService {
           };
         }),
     );
-    return { sources: [commander, ...others], paused: this.deps.paused() };
+    return { sources: [commander, ...others.filter((x): x is SourceView => x !== null)], paused: this.deps.paused() };
   }
 
   /** The last lines a session's pane shows (read-only; never types anything). */

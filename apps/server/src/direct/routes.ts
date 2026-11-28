@@ -105,6 +105,7 @@ export function registerDirect(
         if (c && !c.reason) channel = { state: "connecting" };
         else if (c?.reason && Date.now() - c.at < RETRY_MS) channel = { state: "manual", reason: c.reason, button: true };
         else if (ch.autoConnect === false) channel = { state: "manual", reason: "Automatic connection is off on this server.", button: true };
+        else if (ch.channel.heldElsewhere(pid, s.source, s.name)) channel = { state: "manual", reason: "It is connected to another project's agent channel. Connect moves it to this project.", button: true };
         else if (shared) channel = { state: "manual", reason: `It runs in the same folder as ${shared.name}, which holds the channel there. Start it in its own folder (a worktree) and it connects by itself.`, button: false };
         else if (!url) channel = { state: "manual", reason: "This server has no public https address for the container to reach (AICOMMANDER_ALLOWED_ORIGINS).", button: true };
         else if (direct.paused()) channel = { state: "manual", reason: "AI actions are paused.", button: false };

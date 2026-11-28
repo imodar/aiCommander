@@ -186,4 +186,62 @@ describe.skipIf(!canRun)("docker helper: reaches tmux in an allowed container, r
     expect(live.fix).toMatchObject({ sources: ["glm1"], command: expect.stringMatching(/^bash \S+docker-access\.sh glm1$/) });
     await rm(dir, { recursive: true, force: true });
   }, 40_000);
+
+  it("finds sessions in the containers root allowed, under any login user, and never probes or lists the others", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "aic-dh2-"));
+    const lab = `aic-dh2-${process.pid}`;
+    const own = `aic-dh2-own-${process.pid}`;
+    sockets.push(`${lab}-1000`, `${lab}-root`, own);
+    // Stand-in docker: one tmux server per container user (root by default), like real containers.
+    const fake = path.join(dir, "docker");
+    const log = path.join(dir, "docker.log");
+    await writeFile(
+      fake,
+      `#!/bin/sh\necho "$*" >> ${log}\n[ "$1" = exec ] && shift\nu=root\nwhile [ $# -gt 0 ]; do case "$1" in -it) shift;; -u) u="$2"; shift 2;; -e) shift 2;; *) break;; esac; done\nshift 2\n[ "$1" = -u ] && shift\n[ "$1" = -L ] && shift 2\nexec tmux -L ${lab}-$u "$@"\n`,
+    );
+    await chmod(fake, 0o755);
+    const conf = path.join(dir, "helper.conf");
+    await writeFile(conf, `account root\ndocker ${fake}\nchannel https://ai.example/agent-channel/mcp\ncontainer lane1\n`);
+    await chmod(conf, 0o644);
+    const sockPath = path.join(dir, "helper.sock");
+    listener = net.createServer({ pauseOnConnect: true }, (c) => {
+      const p = spawn("python3", [HELPER, conf], { stdio: [c, "ignore", "inherit"] });
+      procs.push(p);
+      p.on("exit", () => c.destroy());
+    });
+    await new Promise<void>((r) => listener!.listen(sockPath, r));
+    // orch runs as uid 1000 inside lane1; the container's default user has no tmux server.
+    execFileSync("tmux", ["-L", `${lab}-1000`, "new-session", "-d", "-s", "orch", "-x", "120", "-y", "30", "sh", "-c", "echo Claude Code; sleep 60"]);
+    // These tests run as root, where Commander would use docker directly: force the helper path.
+    process.env.AICOMMANDER_DIRECT_DOCKER = "helper";
+    try {
+      s = await startServer({ direct: { commanderSocket: own, binaries: { helperSocket: sockPath, helperConf: conf } } });
+    } finally {
+      delete process.env.AICOMMANDER_DIRECT_DOCKER;
+    }
+    const b = await login(s.app);
+    const p = await createProject(s.app, b, "plus");
+    // lane1 itself is not linked; the project links CI containers by name and glm1 (not allowed yet).
+    const links = ["pi-ci-1-1795808612", "pi-ci-1-1795808612-pg", "glm1"].map((name) => ({ source: "bridge:local", kind: "container", name }));
+    expect((await s.app.inject({ method: "PUT", url: `/api/projects/${p.id}/containers`, headers: b.headers(), payload: { links } })).statusCode).toBe(200);
+    const live = async (pid: string) =>
+      (await s!.app.inject({ method: "GET", url: `/api/direct/projects/${pid}/live`, headers: b.headers() })).json() as {
+        sources: Array<{ id: string; label: string; state: string }>;
+        sessions: Array<{ source: string; name: string }>;
+        fix: { command: string; sources: string[] } | null;
+      };
+    const v = await live(p.id);
+    expect(v.sessions.filter((x) => x.source !== "commander").map((x) => `${x.source}/${x.name}`)).toEqual(["auto-lane1-1000/orch"]);
+    expect(v.sources.map((x) => x.label).filter((l) => /pi-ci/.test(l))).toEqual([]);
+    expect(v.fix).toMatchObject({ sources: ["glm1"], command: expect.stringMatching(/^bash \S+docker-access\.sh glm1$/) });
+    // Nothing but lane1 ever reached docker.
+    const calls = (await import("node:fs")).readFileSync(log, "utf8");
+    expect(calls).not.toMatch(/pi-ci|glm1/);
+    // Once another project links lane1 by name, it belongs there.
+    const q = await createProject(s.app, b, "other");
+    await s.app.inject({ method: "PUT", url: `/api/projects/${q.id}/containers`, headers: b.headers(), payload: { links: [{ source: "bridge:local", kind: "container", name: "lane1" }] } });
+    expect((await live(q.id)).sessions.map((x) => x.name)).toEqual(["orch"]);
+    expect((await live(p.id)).sessions.filter((x) => x.source !== "commander")).toEqual([]);
+    await rm(dir, { recursive: true, force: true });
+  }, 40_000);
 });
