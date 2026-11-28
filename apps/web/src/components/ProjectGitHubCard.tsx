@@ -147,7 +147,7 @@ export function ProjectGitHubCard({ projectId, autoEdit, onSaved }: { projectId:
                 <a className="font-mono text-primary hover:underline" href={`https://github.com/${eff.repo}`} target="_blank" rel="noreferrer noopener">
                   {eff.repo}
                 </a>
-                <Badge tone={eff.from === "binding" ? "success" : "neutral"}>{eff.from === "binding" ? "chosen for this project" : "from the project's git source"}</Badge>
+                <Badge tone={eff.from === "binding" ? "success" : "neutral"}>{eff.from === "binding" ? "chosen for this project" : eff.from === "folder" ? "from the work folder's origin" : "from the project's git source"}</Badge>
               </div>
               <div className="flex items-center gap-gutter-xs text-on-surface-variant flex-wrap">
                 <Icon name="key" size={16} /> Account: {eff.account.label}

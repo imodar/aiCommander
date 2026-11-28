@@ -99,7 +99,8 @@ export const ProjectGitHubBindingView = z.strictObject({
   effective: z
     .strictObject({
       repo: GitHubRepoName,
-      from: z.enum(["binding", "git-source"]),
+      /** binding: chosen in the project; git-source: the project's git source; folder: the origin of its work folder. */
+      from: z.enum(["binding", "git-source", "folder"]),
       account: z.strictObject({ id: z.string().nullable(), label: z.string(), missing: z.boolean() }),
     })
     .nullable(),

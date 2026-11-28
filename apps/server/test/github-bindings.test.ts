@@ -139,3 +139,22 @@ describe("per-project GitHub binding", () => {
     expect(audit.filter((e) => e.type === "github.binding_changed").map((e) => e.detail)).toEqual(["org-b/site via " + t.beta, "binding removed"]);
   });
 });
+
+import { githubRepoFromUrl } from "../src/github/bindings";
+import { looksThrowaway } from "../src/direct/service";
+
+describe("repository from a work folder's origin", () => {
+  it("reads owner/name from github.com remotes only", () => {
+    expect(githubRepoFromUrl("git@github.com:imodar/plusINTRANET.git")).toBe("imodar/plusINTRANET");
+    expect(githubRepoFromUrl("https://github.com/imodar/plusINTRANET")).toBe("imodar/plusINTRANET");
+    expect(githubRepoFromUrl("https://x-access-token:abc@github.com/imodar/plusINTRANET.git")).toBe("imodar/plusINTRANET");
+    expect(githubRepoFromUrl("ssh://git@github.com/imodar/aiCommander.git")).toBe("imodar/aiCommander");
+    expect(githubRepoFromUrl("https://gitlab.com/a/b.git")).toBeNull();
+    expect(githubRepoFromUrl("")).toBeNull();
+  });
+  it("treats run-stamped containers as throwaway", () => {
+    expect(looksThrowaway("pi-ci-10-1795809389-pg")).toBe(true);
+    expect(looksThrowaway("lane1")).toBe(false);
+    expect(looksThrowaway("glm1")).toBe(false);
+  });
+});

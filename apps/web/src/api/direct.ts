@@ -112,6 +112,8 @@ export interface LiveSession {
 
 export interface LiveView {
   paused: boolean;
+  /** One root command that lets Commander reach every source it cannot reach yet. */
+  fix: { command: string; sources: string[] } | null;
   sources: Array<Omit<SourceView, "sessions"> & { setup?: string }>;
   sessions: LiveSession[];
   channel: Array<{ id: string; from: string; to: string[]; at: string; text: string }>;

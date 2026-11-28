@@ -198,3 +198,9 @@ that share a folder share local scope, so only one of them (orch first) is conne
 
 `docker exec` passes no LANG into the container, so Commander runs `tmux -u` there; without it tmux
 printed `_` for the tab separators and no session was ever listed.
+
+A source saved with sudo goes through the docker helper by itself once the helper is installed.
+Containers the owner linked by name are always shown; members of a linked stack and labelled
+containers only when they run tmux sessions (or, when they cannot be read, unless their name carries
+a run stamp, as CI containers do). Everything Commander cannot read yet is fixed by one root command
+on the project screen.
