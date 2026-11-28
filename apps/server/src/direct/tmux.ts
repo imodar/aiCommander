@@ -99,10 +99,23 @@ export interface TmuxSession {
   claude: boolean;
 }
 
+/**
+ * The tab separators as tmux printed them. A tmux that does not treat the client as UTF-8 (docker
+ * exec passes no LANG; some versions ignore -u for -F output) prints them as "_" or escapes them as
+ * "\\011". The name, the two numbers and the absolute path keep the fields apart.
+ */
+function tabbed(line: string): string {
+  if (line.includes("\t")) return line;
+  if (line.includes("\\011")) return line.split("\\011").join("\t");
+  const m = /^(.+?)_(\d+)_(\d{9,})_(.*?)_(\/.*)$/.exec(line);
+  return m ? [m[1], m[2], m[3], m[4], m[5]].join("\t") : line;
+}
+
 export function parseList(stdout: string): TmuxSession[] {
   const out: TmuxSession[] = [];
-  for (const line of stdout.split("\n")) {
-    if (!line.trim()) continue;
+  for (const raw of stdout.split("\n")) {
+    if (!raw.trim()) continue;
+    const line = tabbed(raw);
     const [name = "", attached = "0", created = "", command = "", ...rest] = line.split("\t");
     if (!NAME.test(name)) continue;
     const secs = Number(created);

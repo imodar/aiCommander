@@ -230,8 +230,17 @@ describe.skipIf(!canRun)("docker helper: reaches tmux in an allowed container, r
         sessions: Array<{ source: string; name: string }>;
         fix: { command: string; sources: string[] } | null;
       };
+    // A source saved earlier that looks in the wrong place (another socket) does not hide the search.
+    const saved = await s.app.inject({
+      method: "PUT",
+      url: "/api/direct/sources",
+      headers: b.headers(),
+      payload: { sources: [{ id: "lane1", label: "lane1", kind: "docker", container: "lane1", socket: "elsewhere", sudo: true }] },
+    });
+    expect(saved.statusCode).toBe(200);
     const v = await live(p.id);
     expect(v.sessions.filter((x) => x.source !== "commander").map((x) => `${x.source}/${x.name}`)).toEqual(["auto-lane1-1000/orch"]);
+    expect(v.sources.map((x) => x.id)).not.toContain("lane1");
     expect(v.sources.map((x) => x.label).filter((l) => /pi-ci/.test(l))).toEqual([]);
     expect(v.fix).toMatchObject({ sources: ["glm1"], command: expect.stringMatching(/^bash \S+docker-access\.sh glm1$/) });
     // Nothing but lane1 ever reached docker.

@@ -377,7 +377,6 @@ export class DirectService {
     let members = 0;
     for (const l of linked) if (!l.explicit && !order.includes(l.name) && members++ < 30) add(l.name);
     const mine = this.sources.filter((s) => s.kind === "docker" && (!s.projectId || s.projectId === projectId));
-    const configured = new Set(mine.map((s) => `${s.container}|${s.user ?? ""}`));
     const defaultUsers = ["", ...(this.deps.probeUsers ?? ["1000", "1001", "1002", "1003"])];
     const perContainer = await Promise.all(
       order.map(async (container): Promise<TmuxSource[]> => {
@@ -396,7 +395,7 @@ export class DirectService {
           // (not a CI run) is shown once so the single root command can include it.
           return explicit.has(container) && !looksThrowaway(container) ? [mk("")] : [];
         }
-        const users = (allowedUsers && !allowedUsers.has("*") ? [...allowedUsers] : defaultUsers).filter((u) => !configured.has(`${container}|${u}`));
+        const users = (allowedUsers && !allowedUsers.has("*") ? [...allowedUsers] : defaultUsers);
         if (!users.length) return [];
         const keep = explicit.has(container) || !!allowedUsers;
         const first = await this.tmuxSessions(this.effective(mk(users[0]!)));
@@ -412,7 +411,7 @@ export class DirectService {
         }
         if (found.length) return found;
         // Searched and empty: a container linked by name or allowed by root is still listed (as
-        // "no sessions yet"), unless a configured source already shows it; stack members are not.
+        // "no sessions yet"), unless a saved source already names it; stack members are not.
         return keep && !mine.some((s) => s.container === container) ? [mk(users[0]!)] : [];
       }),
     );
@@ -484,7 +483,26 @@ export class DirectService {
           };
         }),
     );
-    return { sources: [commander, ...others.filter((x): x is SourceView => x !== null)], paused: this.deps.paused() };
+    // A saved source and the search can both cover a container (a saved source may name another
+    // user or socket and see nothing). Where one of them finds sessions, the empty ones and the
+    // search's duplicates of a saved source's sessions are left out.
+    const all = [...this.sources.filter((s) => !s.projectId || s.projectId === projectId), ...auto];
+    const containerOf = new Map(all.map((s) => [s.id, s.kind === "docker" ? (s.container ?? null) : null]));
+    const kept = others.filter((x): x is SourceView => x !== null);
+    const busy = new Set(kept.filter((x) => x.sessions.length).map((x) => containerOf.get(x.id)).filter(Boolean));
+    const savedNames = new Map<string, Set<string>>();
+    for (const x of kept) {
+      const c = containerOf.get(x.id);
+      if (c && !x.id.startsWith("auto-")) for (const t of x.sessions) (savedNames.get(c) ?? savedNames.set(c, new Set()).get(c)!).add(t.name);
+    }
+    const shown = kept.filter((x) => {
+      const c = containerOf.get(x.id);
+      if (!c || x.state !== "ok") return true;
+      if (!x.sessions.length) return !busy.has(c);
+      if (x.id.startsWith("auto-")) return !x.sessions.every((t) => savedNames.get(c)?.has(t.name));
+      return true;
+    });
+    return { sources: [commander, ...shown], paused: this.deps.paused() };
   }
 
   /** The last lines a session's pane shows (read-only; never types anything). */
