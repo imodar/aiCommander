@@ -85,6 +85,10 @@ describe("direct mode: tmux argv", () => {
       { name: "orch", attachedClients: 1, createdAt: "2023-11-14T22:13:20.000Z", command: "claude", path: "/AI/modar/code/plusINTRANET", claude: true },
       { name: "tl", attachedClients: 0, createdAt: "2023-11-14T22:13:21.000Z", command: "bash", path: "/tmp", claude: false },
     ]);
+    // A tmux that does not see a UTF-8 client prints the tabs as "_" or escapes them.
+    const want = [{ name: "orch_2", attachedClients: 1, createdAt: "2023-11-14T22:13:20.000Z", command: "claude", path: "/AI/modar/code/plus_INTRANET", claude: true }];
+    expect(parseList("orch_2_1_1700000000_claude_/AI/modar/code/plus_INTRANET\n")).toEqual(want);
+    expect(parseList("orch_2\\0111\\0111700000000\\011claude\\011/AI/modar/code/plus_INTRANET\n")).toEqual(want);
   });
 });
 
