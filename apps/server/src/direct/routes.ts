@@ -26,9 +26,9 @@ const Start = z.strictObject({ accountId: z.string().max(80).nullable().default(
 const Sources = z.strictObject({ sources: z.array(TmuxSource).max(20) });
 const Connect = z.strictObject({ source: z.string().min(1).max(40), session: z.string().min(1).max(64), name: z.string().min(1).max(40) });
 
-/** The one command that adds the channel to a running Claude Code setup (user scope, for that OS user). */
+/** The one command that adds the channel to one session: local scope, run in that session's own folder (two sessions of one OS user keep their own tokens). */
 export function mcpAddCommand(url: string, token: string): string {
-  return `claude mcp add --scope user --transport http commander ${url} --header "Authorization: Bearer ${token}"`;
+  return `claude mcp add --scope local --transport http commander ${url} --header "Authorization: Bearer ${token}"`;
 }
 
 /**

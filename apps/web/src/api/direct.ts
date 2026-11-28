@@ -20,6 +20,8 @@ export interface SourceView {
   state: "ok" | "error";
   error?: string;
   sudoers?: string;
+  /** docker source through Commander's root helper: the root command that allows it. */
+  setup?: string;
   sessions: TmuxSessionView[];
 }
 
@@ -31,8 +33,11 @@ export interface TmuxSourceConfig {
   user?: string;
   socket?: string;
   sudo?: boolean;
+  helper?: boolean;
   projectId?: string;
   sudoers?: string;
+  /** docker source through Commander's root helper: the root command that allows it. */
+  setup?: string;
 }
 
 export interface AttachResult {
@@ -66,7 +71,7 @@ export const directApi = {
   end: (id: string) => request<void>(`/api/direct/sessions/${seg(id)}`, { method: "DELETE" }),
   sources: () => request<{ sources: TmuxSourceConfig[] }>("/api/direct/sources").then((r) => r.data.sources),
   setSources: (sources: TmuxSourceConfig[]) =>
-    request<{ sources: TmuxSourceConfig[] }>("/api/direct/sources", { method: "PUT", body: { sources: sources.map(({ sudoers: _s, ...rest }) => rest) } }).then((r) => r.data.sources),
+    request<{ sources: TmuxSourceConfig[] }>("/api/direct/sources", { method: "PUT", body: { sources: sources.map(({ sudoers: _s, setup: _p, ...rest }) => rest) } }).then((r) => r.data.sources),
   attach: (body: { source: string; session: string; cols: number; rows: number; readOnly: boolean; projectId: string | null }) =>
     request<AttachResult>("/api/direct/attach", { method: "POST", body }).then((r) => r.data),
   input: (id: string, data: string, message?: string) =>

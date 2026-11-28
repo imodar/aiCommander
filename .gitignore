@@ -5,3 +5,4 @@ coverage/
 secrets/
 deploy/commander.env
 tsconfig.tsbuildinfo
+__pycache__/
