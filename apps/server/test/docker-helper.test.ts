@@ -65,7 +65,7 @@ describe.skipIf(!canRun)("docker helper: reaches tmux in an allowed container, r
     const fake = path.join(dir, "docker");
     await writeFile(
       fake,
-      `#!/bin/sh\n[ "$1" = exec ] && shift\nwhile [ $# -gt 0 ]; do case "$1" in -it) shift;; -u|-e) shift 2;; *) break;; esac; done\nshift 2\n[ "$1" = -L ] && shift 2\nexec tmux -L ${lab} "$@"\n`,
+      `#!/bin/sh\n[ "$1" = exec ] && shift\nwhile [ $# -gt 0 ]; do case "$1" in -it) shift;; -u|-e) shift 2;; *) break;; esac; done\nshift 2\n[ "$1" = -u ] && shift\n[ "$1" = -L ] && shift 2\nexec tmux -L ${lab} "$@"\n`,
     );
     await chmod(fake, 0o755);
     const conf = path.join(dir, "helper.conf");
@@ -153,6 +153,8 @@ describe.skipIf(!canRun)("docker helper: reaches tmux in an allowed container, r
     expect(await run(["lane1", "tmux", "list-sessions", "-F", "#(id)"])).toMatchObject({ code: 126 });
     expect(await run(["lane1", "tmux", "list-sessions", "-F", "#{session_name}"])).toMatchObject({ code: 126 });
     expect((await run(["lane1", "tmux", "list-sessions", "-F", LIST_FORMAT])).out).toMatch(/^orch\t/);
+    expect((await run(["lane1", "tmux", "-u", "-L", "tmux", "list-sessions", "-F", LIST_FORMAT])).out).toMatch(/^orch\t/);
+    expect(await run(["lane1", "tmux", "-u", "-u", "list-sessions", "-F", LIST_FORMAT])).toMatchObject({ code: 126 });
     // set-buffer text always follows "--" and never ends a tmux command with ";".
     expect(await run(["lane1", "tmux", "set-buffer", "-b", "achan-0123456789ab", "x"])).toMatchObject({ code: 126 });
     expect(await run(["lane1", "tmux", "set-buffer", "-b", "achan-0123456789ab", "--", "x;"])).toMatchObject({ code: 126 });
