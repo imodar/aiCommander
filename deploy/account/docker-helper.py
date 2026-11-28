@@ -55,6 +55,7 @@ LIST_FORMAT = "\t".join(["#{session_name}", "#{session_attached}", "#{session_cr
 def connect_command(url, token):
     """The one shell line Commander may run in a session's container: connect it to the agent channel."""
     return (
+        'PATH="$HOME/.local/bin:$PATH"; '  # docker exec has docker's default PATH; the native installer puts claude in ~/.local/bin
         "claude mcp remove --scope local commander >/dev/null 2>&1; "
         "claude mcp add --scope local --transport http commander %s --header 'Authorization: Bearer %s' >/dev/null 2>&1; "
         "tmux set-option -g @achan-ok $?" % (url, token)
@@ -62,7 +63,7 @@ def connect_command(url, token):
 
 
 CONNECT = re.compile(
-    r"^claude mcp remove --scope local commander >/dev/null 2>&1; claude mcp add --scope local --transport http commander (%s) --header 'Authorization: Bearer (%s)' >/dev/null 2>&1; tmux set-option -g @achan-ok \$\?$"
+    r"^PATH=\"\$HOME/\.local/bin:\$PATH\"; claude mcp remove --scope local commander >/dev/null 2>&1; claude mcp add --scope local --transport http commander (%s) --header 'Authorization: Bearer (%s)' >/dev/null 2>&1; tmux set-option -g @achan-ok \$\?$"
     % (CHANNEL_URL, CHANNEL_TOKEN)
 )
 TERM = "xterm-256color"
