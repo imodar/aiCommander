@@ -26,16 +26,37 @@ const Start = z.strictObject({ accountId: z.string().max(80).nullable().default(
 const Sources = z.strictObject({ sources: z.array(TmuxSource).max(20) });
 const Connect = z.strictObject({ source: z.string().min(1).max(40), session: z.string().min(1).max(64), name: z.string().min(1).max(40) });
 
-/** The one command that adds the channel to a running Claude Code setup (user scope, for that OS user). */
-export function mcpAddCommand(url: string, token: string): string {
-  return `claude mcp add --scope user --transport http commander ${url} --header "Authorization: Bearer ${token}"`;
+/**
+ * The one command that adds the channel to a Claude Code setup. Local scope, run in the session's
+ * own folder: two sessions of one OS user (orch and tl) each keep their own token.
+ */
+export function mcpAddCommand(url: string, token: string, folder?: string): string {
+  const add = `claude mcp add --scope local --transport http commander ${url} --header "Authorization: Bearer ${token}"`;
+  return folder ? `cd '${folder.replace(/'/g, `'\\''`)}' && ${add}` : add;
 }
+
+/** How a session on the project screen is connected to the agent channel. */
+export type ChannelState =
+  | { state: "connected"; name: string; restartNeeded: boolean }
+  | { state: "connecting" }
+  | { state: "at-next-start" }
+  | { state: "manual"; reason: string };
 
 /**
  * Direct mode routes. Owner only (admin scope): a terminal is the owner typing into a native
  * session, never a service token. State changes go through the usual cookie + CSRF + Origin checks.
  */
-export function registerDirect(app: FastifyInstance, ctx: AppContext, direct: DirectService, ch: { channel: ChannelService; channelUrls: string[] }): void {
+export function registerDirect(
+  app: FastifyInstance,
+  ctx: AppContext,
+  direct: DirectService,
+  ch: { channel: ChannelService; channelUrls: string[]; autoConnect?: boolean },
+): void {
+  const localUrl = ch.channelUrls[0] ?? null;
+  const publicUrl = ch.channelUrls.find((u) => /^https:\/\//.test(u)) ?? null;
+  /** Sessions Commander is connecting now, or could not connect (and why), by project/source/session. */
+  const connecting = new Map<string, { at: number; reason?: string }>();
+  const RETRY_MS = 10 * 60_000;
   const owner = (req: FastifyRequest) => {
     const p = ctx.requireScope(req, "admin");
     if (p.actor.kind !== "owner") throw new HttpError(403, "forbidden", "terminals are for the owner only");
@@ -54,6 +75,58 @@ export function registerDirect(app: FastifyInstance, ctx: AppContext, direct: Di
   app.get("/api/direct/projects/:pid", async (req) => {
     owner(req);
     return direct.view(await project(req));
+  });
+
+  /**
+   * The project screen: every session with its state and last lines, the agent channel, the work
+   * folder's branches. Claude Code sessions found in the project's sources are connected to the
+   * agent channel in the background (no typing in the session; its tools load at its next start).
+   */
+  app.get("/api/direct/projects/:pid/live", async (req) => {
+    const p = owner(req);
+    const pid = await project(req);
+    const [live, log, branches] = await Promise.all([direct.live(pid), ch.channel.recent(pid, 40).catch(() => []), direct.branches(pid).catch(() => null)]);
+    const members = ch.channel.list(pid);
+    const sessions = live.sessions.map((s) => {
+      const key = `${pid}|${s.source}|${s.name}`;
+      const m = members.find((x) => x.source === s.source && x.session === s.name);
+      let channel: ChannelState;
+      if (m) channel = { state: "connected", name: m.name, restartNeeded: s.sourceKind !== "commander" && !!s.createdAt && m.createdAt > s.createdAt };
+      else if (s.sourceKind === "commander") channel = { state: "at-next-start" };
+      else if (!s.claude) channel = { state: "manual", reason: "Not a Claude Code session." };
+      else {
+        const c = connecting.get(key);
+        const shared = live.sessions.find((o) => o !== s && o.source === s.source && o.path === s.path);
+        const url = s.sourceKind === "docker" ? publicUrl : localUrl;
+        if (c && !c.reason) channel = { state: "connecting" };
+        else if (c?.reason && Date.now() - c.at < RETRY_MS) channel = { state: "manual", reason: c.reason };
+        else if (ch.autoConnect === false) channel = { state: "manual", reason: "Automatic connection is off on this server." };
+        else if (shared) channel = { state: "manual", reason: `It shares its folder with ${shared.name}, so it needs its own connection.` };
+        else if (!url) channel = { state: "manual", reason: "This server has no public https address for the container to reach (AICOMMANDER_ALLOWED_ORIGINS)." };
+        else if (direct.paused()) channel = { state: "manual", reason: "AI actions are paused." };
+        else {
+          channel = { state: "connecting" };
+          connecting.set(key, { at: Date.now() });
+          void (async () => {
+            const taken = new Set(ch.channel.list(pid).map((x) => x.name));
+            const name = !taken.has(s.name) ? s.name : `${s.name}-${s.source}`.slice(0, 40);
+            const r = await ch.channel.connect({ projectId: pid, name, source: s.source, session: s.name });
+            const done = await direct.installChannel(s.source, s.name, s.path, url, r.token);
+            if (!done.ok) {
+              await ch.channel.disconnect(r.member.id).catch(() => {});
+              connecting.set(key, { at: Date.now(), reason: `Could not connect it by itself: ${done.reason}` });
+              return;
+            }
+            connecting.delete(key);
+            await ctx.security
+              .record({ type: "direct.channel_connected", outcome: "succeeded", actor: p.actor, ip: req.ip, projectId: pid, detail: `${name} = ${s.source}/${s.name} (automatic)` })
+              .catch(() => {});
+          })().catch((e: unknown) => connecting.set(key, { at: Date.now(), reason: e instanceof Error ? e.message : String(e) }));
+        }
+      }
+      return { ...s, channel };
+    });
+    return { paused: live.paused, sources: live.sources.map(({ sessions: _s, ...rest }) => rest), sessions, channel: log, branches };
   });
 
   app.post("/api/direct/projects/:pid/sessions", async (req, reply) => {
@@ -142,14 +215,16 @@ export function registerDirect(app: FastifyInstance, ctx: AppContext, direct: Di
     const p = owner(req);
     const pid = await project(req);
     const body = Connect.parse(req.body);
-    if (!direct.listSources().some((s) => s.id === body.source && (!s.projectId || s.projectId === pid))) {
+    if (!direct.hasSource(body.source, pid)) {
       throw new HttpError(400, "invalid_input", "connect a session from one of this project's session sources (Commander's own sessions are connected when they start)");
     }
     const r = await ch.channel.connect({ projectId: pid, ...body });
     await ctx.security
       .record({ type: "direct.channel_connected", outcome: "succeeded", actor: p.actor, ip: req.ip, projectId: pid, detail: `${body.name} = ${body.source}/${body.session}` })
       .catch((err: unknown) => req.log.error({ err }, "security log write failed"));
-    return reply.status(201).send({ member: r.member, token: r.token, commands: ch.channelUrls.map((u) => ({ url: u, command: mcpAddCommand(u, r.token) })) });
+    const folder = (await direct.live(pid).catch(() => null))?.sessions.find((x) => x.source === body.source && x.name === body.session)?.path;
+    const urls = direct.sourceInfo(body.source)?.kind === "docker" && publicUrl ? [publicUrl, ...ch.channelUrls.filter((u) => u !== publicUrl)] : ch.channelUrls;
+    return reply.status(201).send({ member: r.member, token: r.token, commands: urls.map((u) => ({ url: u, command: mcpAddCommand(u, r.token, folder) })) });
   });
 
   app.delete("/api/direct/channel/:id", async (req, reply) => {

@@ -77,13 +77,23 @@ export interface DirectDeps {
   paused: () => boolean;
   /** The OS account Commander runs as (for the sudoers hint). */
   account?: string;
-  binaries?: Partial<TmuxBinaries> & { python?: string };
+  /** sessionClaude: the claude command run inside a session's tmux server (tests use a stand-in). */
+  binaries?: Partial<TmuxBinaries> & { python?: string; sessionClaude?: string };
   /** tmux socket name for Commander's own sessions (tests use a private one). */
   commanderSocket?: string;
   /** Agent channel: path of an --mcp-config file that connects this session to Commander (a fresh token each launch). */
   channelConfig?: (rec: DirectSession) => Promise<string | null>;
   /** Called after a Commander-started session was ended (its channel token is revoked). */
   onEnded?: (rec: DirectSession) => Promise<void>;
+  /**
+   * Containers linked to the project (Project setup). Each one is searched for tmux sessions on its
+   * own, so the owner never fills a source form for them.
+   */
+  linkedContainers?: (projectId: ProjectId) => Promise<string[]>;
+  /** How Commander reaches docker for those containers (AICOMMANDER_DIRECT_DOCKER: direct or sudo). */
+  autoDocker?: { sudo?: boolean };
+  /** Users tried inside a linked container besides its default one (uids or names). */
+  probeUsers?: string[];
   /** Overridable for tests. */
   spawnFn?: typeof spawn;
   maxBridges?: number;
@@ -100,6 +110,48 @@ export interface SourceView {
   sudoers?: string;
   sessions: Array<TmuxSession & { direct?: DirectSessionView }>;
 }
+
+/** One session on the project screen: where it runs, what it is doing, its last lines of output. */
+export interface LiveSession {
+  source: string;
+  sourceLabel: string;
+  sourceKind: SourceView["kind"];
+  name: string;
+  title: string;
+  claude: boolean;
+  command: string;
+  path: string;
+  running: boolean;
+  /** working = Claude Code is busy; waiting = it asks the owner something; idle = ready for input. */
+  state: "working" | "waiting" | "idle" | "stopped" | "unknown";
+  attachedClients: number;
+  createdAt: string | null;
+  /** Last lines of the pane, plain text (null = could not be read). */
+  preview: string[] | null;
+  direct?: DirectSessionView;
+}
+
+/** What a Claude Code pane shows right now, from its last lines. Pure, for tests. */
+export function paneState(lines: string[] | null, running: boolean): LiveSession["state"] {
+  if (!running) return "stopped";
+  if (!lines) return "unknown";
+  const tail = lines.slice(-25).join("\n");
+  if (/esc to interrupt|ctrl\+c to interrupt/i.test(tail)) return "working";
+  if (/Do you want to|Would you like to|\(y\/n\)|❯\s*1\.\s|Yes, and don't ask again|Press Enter to continue/i.test(tail)) return "waiting";
+  return "idle";
+}
+
+/** Plain text of a captured pane: no trailing blank lines, long lines cut. */
+export function previewLines(captured: string, keep = 14): string[] {
+  const lines = captured.replace(/\r/g, "").split("\n").map((l) => l.replace(/\s+$/, "").slice(0, 240));
+  while (lines.length && !lines[lines.length - 1]) lines.pop();
+  return lines.slice(-keep);
+}
+
+const CONTAINER_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
+const autoId = (container: string, user: string) =>
+  `auto-${container.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/-+$/, "").slice(0, 24)}${user ? `-${user.toLowerCase().replace(/[^a-z0-9]+/g, "").slice(0, 8)}` : ""}`.replace(/-+$/, "");
+const AUTO_TTL_MS = 60_000;
 
 export interface DirectSessionView {
   id: string;
@@ -146,6 +198,9 @@ export class DirectService {
   private readonly python: string;
   private readonly spawnFn: typeof spawn;
   private readonly maxBridges: number;
+  /** Sources found in the project's linked containers, per project (refreshed every minute). */
+  private readonly auto = new Map<string, { at: number; sources: TmuxSource[]; pending?: Promise<TmuxSource[]> }>();
+  private readonly autoById = new Map<string, TmuxSource>();
 
   private constructor(private readonly deps: DirectDeps) {
     this.bin = { tmux: deps.binaries?.tmux ?? process.env.AICOMMANDER_TMUX ?? "tmux", docker: deps.binaries?.docker ?? process.env.AICOMMANDER_DOCKER ?? "/usr/bin/docker" };
@@ -190,7 +245,81 @@ export class DirectService {
 
   private sourceById(id: string): Pick<TmuxSource, "kind" | "container" | "user" | "socket" | "sudo"> | null {
     if (id === COMMANDER_SOURCE_ID) return this.commanderSource();
-    return this.sources.find((s) => s.id === id) ?? null;
+    return this.sources.find((s) => s.id === id) ?? this.autoById.get(id) ?? null;
+  }
+
+  /** A source this project may use: its own or shared configured sources, or one found in its containers. */
+  hasSource(id: string, projectId: string): boolean {
+    if (this.sources.some((s) => s.id === id && (!s.projectId || s.projectId === projectId))) return true;
+    return (this.auto.get(projectId)?.sources ?? []).some((s) => s.id === id);
+  }
+
+  sourceInfo(id: string): { kind: "commander" | "local" | "docker" } | null {
+    if (id === COMMANDER_SOURCE_ID) return { kind: "commander" };
+    const s = this.sources.find((x) => x.id === id) ?? this.autoById.get(id);
+    return s ? { kind: s.kind } : null;
+  }
+
+  /**
+   * The project's linked containers, each searched for tmux servers: its default user first, then
+   * the usual login uids. A container that is not on this server is left out silently; one that
+   * cannot be reached is shown with the reason.
+   */
+  private async autoSources(projectId: ProjectId): Promise<TmuxSource[]> {
+    if (!this.deps.linkedContainers) return [];
+    const hit = this.auto.get(projectId);
+    if (hit && (Date.now() - hit.at < AUTO_TTL_MS || hit.pending)) return hit.pending ?? hit.sources;
+    const pending = this.findAutoSources(projectId);
+    this.auto.set(projectId, { at: hit?.at ?? 0, sources: hit?.sources ?? [], pending });
+    try {
+      const sources = await pending;
+      this.auto.set(projectId, { at: Date.now(), sources });
+      for (const s of sources) this.autoById.set(s.id, s);
+      return sources;
+    } catch {
+      this.auto.set(projectId, { at: Date.now(), sources: hit?.sources ?? [] });
+      return hit?.sources ?? [];
+    }
+  }
+
+  /** Forget what was found, so the next view searches the containers again (after a link change). */
+  refreshAuto(projectId?: string): void {
+    if (projectId) this.auto.delete(projectId);
+    else this.auto.clear();
+  }
+
+  private async findAutoSources(projectId: ProjectId): Promise<TmuxSource[]> {
+    const names = [...new Set(await this.deps.linkedContainers!(projectId).catch(() => [] as string[]))].filter((n) => CONTAINER_NAME.test(n)).slice(0, 10);
+    const configured = new Set(this.sources.filter((s) => s.kind === "docker" && (!s.projectId || s.projectId === projectId)).map((s) => s.container));
+    const users = ["", ...(this.deps.probeUsers ?? ["1000", "1001", "1002"])];
+    const perContainer = await Promise.all(
+      names
+        .filter((c) => !configured.has(c))
+        .map(async (container): Promise<TmuxSource[]> => {
+          const mk = (user: string): TmuxSource => ({
+            id: autoId(container, user),
+            label: user ? `${container} (user ${user})` : container,
+            kind: "docker",
+            container,
+            ...(user ? { user } : {}),
+            ...(this.deps.autoDocker?.sudo ? { sudo: true } : {}),
+            projectId,
+          });
+          const first = await this.tmuxSessions(mk(""));
+          if ("error" in first) {
+            // Not on this server (another host's container): nothing to show here.
+            if (/no such container|not running|is paused/i.test(first.error)) return [];
+            return [mk("")];
+          }
+          const found: TmuxSource[] = first.sessions.length ? [mk("")] : [];
+          for (const u of users.slice(1)) {
+            const r = await this.tmuxSessions(mk(u));
+            if ("sessions" in r && r.sessions.length) found.push(mk(u));
+          }
+          return found.length ? found : [mk("")];
+        }),
+    );
+    return perContainer.flat();
   }
 
   // ---- listing ---------------------------------------------------------------
@@ -235,9 +364,9 @@ export class DirectService {
         }),
       ),
     };
+    const auto = await this.autoSources(projectId);
     const others = await Promise.all(
-      this.sources
-        .filter((s) => !s.projectId || s.projectId === projectId)
+      [...this.sources.filter((s) => !s.projectId || s.projectId === projectId), ...auto]
         .map(async (s): Promise<SourceView> => {
           const r = await this.tmuxSessions(s);
           const hint = sudoersFor(this.deps.account ?? os.userInfo().username, s, this.bin.docker);
@@ -254,6 +383,109 @@ export class DirectService {
         }),
     );
     return { sources: [commander, ...others], paused: this.deps.paused() };
+  }
+
+  /** The last lines a session's pane shows (read-only; never types anything). */
+  async capture(source: string, session: string, lines = 60): Promise<string[] | null> {
+    const src = this.sourceById(source);
+    if (!src || !NAME.test(session)) return null;
+    const r = await this.run(tmuxArgv(src, this.bin, ["capture-pane", "-p", "-J", "-t", `=${session}:`, "-S", `-${Math.max(1, Math.min(200, lines))}`]), 5000);
+    return r.code === 0 ? previewLines(r.stdout) : null;
+  }
+
+  /** Every session of the project with what it is doing now, for the project screen. */
+  async live(projectId: ProjectId): Promise<{ sources: SourceView[]; sessions: LiveSession[]; paused: boolean }> {
+    const v = await this.view(projectId);
+    const rows: LiveSession[] = [];
+    for (const src of v.sources) {
+      if (src.state !== "ok") continue;
+      for (const t of src.sessions) {
+        const running = t.direct ? t.direct.running : true;
+        rows.push({
+          source: src.id,
+          sourceLabel: src.label,
+          sourceKind: src.kind,
+          name: t.name,
+          title: t.direct?.title ?? t.name,
+          claude: t.claude,
+          command: t.command,
+          path: t.path,
+          running,
+          state: running ? "unknown" : "stopped",
+          attachedClients: t.attachedClients,
+          createdAt: t.createdAt,
+          preview: null,
+          ...(t.direct ? { direct: t.direct } : {}),
+        });
+      }
+    }
+    // A few panes at a time: each one is a tmux (or docker exec) call.
+    let next = 0;
+    const worker = async () => {
+      while (next < rows.length) {
+        const row = rows[next++]!;
+        if (!row.running) continue;
+        row.preview = await this.capture(row.source, row.name).catch(() => null);
+        row.state = paneState(row.preview, row.running);
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(6, rows.length) }, worker));
+    return { sources: v.sources, sessions: rows, paused: v.paused };
+  }
+
+  /**
+   * Adds the agent channel to a session that Commander did not start, inside its own tmux server:
+   * a background window runs `claude mcp add` (local scope, the session's folder) as the session's
+   * own user, then closes. Nothing is typed into the session itself. Tools load at its next start.
+   */
+  async installChannel(source: string, session: string, folder: string, url: string, token: string): Promise<{ ok: true } | { ok: false; reason: string }> {
+    const src = this.sourceById(source);
+    if (!src || source === COMMANDER_SOURCE_ID) return { ok: false, reason: "not a session source" };
+    if (!NAME.test(session)) return { ok: false, reason: "invalid session name" };
+    if (!/^\/[A-Za-z0-9._\/@+-]{0,500}$/.test(folder)) return { ok: false, reason: "the session's folder name has characters Commander does not pass on" };
+    if (!/^https?:\/\/[A-Za-z0-9.[\]:-]+(:[0-9]{1,5})?\/agent-channel\/mcp$/.test(url)) return { ok: false, reason: "no channel address this session can reach" };
+    if (!/^acht_[A-Za-z0-9_-]{43}$/.test(token)) return { ok: false, reason: "invalid token" };
+    const key = `install:${source}`;
+    const prev = this.delivering.get(key) ?? Promise.resolve();
+    const run = prev.catch(() => {}).then(async () => {
+      await this.run(tmuxArgv(src, this.bin, ["set-option", "-gu", "@achan-ok"]));
+      const claude = this.deps.binaries?.sessionClaude ?? "claude";
+      const cmd = `${claude} mcp remove --scope local commander >/dev/null 2>&1; ${claude} mcp add --scope local --transport http commander ${url} --header 'Authorization: Bearer ${token}' >/dev/null 2>&1; tmux set-option -g @achan-ok $?`;
+      const r = await this.run(tmuxArgv(src, this.bin, ["new-window", "-d", "-n", "achan-connect", "-c", folder, "-t", `=${session}:`, cmd]));
+      if (r.code !== 0) throw new Error(r.stderr.trim().split("\n").slice(-1)[0]?.slice(0, 200) || `exit ${r.code}`);
+      for (let i = 0; i < 40; i++) {
+        await new Promise((res) => setTimeout(res, 500));
+        const o = await this.run(tmuxArgv(src, this.bin, ["show-options", "-gv", "@achan-ok"]));
+        const v = o.code === 0 ? o.stdout.trim() : "";
+        if (v === "0") return;
+        if (v) throw new Error(`claude mcp add exited with ${v} (is the claude command on that user's PATH?)`);
+      }
+      throw new Error("claude mcp add did not finish within 20 seconds");
+    });
+    this.delivering.set(key, run);
+    try {
+      await run;
+      return { ok: true };
+    } catch (e) {
+      return { ok: false, reason: e instanceof Error ? e.message : String(e) };
+    } finally {
+      if (this.delivering.get(key) === run) this.delivering.delete(key);
+    }
+  }
+
+  /** Local branches of the project's work folder, newest first (read-only git). */
+  async branches(projectId: ProjectId): Promise<{ current: string | null; branches: Array<{ name: string; at: string | null; subject: string }> } | null> {
+    const wd = await this.deps.workdirFor(projectId).catch(() => ({ reason: "" }));
+    if ("reason" in wd) return null;
+    const git = (args: string[]) => this.run(["git", "-c", "safe.directory=*", "-C", wd.path, ...args], 5000);
+    const head = await git(["symbolic-ref", "--quiet", "--short", "HEAD"]);
+    const r = await git(["for-each-ref", "--sort=-committerdate", "--count=20", "--format=%(refname:short)%09%(committerdate:iso-strict)%09%(subject)", "refs/heads"]);
+    if (r.code !== 0) return null;
+    const branches = r.stdout.split("\n").filter(Boolean).map((l) => {
+      const [name = "", at = "", ...rest] = l.split("\t");
+      return { name: name.slice(0, 200), at: at || null, subject: rest.join("\t").slice(0, 200) };
+    });
+    return { current: head.code === 0 ? head.stdout.trim() || null : null, branches };
   }
 
   // ---- Commander's own sessions ---------------------------------------------
@@ -396,6 +628,10 @@ export class DirectService {
     const bridge = new Bridge(id, target, readOnly, input.projectId, proc, () => this.bridges.delete(id));
     this.bridges.set(id, bridge);
     return { id, readOnly, target, ...(paused && !input.readOnly ? { note: "AI actions are paused, so this terminal is watch-only." } : {}) };
+  }
+
+  paused(): boolean {
+    return this.deps.paused();
   }
 
   /** Typing stops as soon as AI actions are paused, also in terminals opened before the pause. */

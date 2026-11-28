@@ -79,3 +79,40 @@ export const directApi = {
   disconnect: (id: string) => request<void>(`/api/direct/channel/${seg(id)}`, { method: "DELETE" }),
   streamUrl: (id: string) => `/api/direct/attach/${seg(id)}/stream`,
 };
+
+/** The project screen (GET /api/direct/projects/:pid/live). */
+export type ChannelState =
+  | { state: "connected"; name: string; restartNeeded: boolean }
+  | { state: "connecting" }
+  | { state: "at-next-start" }
+  | { state: "manual"; reason: string };
+
+export interface LiveSession {
+  source: string;
+  sourceLabel: string;
+  sourceKind: "commander" | "local" | "docker";
+  name: string;
+  title: string;
+  claude: boolean;
+  command: string;
+  path: string;
+  running: boolean;
+  state: "working" | "waiting" | "idle" | "stopped" | "unknown";
+  attachedClients: number;
+  createdAt: string | null;
+  preview: string[] | null;
+  direct?: TmuxSessionView["direct"];
+  channel: ChannelState;
+}
+
+export interface LiveView {
+  paused: boolean;
+  sources: Array<Omit<SourceView, "sessions"> & { setup?: string }>;
+  sessions: LiveSession[];
+  channel: Array<{ id: string; from: string; to: string[]; at: string; text: string }>;
+  branches: { current: string | null; branches: Array<{ name: string; at: string | null; subject: string }> } | null;
+}
+
+export const liveApi = {
+  live: (projectId: string, signal?: AbortSignal) => request<LiveView>(`/api/direct/projects/${seg(projectId)}/live`, signal ? { signal } : {}).then((r) => r.data),
+};

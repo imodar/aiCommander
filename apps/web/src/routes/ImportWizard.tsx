@@ -375,7 +375,7 @@ function Done({ project }: { project: Project }) {
         <Link to={`${p}/instructions`} className="press px-gutter-lg py-2 rounded-full font-label text-label-md hover:bg-surface-container">Effective instructions</Link>
         <Link to={`${p}/setup`} className="press px-gutter-lg py-2 rounded-full font-label text-label-md hover:bg-surface-container">Project setup</Link>
         <Link to={`${p}/team`} className="press px-gutter-lg py-2 rounded-full font-label text-label-md hover:bg-surface-container">Team & tasks</Link>
-        <Link to={`${p}/chat`} className="press px-gutter-lg py-2 rounded-full font-label text-label-md bg-primary text-on-primary">Open Command Room</Link>
+        <Link to={`${p}/work`} className="press px-gutter-lg py-2 rounded-full font-label text-label-md bg-primary text-on-primary">Open project</Link>
       </div>
     </Card>
   );

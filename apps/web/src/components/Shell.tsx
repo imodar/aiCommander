@@ -21,14 +21,23 @@ export interface NavGroup {
   items: NavItem[];
 }
 
+/** What is always in the sidebar: the projects and the one screen to work in a project. */
+export function mainItems(pid: string | undefined): NavItem[] {
+  const p = pid ? `/p/${encodeURIComponent(pid)}` : "";
+  return [
+    { to: "/", icon: "home", label: "Overview", short: "Home" },
+    { to: "/projects", icon: "folder_managed", label: "Projects", short: "Projects" },
+    { to: `${p}/work`, icon: "terminal", label: "Work", short: "Work", needsProject: true },
+  ];
+}
+
+/** Everything else, behind the Advanced menu (nothing was removed). */
 export function navItems(pid: string | undefined): NavGroup[] {
   const p = pid ? `/p/${encodeURIComponent(pid)}` : "";
   return [
     {
       group: "Workspace",
       items: [
-        { to: "/", icon: "home", label: "Overview", short: "Home" },
-        { to: "/projects", icon: "folder_managed", label: "Projects", short: "Projects" },
         { to: `${p}/chat`, icon: "forum", label: "Command Room", short: "Chat", needsProject: true },
         { to: `${p}/sessions`, icon: "chat", label: "Sessions", short: "Sessions", needsProject: true },
         { to: `${p}/ops`, icon: "monitoring", label: "Live Operations", short: "Live Ops", needsProject: true },
@@ -69,21 +78,17 @@ export function navItems(pid: string | undefined): NavGroup[] {
   ];
 }
 
-/** Bottom bar on phones (PRODUCT.md: Projects, Chat, Live Ops, Approvals, More). */
+/** Bottom bar on phones: Home, Work, Approvals, More (every other page is in More). */
 function mobileItems(pid: string | undefined): NavItem[] {
   const p = pid ? `/p/${encodeURIComponent(pid)}` : "";
   const items: NavItem[] = [{ to: "/", icon: "home", label: "Overview", short: "Home" }];
   if (pid) {
     items.push(
-      { to: `${p}/chat`, icon: "forum", label: "Command Room", short: "Chat" },
-      { to: `${p}/ops`, icon: "monitoring", label: "Live Operations", short: "Live Ops" },
+      { to: `${p}/work`, icon: "terminal", label: "Work", short: "Work" },
       { to: `${p}/approvals`, icon: "verified_user", label: "Approval Center", short: "Approvals" },
     );
   } else {
-    items.push(
-      { to: "/projects", icon: "folder_managed", label: "Projects", short: "Projects" },
-      { to: "/infra", icon: "dns", label: "Servers & Docker", short: "Infra" },
-    );
+    items.push({ to: "/projects", icon: "folder_managed", label: "Projects", short: "Projects" });
   }
   items.push({ to: pid ? `${p}/more` : "/more", icon: "more_horiz", label: "More", short: "More" });
   return items;
@@ -132,7 +137,7 @@ function ProjectPicker({ current }: { current: Project | null }) {
       <select
         className="w-full px-gutter-md py-2 rounded-full bg-surface-container-lowest border border-transparent focus-visible:border-primary font-title text-title-sm"
         value={current?.id ?? ""}
-        onChange={(e) => e.target.value && nav(`/p/${encodeURIComponent(e.target.value)}/chat`)}
+        onChange={(e) => e.target.value && nav(`/p/${encodeURIComponent(e.target.value)}/work`)}
       >
         <option value="">{list.length ? "Choose a project" : "No projects"}</option>
         {list.map((p) => (
@@ -165,6 +170,9 @@ export function Shell() {
   const current = project.state === "ready" ? project.data : null;
   const stream = useProjectEvents(projectId, {});
   const groups = navItems(projectId);
+  const mains = mainItems(projectId).filter((it) => !it.needsProject || projectId);
+  const [advanced, setAdvanced] = usePersistentState<"0" | "1">("ac.advanced", "0");
+  const advancedOpen = advanced === "1" || groups.some((g) => g.items.some((it) => it.to !== "/" && location.pathname.startsWith(it.to) && (!it.needsProject || projectId)));
   const mini = collapsed === "1";
   const approvals = useApprovalSummary();
   const pendingHere = projectId ? (approvals?.byProject[projectId] ?? 0) : 0;
@@ -205,7 +213,25 @@ export function Shell() {
           </div>
           {!mini && <ProjectPicker current={current} />}
           <nav aria-label="Primary navigation" className="flex flex-col gap-gutter-md">
-            {groups.map((g) => {
+            <div className="flex flex-col gap-0.5">
+              {mains.map((it) => (
+                <NavLink key={it.label} to={it.to} end={it.to === "/"} className={linkCls} title={mini ? it.label : undefined}>
+                  <Icon name={it.icon} />
+                  {!mini && <span className="flex-1">{it.label}</span>}
+                </NavLink>
+              ))}
+            </div>
+            <button
+              type="button"
+              aria-expanded={advancedOpen}
+              onClick={() => setAdvanced(advancedOpen ? "0" : "1")}
+              className={`flex items-center gap-gutter-sm px-gutter-md py-2 rounded-full font-label text-label-md text-on-surface-variant hover:bg-surface-container ${mini ? "justify-center" : ""}`}
+              title="Advanced pages"
+            >
+              <Icon name="more_horiz" />
+              {!mini && <span className="flex-1 text-start">Advanced</span>}
+            </button>
+            {advancedOpen && groups.map((g) => {
               const visible = g.items.filter((it) => !it.needsProject || projectId);
               if (!visible.length) return null;
               return (

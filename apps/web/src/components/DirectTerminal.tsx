@@ -52,6 +52,7 @@ export function DirectTerminal({
   session,
   label,
   watchOnly,
+  bigComposer = false,
   onClose,
 }: {
   projectId: string;
@@ -59,6 +60,8 @@ export function DirectTerminal({
   session: string;
   label: string;
   watchOnly: boolean;
+  /** The project screen: a larger message box, and Enter sends on a desktop (Shift+Enter = new line). */
+  bigComposer?: boolean;
   onClose: () => void;
 }) {
   const host = useRef<HTMLDivElement>(null);
@@ -242,7 +245,8 @@ export function DirectTerminal({
     }
   };
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+    const desktopEnter = bigComposer && !e.shiftKey && !e.nativeEvent.isComposing && window.matchMedia("(pointer: fine)").matches;
+    if (e.key === "Enter" && (e.metaKey || e.ctrlKey || desktopEnter)) {
       e.preventDefault();
       void sendMessage();
     }
@@ -304,9 +308,10 @@ export function DirectTerminal({
               value={text}
               onChange={(e) => setText(e.target.value)}
               onKeyDown={onKey}
-              rows={2}
-              placeholder="Message for Claude Code, sent exactly as typed (Ctrl+Enter)"
-              className="flex-1 min-w-0 resize-y rounded bg-surface-container-low border border-outline-variant px-gutter-sm py-1 font-body text-body-md"
+              rows={bigComposer ? 3 : 2}
+              dir="auto"
+              placeholder={bigComposer ? "Write to Claude Code. Sent exactly as typed (Enter sends, Shift+Enter new line)" : "Message for Claude Code, sent exactly as typed (Ctrl+Enter)"}
+              className={`flex-1 min-w-0 resize-y rounded bg-surface-container-low border border-outline-variant px-gutter-sm py-1 font-body ${bigComposer ? "text-body-lg min-h-[5.5rem]" : "text-body-md"}`}
               aria-label="Message"
             />
             <Button variant="primary" type="submit" disabled={status !== "live" || !text}>

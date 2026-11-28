@@ -221,6 +221,20 @@ export class ChannelService {
     return { logged: msg.id };
   }
 
+  /** The shared log as the owner sees it on the project screen. */
+  async recent(projectId: ProjectId, limit: number): Promise<Array<{ id: string; from: string; to: string[]; at: string; text: string }>> {
+    const s = (await this.deps.store.listSessions(projectId)).find((x) => x.title === LOG_TITLE && x.status === "open");
+    if (!s) return [];
+    const msgs = await this.deps.store.listMessages(projectId, s.id);
+    return msgs.slice(-limit).map((m) => ({
+      id: m.id,
+      from: m.sender.displayName ?? m.sender.id,
+      to: m.recipients.map((r) => r.displayName ?? r.id),
+      at: m.timestamp,
+      text: m.content.type === "text" ? m.content.text.slice(0, 4000) : `[${m.content.type}]`,
+    }));
+  }
+
   async readLog(me: MemberView, limit: number): Promise<Array<{ from: string; to: string[]; at: string; text: string }>> {
     const pid = me.projectId as ProjectId;
     const s = (await this.deps.store.listSessions(pid)).find((x) => x.title === LOG_TITLE && x.status === "open");

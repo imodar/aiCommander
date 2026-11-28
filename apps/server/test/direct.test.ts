@@ -4,6 +4,7 @@ import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { paneState, previewLines } from "../src/direct/service";
 import { attachArgv, listArgv, parseList, sudoersFor } from "../src/direct/tmux";
 import { createProject, login, startServer, type TestServer } from "./helpers";
 
@@ -211,6 +212,73 @@ describe.skipIf(!hasTmux)("direct mode: native terminal bridge", () => {
     } finally {
       delete process.env.ANTHROPIC_API_KEY;
       await rm(base, { recursive: true, force: true });
+    }
+  }, 30_000);
+});
+
+describe("project screen: pane state", () => {
+  it("reads what a Claude Code pane is doing from its last lines", () => {
+    expect(paneState(["✻ Thinking… (3s · esc to interrupt)"], true)).toBe("working");
+    expect(paneState(["Do you want to make this edit?", "❯ 1. Yes"], true)).toBe("waiting");
+    expect(paneState(["> "], true)).toBe("idle");
+    expect(paneState(null, true)).toBe("unknown");
+    expect(paneState(["anything"], false)).toBe("stopped");
+    expect(previewLines("a\nb   \n\n\n")).toEqual(["a", "b"]);
+  });
+});
+
+describe.skipIf(!hasTmux)("project screen: live sessions and automatic channel connect", () => {
+  it("lists every session with its last lines, and connects a Claude Code session to the channel without typing into it", async () => {
+    const sock = `aic-test-${process.pid}-live`;
+    sockets.push(sock, `aic-test-${process.pid}-own2`);
+    const dir = await mkdtemp(path.join(os.tmpdir(), "aic-live-"));
+    const bin = path.join(dir, "bin");
+    const work = path.join(dir, "orchwork");
+    await mkdir(bin);
+    await mkdir(work);
+    // Stands in for the claude CLI inside a container: records `claude mcp ...` calls.
+    await writeFile(path.join(bin, "claude"), `#!/bin/sh\necho "$PWD|$*" >> ${dir}/calls.txt\nexit 0\n`);
+    await chmod(path.join(bin, "claude"), 0o755);
+    // A process whose name says "claude", like the real TUI.
+    await writeFile(path.join(bin, "claude-tui"), await import("node:fs/promises").then((f) => f.readFile("/bin/sleep")));
+    await chmod(path.join(bin, "claude-tui"), 0o755);
+    execFileSync("tmux", ["-L", sock, "new-session", "-d", "-s", "orch", "-c", work, "-x", "100", "-y", "20", `sh -c 'echo ORCH-READY; exec ${bin}/claude-tui 600'`], {
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+    });
+    execFileSync("tmux", ["-L", sock, "new-session", "-d", "-s", "glm", "-x", "100", "-y", "20", "sh -c 'echo GLM-LANE; sleep 600'"]);
+    try {
+      s = await startServer({ direct: { commanderSocket: `aic-test-${process.pid}-own2`, binaries: { sessionClaude: path.join(bin, "claude") } } });
+      const b = await login(s.app);
+      const p = await createProject(s.app, b, "alpha");
+      expect((await s.app.inject({ method: "PUT", url: "/api/direct/sources", headers: b.headers(), payload: { sources: [{ id: "lab", label: "lane1", kind: "local", socket: sock }] } })).statusCode).toBe(200);
+
+      const get = async () => (await s!.app.inject({ method: "GET", url: `/api/direct/projects/${p.id}/live`, headers: b.headers() })).json();
+      let v = await get();
+      const glm = v.sessions.find((x: { name: string }) => x.name === "glm");
+      expect(glm).toMatchObject({ source: "lab", running: true, state: "idle", claude: false });
+      expect(glm.preview.join("\n")).toContain("GLM-LANE");
+      const orch = v.sessions.find((x: { name: string }) => x.name === "orch");
+      expect(orch.preview.join("\n")).toContain("ORCH-READY");
+      expect(v.branches).toBeNull();
+      expect(v.channel).toEqual([]);
+
+      expect(orch.claude).toBe(true);
+      {
+        // The pane runs "claude": Commander connects it by itself, in a background window of its own tmux server.
+        expect(orch.channel.state).toBe("connecting");
+        for (let i = 0; i < 40 && v.sessions.find((x: { name: string }) => x.name === "orch").channel.state !== "connected"; i++) {
+          await new Promise((r) => setTimeout(r, 250));
+          v = await get();
+        }
+        expect(v.sessions.find((x: { name: string }) => x.name === "orch").channel).toMatchObject({ state: "connected", name: "orch" });
+        const calls = await import("node:fs/promises").then((f) => f.readFile(path.join(dir, "calls.txt"), "utf8"));
+        expect(calls).toContain(`${work}|mcp remove --scope local commander`);
+        expect(calls).toMatch(new RegExp(`${work}\\|mcp add --scope local --transport http commander http://127\\.0\\.0\\.1:\\d+/agent-channel/mcp --header Authorization: Bearer acht_`));
+        // Nothing was typed into the session itself.
+        expect(execFileSync("tmux", ["-L", sock, "capture-pane", "-p", "-t", "=orch:"]).toString()).not.toContain("mcp add");
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
     }
   }, 30_000);
 });
