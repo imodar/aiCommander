@@ -182,11 +182,22 @@ branches and the repository's open pull requests. Every other page is under **Ad
 sidebar and **More** on phones.
 
 **No source form for linked containers.** Each container linked to the project (Project setup) is
-searched for tmux servers by itself: its default user, then uids 1000-1002
+searched for tmux servers by itself: its default user, then uids 1000-1003
 (`AICOMMANDER_DIRECT_USERS` to change). Access: directly as root, through the docker helper once its
 socket exists, else sudo (`AICOMMANDER_DIRECT_DOCKER=direct|helper|sudo` to force). A container that
-is not on this server is left out; one that cannot be reached shows its error and the one root
-command that fixes it. Configured sources still work and take precedence.
+is not on this server is left out. Configured sources still work; the same container is still
+searched under the other users.
+
+**Through the docker helper** (cPanel installs), Commander reads the helper's root-owned config
+(`/etc/aicommander/docker-<account>.conf`, `AICOMMANDER_DOCKER_HELPER_CONF`):
+
+- every container root allowed there (`docker-access.sh NAME [USER]`) is searched, in every project
+  unless another project linked it by name, under the user given there or the usual ones;
+- nothing else is probed. A container the project linked by name that is not allowed yet is listed
+  once, inside the single root command; containers whose name carries a run stamp (8+ digits, CI
+  runs and their databases) are never listed, even when saved as a source;
+- an allowed container with no tmux session is named under the agents list, so an agent that does
+  not show is explained.
 
 **Automatic agent channel.** A Claude Code session found that way (recognised by its process name or
 its screen) is connected in the background: Commander opens a hidden tmux window in that session's

@@ -93,7 +93,7 @@ export interface AppDeps {
   /** Where this machine's ssh key and known_hosts are (tests); default ~/.ssh. */
   sshDir?: string;
   /** Direct mode terminal bridge overrides (tests). */
-  direct?: { binaries?: { tmux?: string; docker?: string; python?: string; helperSocket?: string; sessionClaude?: string }; commanderSocket?: string };
+  direct?: { binaries?: { tmux?: string; docker?: string; python?: string; helperSocket?: string; helperConf?: string; sessionClaude?: string }; commanderSocket?: string };
 }
 
 export interface AppContext {
@@ -501,7 +501,7 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
   const projectContainers = new ProjectContainers(store, workspace, sshServers, () => ctx.infra, repoOfProject, (pid) => {
     bus.notify(pid);
     // Linked containers changed: the project screen searches them for sessions again.
-    direct?.refreshAuto(pid);
+    direct?.refreshAuto(); // every project: a link by name moves a helper-allowed container to its project
   });
   // Every agent is told which repository and which place this project works on.
   steering.facts = async (pid) => {
@@ -615,6 +615,15 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
       const v = project ? await projectContainers.view(project).catch(() => null) : null;
       for (const c of v?.containers ?? []) if (c.linked && !out.some((o) => o.name === c.name)) out.push({ name: c.name, explicit: false });
       return out;
+    },
+    linkedElsewhere: async (pid: ProjectIdT) => {
+      const names = new Set<string>();
+      for (const other of await store.listProjects()) {
+        if (other.id === pid) continue;
+        const l = await projectContainers.links(other.id).catch(() => null);
+        for (const x of l?.links ?? []) if (x.kind === "container") names.add(x.name);
+      }
+      return names;
     },
     ...(["direct", "sudo", "helper"].includes(process.env.AICOMMANDER_DIRECT_DOCKER ?? "") ? { autoDocker: { mode: process.env.AICOMMANDER_DIRECT_DOCKER as "direct" | "sudo" | "helper" } } : {}),
     ...(process.env.AICOMMANDER_DIRECT_USERS ? { probeUsers: process.env.AICOMMANDER_DIRECT_USERS.split(",").map((u) => u.trim()).filter(Boolean) } : {}),

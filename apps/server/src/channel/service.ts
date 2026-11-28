@@ -84,6 +84,11 @@ export class ChannelService {
     return this.members.filter((m) => m.projectId === projectId).map(view);
   }
 
+  /** The other project whose channel this session already holds a token for, if any. */
+  heldElsewhere(projectId: string, source: string, session: string): string | null {
+    return this.members.find((x) => x.projectId !== projectId && x.source === source && x.session === session)?.projectId ?? null;
+  }
+
   byTarget(projectId: string, source: string, session: string): MemberView | null {
     const m = this.members.find((x) => x.projectId === projectId && x.source === source && x.session === session);
     return m ? view(m) : null;

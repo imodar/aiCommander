@@ -286,6 +286,10 @@ function Agents({ view, current, onPick, projectId, onChanged }: { view: LiveVie
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const list = sortSessions(view.sessions);
+  // Containers Commander can read but where nothing runs yet: said once, so a missing agent is explained.
+  const empty = [...new Set(view.sources.filter((src) => src.kind === "docker" && src.state === "ok" && !view.sessions.some((x) => x.source === src.id)).map((src) => src.label.replace(/ \(user .*\)$/, "")))].filter(
+    (c) => !view.sessions.some((x) => x.sourceLabel.replace(/ \(user .*\)$/, "") === c),
+  );
   return (
     <Panel
       title={`Agents & sessions (${list.length})`}
@@ -325,6 +329,11 @@ function Agents({ view, current, onPick, projectId, onChanged }: { view: LiveVie
           <AgentCard key={keyOf(s)} s={s} selected={!!current && keyOf(current) === keyOf(s)} onPick={() => onPick(s)} projectId={projectId} onChanged={onChanged} />
         ))}
       </ul>
+      {empty.length > 0 && (
+        <p className="font-body text-body-sm text-on-surface-variant" dir="auto">
+          No tmux sessions in {empty.join(", ")} right now. They show up here when one starts.
+        </p>
+      )}
     </Panel>
   );
 }
