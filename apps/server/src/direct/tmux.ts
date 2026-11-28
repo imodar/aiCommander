@@ -59,7 +59,7 @@ export function tmuxArgv(src: Source, bin: TmuxBinaries, args: string[], tty = f
   if (!src.container) throw new Error("a docker source needs a container");
   if (src.helper) {
     if (!bin.helper) throw new Error("the docker helper is not configured");
-    return [...bin.helper, ...(tty ? ["-t"] : []), ...(src.user ? ["-u", src.user] : []), src.container, "tmux", ...sock, ...args];
+    return [...bin.helper, ...(tty ? ["-t"] : []), ...(src.user ? ["-u", src.user] : []), src.container, "tmux", "-u", ...sock, ...args];
   }
   return [
     ...(src.sudo ? ["sudo", "-n"] : []),
@@ -69,7 +69,10 @@ export function tmuxArgv(src: Source, bin: TmuxBinaries, args: string[], tty = f
     ...(src.user ? ["-u", src.user] : []),
     ...(tty ? ["-e", "TERM=xterm-256color"] : []),
     src.container,
+    // docker exec passes no LANG: without -u, tmux in the container takes the client for
+    // non-UTF-8 and prints "_" for the tabs in list-sessions (and for Claude Code's symbols).
     "tmux",
+    "-u",
     ...sock,
     ...args,
   ];

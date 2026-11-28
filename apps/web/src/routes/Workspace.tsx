@@ -1,0 +1,553 @@
+import type { GitHubPull, ProjectGitHub, Task } from "@aicommander/contracts";
+import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { Link, useParams } from "react-router-dom";
+import { ApiRequestError } from "../api/client";
+import { directApi, type LiveSession, type LiveView, liveApi } from "../api/direct";
+import { api } from "../api/endpoints";
+import { DirectTerminal } from "../components/DirectTerminal";
+import { Badge, Button, Icon, Loading, StateBox, type Tone } from "../components/ui";
+import type { IconName } from "../icons";
+import { relativeTime } from "../lib/format";
+
+/*
+ * The project screen: one place to work in a project.
+ *
+ * - The big area is the selected Claude Code session's own terminal, with a composer under it.
+ *   What the owner types goes to that session exactly as typed (Direct mode: no model in between).
+ * - The column beside it is a live view of everything else: every session Commander can see in
+ *   the project (Commander's own, configured sources, and tmux servers found by themselves in the
+ *   project's linked containers), what each one is doing and its last lines, the agent channel,
+ *   tasks, branches and pull requests. A session that starts anywhere shows up within seconds.
+ *
+ * The other pages stay reachable from the menu; nothing here needs a form.
+ */
+
+const LIVE_MS = 3000;
+const SLOW_MS = 20000;
+
+const stateTone: Record<LiveSession["state"], Tone> = { working: "primary", waiting: "warning", idle: "success", stopped: "neutral", unknown: "neutral" };
+const stateText: Record<LiveSession["state"], string> = { working: "Working", waiting: "Needs you", idle: "Ready", stopped: "Stopped", unknown: "Running" };
+
+const keyOf = (s: Pick<LiveSession, "source" | "name">) => `${s.source}/${s.name}`;
+
+/** Polls while the page is visible; a hidden tab stops asking. */
+function usePoll<T>(fetcher: (signal: AbortSignal) => Promise<T>, ms: number, deps: unknown[]) {
+  const [data, setData] = useState<T | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [tick, setTick] = useState(0);
+  const ref = useRef(fetcher);
+  ref.current = fetcher;
+  useEffect(() => {
+    let stop = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let ac: AbortController | null = null;
+    const run = () => {
+      timer = null;
+      if (stop) return;
+      if (document.visibilityState === "hidden") {
+        timer = setTimeout(run, ms);
+        return;
+      }
+      ac = new AbortController();
+      ref
+        .current(ac.signal)
+        .then(
+          (d) => {
+            if (stop) return;
+            setData(d);
+            setError(null);
+          },
+          (e: unknown) => {
+            if (stop || ac?.signal.aborted) return;
+            setError(e instanceof ApiRequestError ? e.message : String(e));
+          },
+        )
+        .finally(() => {
+          if (!stop) timer = setTimeout(run, ms);
+        });
+    };
+    run();
+    const vis = () => {
+      if (document.visibilityState === "visible" && timer) {
+        clearTimeout(timer);
+        run();
+      }
+    };
+    document.addEventListener("visibilitychange", vis);
+    return () => {
+      stop = true;
+      ac?.abort();
+      if (timer) clearTimeout(timer);
+      document.removeEventListener("visibilitychange", vis);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [...deps, tick, ms]);
+  return { data, error, refresh: useCallback(() => setTick((t) => t + 1), []) };
+}
+
+function storedPick(pid: string): string | null {
+  try {
+    return localStorage.getItem(`ac.work.${pid}`);
+  } catch {
+    return null;
+  }
+}
+function storePick(pid: string, key: string | null) {
+  try {
+    if (key) localStorage.setItem(`ac.work.${pid}`, key);
+    else localStorage.removeItem(`ac.work.${pid}`);
+  } catch {
+    /* private window */
+  }
+}
+
+/** The session to show when the owner has not picked one: the last one used, else orch, else the first Claude Code session. */
+export function defaultPick(sessions: LiveSession[], remembered: string | null): LiveSession | null {
+  const usable = sessions.filter((s) => s.running || s.direct);
+  return (
+    usable.find((s) => keyOf(s) === remembered) ??
+    usable.find((s) => s.claude && s.name === "orch") ??
+    usable.find((s) => s.claude && s.running) ??
+    usable.find((s) => s.claude) ??
+    null
+  );
+}
+
+export function Workspace() {
+  const { projectId = "" } = useParams();
+  const live = usePoll((signal) => liveApi.live(projectId, signal), LIVE_MS, [projectId]);
+  const tasks = usePoll((signal) => api.tasks(projectId, signal).then((o) => o.data?.tasks ?? []), SLOW_MS, [projectId]);
+  const gh = usePoll((signal) => api.projectGitHub(projectId, signal).then((o) => ({ data: o.data, why: o.errors?.[0]?.message ?? null })), SLOW_MS * 3, [projectId]);
+  const [picked, setPicked] = useState<string | null>(() => storedPick(projectId));
+  const [mobileTab, setMobileTab] = useState<"work" | "overview">("work");
+
+  const sessions = live.data?.sessions ?? [];
+  const current = live.data && picked !== "none" ? defaultPick(sessions, picked) : null;
+
+  const pick = (s: LiveSession) => {
+    setPicked(keyOf(s));
+    storePick(projectId, keyOf(s));
+    setMobileTab("work");
+  };
+
+  if (!live.data && live.error) {
+    return (
+      <StateBox icon="cloud_off" tone="warning" title="Could not load this project" action={<Button onClick={live.refresh}>Retry</Button>}>
+        {live.error}
+      </StateBox>
+    );
+  }
+  if (!live.data) return <Loading label="Looking for sessions…" />;
+
+  const needsYou = sessions.filter((s) => s.state === "waiting").length;
+  return (
+    <div className="flex flex-col gap-gutter-sm lg:h-[calc(100vh-7.5rem)] min-h-0">
+      <div className="lg:hidden flex gap-gutter-xs" role="tablist" aria-label="Project screen">
+        <TabButton active={mobileTab === "work"} onClick={() => setMobileTab("work")} icon="terminal" label={current ? current.title : "Work"} />
+        <TabButton active={mobileTab === "overview"} onClick={() => setMobileTab("overview")} icon="monitoring" label={`Everything (${sessions.length})`} badge={needsYou} />
+      </div>
+      {live.data.paused && (
+        <p role="status" className="p-gutter-sm rounded bg-warning-container text-on-warning-container font-body text-body-sm">
+          AI actions are paused (Backup &amp; Recovery): sessions open watch-only.
+        </p>
+      )}
+      <div className="flex-1 min-h-0 flex flex-col lg:flex-row gap-gutter-md">
+        <section
+          className={`${mobileTab === "work" ? "flex" : "hidden"} lg:flex lg:flex-1 min-w-0 h-[calc(100dvh-14rem)] min-h-[20rem] lg:h-auto lg:min-h-0 flex-col rounded-md bg-surface-container-lowest overflow-hidden`}
+          aria-label="Work"
+        >
+          {current ? (
+            <DirectTerminal
+              key={keyOf(current)}
+              projectId={projectId}
+              source={current.source}
+              session={current.name}
+              label={`${current.title} · ${current.sourceKind === "commander" ? "started here" : current.sourceLabel}`}
+              watchOnly={false}
+              bigComposer
+              onClose={() => {
+                setPicked("none");
+                storePick(projectId, null);
+                live.refresh();
+              }}
+            />
+          ) : (
+            <NoSession
+              projectId={projectId}
+              disabled={live.data.paused}
+              onStarted={(name) => {
+                const k = `commander/${name}`;
+                setPicked(k);
+                storePick(projectId, k);
+                live.refresh();
+              }}
+            />
+          )}
+        </section>
+        <aside
+          className={`${mobileTab === "overview" ? "flex" : "hidden"} lg:flex w-full lg:w-[26rem] shrink-0 flex-col gap-gutter-md min-h-0 lg:overflow-y-auto`}
+          aria-label="Everything in this project"
+        >
+          <Agents view={live.data} current={current} onPick={pick} projectId={projectId} onChanged={live.refresh} />
+          <Problems view={live.data} />
+          <Channel view={live.data} />
+          <Tasks tasks={tasks.data} error={tasks.error} projectId={projectId} />
+          <Code view={live.data} gh={gh.data} />
+          <Link
+            to={`/p/${encodeURIComponent(projectId)}/more`}
+            className="press self-start flex items-center gap-gutter-xs px-gutter-md py-2 rounded-full font-label text-label-md text-on-surface-variant hover:bg-surface-container"
+          >
+            <Icon name="more_horiz" /> All other pages
+          </Link>
+        </aside>
+      </div>
+    </div>
+  );
+}
+
+function TabButton({ active, onClick, icon, label, badge = 0 }: { active: boolean; onClick: () => void; icon: IconName; label: string; badge?: number }) {
+  return (
+    <button
+      type="button"
+      role="tab"
+      aria-selected={active}
+      onClick={onClick}
+      className={`flex-1 min-w-0 flex items-center justify-center gap-gutter-xs px-gutter-sm py-2 rounded-full font-label text-label-md ${active ? "bg-primary text-on-primary" : "bg-surface-container-low text-on-surface-variant"}`}
+    >
+      <Icon name={icon} size={16} />
+      <span className="truncate">{label}</span>
+      {badge > 0 && <span className="min-w-5 h-5 px-1 rounded-full bg-warning text-on-warning text-[11px] leading-5">{badge}</span>}
+    </button>
+  );
+}
+
+function Panel({ title, icon, children, aside }: { title: string; icon: IconName; children: ReactNode; aside?: ReactNode }) {
+  return (
+    <section className="rounded-md bg-surface-container-lowest p-gutter-md flex flex-col gap-gutter-sm" aria-label={title}>
+      <div className="flex items-center justify-between gap-gutter-sm">
+        <h2 className="flex items-center gap-gutter-xs font-title text-title-sm">
+          <Icon name={icon} size={18} /> {title}
+        </h2>
+        {aside}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+/** No session yet: one button starts Claude Code in the project's folder. */
+function NoSession({ projectId, disabled, onStarted }: { projectId: string; disabled: boolean; onStarted: (name: string) => void }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  return (
+    <StateBox
+      icon="terminal"
+      title="Start working"
+      action={
+        <Button
+          variant="primary"
+          disabled={busy || disabled}
+          onClick={() => {
+            setBusy(true);
+            setError(null);
+            directApi.start(projectId, { accountId: null, title: "Claude Code" }).then(
+              (r) => onStarted(r.name),
+              (e: unknown) => {
+                setBusy(false);
+                setError(e instanceof ApiRequestError ? e.message : String(e));
+              },
+            );
+          }}
+        >
+          <Icon name="play_arrow" /> Start Claude Code here
+        </Button>
+      }
+    >
+      Pick a session on the right, or start Claude Code in this project&apos;s folder. What you type goes to it directly, exactly as typed.
+      {error && (
+        <span role="alert" className="block mt-gutter-sm text-error">
+          {error}
+        </span>
+      )}
+    </StateBox>
+  );
+}
+
+const RANK = ["orch", "tl"];
+/** Needs you first, then orch and tl, then other Claude Code sessions, then the rest. */
+export function sortSessions(sessions: LiveSession[]): LiveSession[] {
+  const r = (s: LiveSession) => (RANK.includes(s.name) ? RANK.indexOf(s.name) : RANK.length);
+  return [...sessions].sort(
+    (a, b) => Number(b.state === "waiting") - Number(a.state === "waiting") || r(a) - r(b) || Number(b.claude) - Number(a.claude) || Number(b.running) - Number(a.running) || a.title.localeCompare(b.title),
+  );
+}
+
+function Agents({ view, current, onPick, projectId, onChanged }: { view: LiveView; current: LiveSession | null; onPick: (s: LiveSession) => void; projectId: string; onChanged: () => void }) {
+  const [starting, setStarting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const list = sortSessions(view.sessions);
+  return (
+    <Panel
+      title={`Agents & sessions (${list.length})`}
+      icon="smart_toy"
+      aside={
+        <Button
+          className="py-1 px-gutter-sm"
+          title="Start another Claude Code session in this project's folder"
+          disabled={starting || view.paused}
+          onClick={() => {
+            setStarting(true);
+            setError(null);
+            directApi.start(projectId, { accountId: null, title: `Claude Code ${list.filter((s) => s.sourceKind === "commander").length + 1}` }).then(
+              () => {
+                setStarting(false);
+                onChanged();
+              },
+              (e: unknown) => {
+                setStarting(false);
+                setError(e instanceof ApiRequestError ? e.message : String(e));
+              },
+            );
+          }}
+        >
+          <Icon name="add" size={16} /> New
+        </Button>
+      }
+    >
+      {error && (
+        <p role="alert" className="font-body text-body-sm text-error">
+          {error}
+        </p>
+      )}
+      {list.length === 0 && <p className="font-body text-body-sm text-on-surface-variant">No sessions yet. Sessions in this project&apos;s containers appear here by themselves as soon as they start.</p>}
+      <ul className="flex flex-col gap-gutter-xs">
+        {list.map((s) => (
+          <AgentCard key={keyOf(s)} s={s} selected={!!current && keyOf(current) === keyOf(s)} onPick={() => onPick(s)} projectId={projectId} onChanged={onChanged} />
+        ))}
+      </ul>
+    </Panel>
+  );
+}
+
+function AgentCard({ s, selected, onPick, projectId, onChanged }: { s: LiveSession; selected: boolean; onPick: () => void; projectId: string; onChanged: () => void }) {
+  const lines = (s.preview ?? []).filter((l) => l.trim()).slice(-4);
+  const dot = s.state === "working" ? "bg-primary animate-pulse" : s.state === "waiting" ? "bg-warning" : s.state === "idle" ? "bg-success" : "bg-outline";
+  return (
+    <li className={`enter-up rounded bg-surface-container-low ${selected ? "ring-2 ring-primary" : ""}`}>
+      <button type="button" onClick={onPick} className="w-full text-start p-gutter-sm flex flex-col gap-1" aria-current={selected ? "true" : undefined} aria-label={`Open ${s.title}`}>
+        <div className="flex items-center justify-between gap-gutter-xs">
+          <span className="flex items-center gap-gutter-xs min-w-0">
+            <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${dot}`} aria-hidden="true" />
+            <span className="font-title text-title-sm truncate">{s.title}</span>
+          </span>
+          <Badge tone={stateTone[s.state]}>{stateText[s.state]}</Badge>
+        </div>
+        <span className="font-body text-body-sm text-on-surface-variant truncate">
+          {s.sourceKind === "commander" ? "Started here" : s.sourceLabel} · {s.claude ? "Claude Code" : s.command || "shell"}
+          {s.createdAt ? ` · ${relativeTime(s.createdAt)}` : ""}
+        </span>
+        {lines.length > 0 && (
+          <pre className="mt-1 p-gutter-xs rounded bg-[#16141c] text-[#e8e4f0] font-mono text-[11px] leading-4 whitespace-pre-wrap break-all max-h-24 overflow-hidden" dir="ltr">
+            {lines.join("\n")}
+          </pre>
+        )}
+      </button>
+      <ChannelLine s={s} projectId={projectId} onChanged={onChanged} />
+    </li>
+  );
+}
+
+/** Agent channel status of one session; a button only when Commander could not connect it by itself. */
+function ChannelLine({ s, projectId, onChanged }: { s: LiveSession; projectId: string; onChanged: () => void }) {
+  const [cmd, setCmd] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const c = s.channel;
+  const base = "px-gutter-sm pb-gutter-sm font-body text-body-sm text-on-surface-variant flex flex-col gap-1";
+  if (c.state === "connected")
+    return (
+      <p className={base}>
+        <span>
+          Channel: <span className="font-mono text-mono-sm">{c.name}</span>
+          {c.restartNeeded ? " (its tools load after it restarts)" : ""}
+        </span>
+      </p>
+    );
+  if (c.state === "connecting") return <p className={base}>Connecting to the agent channel…</p>;
+  if (c.state === "at-next-start") return <p className={base}>Joins the agent channel when it next starts</p>;
+  if (!s.claude) return null;
+  return (
+    <div className={base}>
+      <span>{c.reason}</span>
+      {!cmd && c.button && (
+        <Button
+          className="self-start py-0.5"
+          onClick={() => {
+            setError(null);
+            directApi.connect(projectId, { source: s.source, session: s.name, name: s.name }).then(
+              (r) => {
+                setCmd(r.commands[0]?.command ?? "");
+                onChanged();
+              },
+              (e: unknown) => setError(e instanceof ApiRequestError ? e.message : String(e)),
+            );
+          }}
+        >
+          <Icon name="hub" size={16} /> Connect to the channel
+        </Button>
+      )}
+      {cmd && (
+        <>
+          <span>Run this once inside that session&apos;s container, as its user (shown only now):</span>
+          <pre className="p-gutter-xs rounded bg-surface-container font-mono text-mono-sm whitespace-pre-wrap break-all" dir="ltr">
+            {cmd}
+          </pre>
+          <Button className="self-start py-0.5" onClick={() => void navigator.clipboard?.writeText(cmd)}>
+            Copy
+          </Button>
+        </>
+      )}
+      {error && (
+        <span role="alert" className="text-error">
+          {error}
+        </span>
+      )}
+    </div>
+  );
+}
+
+/** Sources Commander cannot read, each with the one thing that fixes it. */
+function Problems({ view }: { view: LiveView }) {
+  const bad = view.sources.filter((s) => s.state === "error");
+  if (!bad.length) return null;
+  return (
+    <Panel title="Can't see these yet" icon="warning">
+      {bad.map((s) => {
+        const fix = s.setup ?? s.sudoers;
+        return (
+          <div key={s.id} className="flex flex-col gap-1 font-body text-body-sm">
+            <span className="font-title text-title-sm">{s.label}</span>
+            <span className="font-mono text-mono-sm text-error break-words" dir="ltr">
+              {s.error}
+            </span>
+            {fix && (
+              <>
+                <span className="text-on-surface-variant">{s.setup ? "Run this once on the server as root:" : "Install this sudoers rule once as root:"}</span>
+                <pre className="p-gutter-xs rounded bg-surface-container font-mono text-mono-sm whitespace-pre-wrap break-all" dir="ltr">
+                  {fix}
+                </pre>
+                <Button className="self-start py-0.5" onClick={() => void navigator.clipboard?.writeText(fix)}>
+                  Copy
+                </Button>
+              </>
+            )}
+          </div>
+        );
+      })}
+    </Panel>
+  );
+}
+
+function Channel({ view }: { view: LiveView }) {
+  const msgs = [...view.channel].reverse().slice(0, 15);
+  return (
+    <Panel title="Agent channel" icon="forum">
+      {msgs.length === 0 && <p className="font-body text-body-sm text-on-surface-variant">No messages between agents yet.</p>}
+      <ul className="flex flex-col gap-gutter-xs">
+        {msgs.map((m) => (
+          <li key={m.id} className="enter-up rounded bg-surface-container-low p-gutter-sm flex flex-col gap-0.5">
+            <span className="font-label text-label-sm text-on-surface-variant">
+              <span className="text-primary font-semibold">{m.from}</span>
+              {m.to.length ? ` → ${m.to.join(", ")}` : " (note)"} · {relativeTime(m.at)}
+            </span>
+            <span className="font-body text-body-sm whitespace-pre-wrap break-words line-clamp-4">{m.text}</span>
+          </li>
+        ))}
+      </ul>
+    </Panel>
+  );
+}
+
+const taskTone: Record<Task["state"], Tone> = { queued: "neutral", running: "primary", waiting: "warning", done: "success", failed: "error", cancelled: "neutral", interrupted: "warning" };
+
+function Tasks({ tasks, error, projectId }: { tasks: Task[] | null; error: string | null; projectId: string }) {
+  const list = (tasks ?? [])
+    .slice()
+    .sort((a, b) => (b.startedAt ?? b.createdAt).localeCompare(a.startedAt ?? a.createdAt))
+    .slice(0, 8);
+  return (
+    <Panel
+      title="Tasks"
+      icon="checklist"
+      aside={
+        <Link className="font-label text-label-sm text-primary" to={`/p/${encodeURIComponent(projectId)}/team`}>
+          All
+        </Link>
+      }
+    >
+      {error && !tasks && <p className="font-body text-body-sm text-on-surface-variant">{error}</p>}
+      {tasks && list.length === 0 && <p className="font-body text-body-sm text-on-surface-variant">No tasks.</p>}
+      <ul className="flex flex-col gap-gutter-xs">
+        {list.map((t) => (
+          <li key={t.id} className="flex items-center justify-between gap-gutter-xs font-body text-body-sm">
+            <span className="min-w-0 truncate" title={t.title}>
+              {t.title} <span className="text-on-surface-variant">· {t.assignee}</span>
+            </span>
+            <Badge tone={taskTone[t.state]}>{t.state}</Badge>
+          </li>
+        ))}
+      </ul>
+    </Panel>
+  );
+}
+
+function checksTone(p: GitHubPull): Tone {
+  const v = JSON.stringify(p.checks ?? "");
+  if (/fail|error/i.test(v)) return "error";
+  if (/success|pass/i.test(v)) return "success";
+  return "neutral";
+}
+
+function Code({ view, gh }: { view: LiveView; gh: { data: ProjectGitHub | null; why: string | null } | null }) {
+  const b = view.branches;
+  const pulls = gh?.data?.pulls ?? [];
+  return (
+    <Panel title="Branches & pull requests" icon="account_tree">
+      {b ? (
+        <>
+          <p className="font-body text-body-sm">
+            Work folder on <span className="font-mono text-mono-sm text-primary">{b.current ?? "(detached)"}</span>
+          </p>
+          <ul className="flex flex-col gap-0.5">
+            {b.branches.slice(0, 6).map((x) => (
+              <li key={x.name} className="flex items-center justify-between gap-gutter-xs font-body text-body-sm">
+                <span className="font-mono text-mono-sm truncate" title={x.subject} dir="ltr">
+                  {x.name}
+                </span>
+                <span className="text-on-surface-variant shrink-0">{x.at ? relativeTime(x.at) : ""}</span>
+              </li>
+            ))}
+          </ul>
+        </>
+      ) : (
+        <p className="font-body text-body-sm text-on-surface-variant">No local git work folder for this project.</p>
+      )}
+      <div className="border-t border-outline-variant pt-gutter-xs flex flex-col gap-gutter-xs">
+        {gh?.data ? (
+          <span className="font-label text-label-sm text-on-surface-variant">
+            {gh.data.repo.fullName} · {pulls.length} open pull request{pulls.length === 1 ? "" : "s"}
+          </span>
+        ) : (
+          <span className="font-body text-body-sm text-on-surface-variant">{gh?.why ?? "GitHub: loading…"}</span>
+        )}
+        {pulls.slice(0, 6).map((p) => (
+          <a key={p.number} href={p.htmlUrl} target="_blank" rel="noreferrer" className="flex items-center justify-between gap-gutter-xs font-body text-body-sm hover:text-primary">
+            <span className="min-w-0 truncate">
+              #{p.number} {p.title}
+            </span>
+            <Badge tone={checksTone(p)}>{p.draft ? "draft" : p.headRef}</Badge>
+          </a>
+        ))}
+      </div>
+    </Panel>
+  );
+}

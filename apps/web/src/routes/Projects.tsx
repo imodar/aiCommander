@@ -41,7 +41,7 @@ export function Projects() {
             <ul className="grid gap-gutter-md sm:grid-cols-2 lg:grid-cols-3">
               {load.data.map((p) => (
                 <li key={p.id}>
-                  <Link to={`/p/${encodeURIComponent(p.id)}/chat`} className="block h-full rounded-md bg-surface-container-lowest p-gutter-lg hover:ring-2 hover:ring-primary transition-colors duration-100">
+                  <Link to={`/p/${encodeURIComponent(p.id)}/work`} className="block h-full rounded-md bg-surface-container-lowest p-gutter-lg hover:ring-2 hover:ring-primary transition-colors duration-100">
                     <div className="flex items-start justify-between gap-gutter-sm">
                       <h2 className="font-title text-title-lg">{p.name}</h2>
                       <Badge tone={statusTone[p.status]} dot>{p.status}</Badge>
@@ -86,7 +86,7 @@ function CreateProject({ onDone }: { onDone: () => void }) {
         sourceRefs: source.trim() ? [{ kind: "workspace", uri: source.trim(), readOnly: true }] : [],
       });
       onDone();
-      nav(`/p/${encodeURIComponent(p.id)}/chat`);
+      nav(`/p/${encodeURIComponent(p.id)}/work`);
     } catch (err) {
       setError(err instanceof ApiRequestError ? err.message : String(err));
     } finally {

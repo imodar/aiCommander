@@ -171,3 +171,30 @@ when there is no `python3`). `deploy/account/check.sh` reports both. Optional ov
 | `POST /api/direct/projects/:pid/channel` | `{source, session, name}` connect an existing session → token (shown once) and commands |
 | `DELETE /api/direct/channel/:id` | disconnect (revokes the token) |
 | `POST /agent-channel/mcp` | the MCP endpoint (Streamable HTTP, bearer channel token) |
+
+## The project screen (default when a project opens)
+
+`/p/:projectId/work` is the one screen to work in a project. The big area is the chosen Claude Code
+session's own terminal with a message box under it (Direct: sent exactly as typed). Beside it, a live
+view polled every 3 seconds (`GET /api/direct/projects/:pid/live`): every session with its state
+(Working, Needs you, Ready, Stopped) and last lines, the agent channel log, tasks, the work folder's
+branches and the repository's open pull requests. Every other page is under **Advanced** in the
+sidebar and **More** on phones.
+
+**No source form for linked containers.** Each container linked to the project (Project setup) is
+searched for tmux servers by itself: its default user, then uids 1000-1002
+(`AICOMMANDER_DIRECT_USERS` to change). Access: directly as root, through the docker helper once its
+socket exists, else sudo (`AICOMMANDER_DIRECT_DOCKER=direct|helper|sudo` to force). A container that
+is not on this server is left out; one that cannot be reached shows its error and the one root
+command that fixes it. Configured sources still work and take precedence.
+
+**Automatic agent channel.** A Claude Code session found that way (recognised by its process name or
+its screen) is connected in the background: Commander opens a hidden tmux window in that session's
+own tmux server, which runs `claude mcp add --scope local` in the session's folder as the session's
+own user, then closes. Nothing is typed into the session; its tools load at its next start. Sessions
+that share a folder share local scope, so only one of them (orch first) is connected there.
+`AICOMMANDER_DIRECT_AUTOCONNECT=0` turns this off. Docker sessions need a public https origin in
+`AICOMMANDER_ALLOWED_ORIGINS`.
+
+`docker exec` passes no LANG into the container, so Commander runs `tmux -u` there; without it tmux
+printed `_` for the tab separators and no session was ever listed.

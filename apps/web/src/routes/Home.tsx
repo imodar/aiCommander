@@ -120,7 +120,7 @@ export function Home() {
                         {p.sourceRefs.length} read-only source{p.sourceRefs.length === 1 ? "" : "s"} · active agents and blockers not connected
                       </p>
                       <div className="flex flex-wrap gap-gutter-xs mt-auto pt-gutter-xs">
-                        <Link to={`/p/${encodeURIComponent(p.id)}/chat`}><Button variant="primary" className="py-1">Command Room</Button></Link>
+                        <Link to={`/p/${encodeURIComponent(p.id)}/work`}><Button variant="primary" className="py-1">Open</Button></Link>
                         <Link to={`/p/${encodeURIComponent(p.id)}/sessions`}><Button className="py-1">Sessions</Button></Link>
                         <Link to={`/p/${encodeURIComponent(p.id)}/brain`}><Button className="py-1">Brain</Button></Link>
                         <Link to={`/p/${encodeURIComponent(p.id)}/ops`}><Button className="py-1">Live Ops</Button></Link>

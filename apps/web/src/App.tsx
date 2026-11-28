@@ -26,6 +26,7 @@ import { ProjectSetup } from "./routes/ProjectSetup";
 import { Projects } from "./routes/Projects";
 import { Sessions } from "./routes/Sessions";
 import { States } from "./routes/States";
+import { Workspace } from "./routes/Workspace";
 
 // Markdown rendering (marked + DOMPurify) is only needed on the Brain screen.
 const Brain = lazy(() => import("./routes/Brain").then((m) => ({ default: m.Brain })));
@@ -48,7 +49,7 @@ function RequireAuth({ children }: { children: ReactNode }) {
 
 function ProjectIndex() {
   const { projectId = "" } = useParams();
-  return <Navigate to={`/p/${encodeURIComponent(projectId)}/chat`} replace />;
+  return <Navigate to={`/p/${encodeURIComponent(projectId)}/work`} replace />;
 }
 
 export function AppRoutes() {
@@ -71,6 +72,7 @@ export function AppRoutes() {
         <Route path="more" element={<More />} />
         <Route path="p/:projectId">
           <Route index element={<ProjectIndex />} />
+          <Route path="work" element={<Workspace />} />
           <Route path="chat" element={<CommandRoom />} />
           <Route path="chat/:sessionId" element={<CommandRoom />} />
           <Route path="sessions" element={<Sessions />} />

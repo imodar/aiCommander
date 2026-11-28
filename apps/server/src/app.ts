@@ -91,7 +91,7 @@ export interface AppDeps {
   /** Where this machine's ssh key and known_hosts are (tests); default ~/.ssh. */
   sshDir?: string;
   /** Direct mode terminal bridge overrides (tests). */
-  direct?: { binaries?: { tmux?: string; docker?: string; python?: string; helperSocket?: string }; commanderSocket?: string };
+  direct?: { binaries?: { tmux?: string; docker?: string; python?: string; helperSocket?: string; sessionClaude?: string }; commanderSocket?: string };
 }
 
 export interface AppContext {
@@ -480,7 +480,11 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
   registerAccountRoutes(app, ctx);
   registerMcpServerRoutes(app, ctx);
   const repoOfProject = async (project: Parameters<typeof githubBindings.view>[0]) => (await githubBindings.view(project)).effective?.repo ?? null;
-  const projectContainers = new ProjectContainers(store, workspace, sshServers, () => ctx.infra, repoOfProject, (pid) => bus.notify(pid));
+  const projectContainers = new ProjectContainers(store, workspace, sshServers, () => ctx.infra, repoOfProject, (pid) => {
+    bus.notify(pid);
+    // Linked containers changed: the project screen searches them for sessions again.
+    direct?.refreshAuto(pid);
+  });
   // Every agent is told which repository and which place this project works on.
   steering.facts = async (pid) => {
     const project = await store.getProject(pid);
@@ -544,7 +548,7 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
             kind: "session",
             what: `${t.direct ? `"${t.direct.title}" started from Commander` : `tmux session in ${src.label}`} (${t.claude ? "Claude Code" : t.command || "shell"})`,
             state: running ? "running, not connected" : "stopped, not connected",
-            howToReach: src.kind === "commander" ? "Connects automatically the next time Commander starts it (it was started before the agent channel existed)." : "Not connected: the owner presses Connect next to it in the Direct panel, then restarts it.",
+            howToReach: src.kind === "commander" ? "Connects automatically the next time Commander starts it (it was started before the agent channel existed)." : "Not connected yet: Commander connects it from the project screen (or the owner presses Connect there); its tools load after it restarts.",
           });
         }
       }
@@ -585,12 +589,24 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
       return { path: r.workspace.path };
     },
     paused: () => writePause.paused,
+    linkedContainers: async (pid: ProjectIdT) => {
+      const l = await projectContainers.links(pid).catch(() => null);
+      const names = (l?.links ?? []).filter((x) => x.kind === "container").map((x) => x.name);
+      if ((l?.links ?? []).some((x) => x.kind === "stack")) {
+        const project = await store.getProject(pid);
+        const v = project ? await projectContainers.view(project).catch(() => null) : null;
+        for (const c of v?.containers ?? []) if (c.linked) names.push(c.name);
+      }
+      return names;
+    },
+    ...(["direct", "sudo", "helper"].includes(process.env.AICOMMANDER_DIRECT_DOCKER ?? "") ? { autoDocker: { mode: process.env.AICOMMANDER_DIRECT_DOCKER as "direct" | "sudo" | "helper" } } : {}),
+    ...(process.env.AICOMMANDER_DIRECT_USERS ? { probeUsers: process.env.AICOMMANDER_DIRECT_USERS.split(",").map((u) => u.trim()).filter(Boolean) } : {}),
     channelConfig,
     onEnded: (rec) => channel.forget("commander", rec.name),
     ...(deps.direct?.binaries ? { binaries: deps.direct.binaries } : {}),
     ...(deps.direct?.commanderSocket ? { commanderSocket: deps.direct.commanderSocket } : {}),
   });
-  registerDirect(app, ctx, direct, { channel, channelUrls });
+  registerDirect(app, ctx, direct, { channel, channelUrls, autoConnect: process.env.AICOMMANDER_DIRECT_AUTOCONNECT !== "0" });
   registerSteering(app, ctx);
   registerWorkspace(app, ctx);
   registerServers(app, ctx, {
