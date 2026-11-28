@@ -160,8 +160,10 @@ describe.skipIf(!canRun)("docker helper: reaches tmux in an allowed container, r
     expect(await run(["lane1", "tmux", "set-buffer", "-b", "achan-0123456789ab", "--", "x;"])).toMatchObject({ code: 126 });
     // The agent-channel connect line only for the address in the root-owned config.
     const connect = (url: string) =>
-      `claude mcp remove --scope local commander >/dev/null 2>&1; claude mcp add --scope local --transport http commander ${url} --header 'Authorization: Bearer acht_${"A".repeat(43)}' >/dev/null 2>&1; tmux set-option -g @achan-ok $?`;
+      `PATH="$HOME/.local/bin:$PATH"; claude mcp remove --scope local commander >/dev/null 2>&1; claude mcp add --scope local --transport http commander ${url} --header 'Authorization: Bearer acht_${"A".repeat(43)}' >/dev/null 2>&1; tmux set-option -g @achan-ok $?`;
     expect(await run(["lane1", "tmux", "new-window", "-d", "-n", "achan-connect", "-c", "/tmp", "-t", "=orch:", connect("https://evil.example/agent-channel/mcp")])).toMatchObject({ code: 126 });
+    expect(await run(["lane1", "tmux", "new-window", "-d", "-n", "achan-connect", "-c", "/tmp", "-t", "=orch:", connect("https://ai.example/agent-channel/mcp")])).toMatchObject({ code: 0 });
+    expect(await run(["lane1", "tmux", "new-window", "-d", "-n", "achan-connect", "-c", "/tmp", "-t", "=orch:", connect("https://ai.example/agent-channel/mcp").replace(/^PATH=\S+ /, "")])).toMatchObject({ code: 126 });
     expect((await run(["lane1", "tmux", "capture-pane", "-p", "-J", "-t", "=orch:", "-S", "-20"])).out).toContain("orch-got[through the helper]");
     await rm(dir, { recursive: true, force: true });
   }, 40_000);
