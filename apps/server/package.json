@@ -15,6 +15,7 @@
     "@aicommander/monitoring": "0.1.0",
     "@aicommander/relay": "0.1.0",
     "@fastify/cookie": "11.1.5",
+    "@modelcontextprotocol/sdk": "1.32.2",
     "fastify": "5.12.8",
     "tsx": "4.20.6",
     "zod": "4.6.7"

@@ -80,6 +80,10 @@ export interface DirectDeps {
   binaries?: Partial<TmuxBinaries> & { python?: string };
   /** tmux socket name for Commander's own sessions (tests use a private one). */
   commanderSocket?: string;
+  /** Agent channel: path of an --mcp-config file that connects this session to Commander (a fresh token each launch). */
+  channelConfig?: (rec: DirectSession) => Promise<string | null>;
+  /** Called after a Commander-started session was ended (its channel token is revoked). */
+  onEnded?: (rec: DirectSession) => Promise<void>;
   /** Overridable for tests. */
   spawnFn?: typeof spawn;
   maxBridges?: number;
@@ -137,6 +141,7 @@ export class DirectService {
   private sessions: DirectSession[] = [];
   private readonly bridges = new Map<string, Bridge>();
   private readonly starting = new Map<string, Promise<void>>();
+  private readonly delivering = new Map<string, Promise<void>>();
   private readonly bin: TmuxBinaries;
   private readonly python: string;
   private readonly spawnFn: typeof spawn;
@@ -280,10 +285,13 @@ export class DirectService {
     if (!claude) throw new HttpError(409, "conflict", "Claude Code CLI not found on this server (CLAUDE_PATH or PATH)");
     const acc = rec.accountId ? await this.deps.accountEnv(rec.accountId) : { configDir: null };
     const envArgs = ["-u", "ANTHROPIC_API_KEY", "-u", "ANTHROPIC_AUTH_TOKEN", "-u", "CLAUDE_CONFIG_DIR", ...(acc.configDir ? [`CLAUDE_CONFIG_DIR=${acc.configDir}`] : [])];
-    const claudeArgs = resume ? ["--resume", rec.nativeSessionId] : ["--session-id", rec.nativeSessionId];
+    // The agent channel is an extra: if its config cannot be written, the session still starts, without it.
+    const mcpConfig = this.deps.channelConfig ? await this.deps.channelConfig(rec).catch(() => null) : null;
+    const claudeArgs = [...(resume ? ["--resume", rec.nativeSessionId] : ["--session-id", rec.nativeSessionId]), ...(mcpConfig ? ["--mcp-config", mcpConfig] : [])];
     // One shell string (tmux 2.x runs the command with sh -c); every value is quoted.
     const cmd = ["exec", "env", ...envArgs, claude, ...claudeArgs].map((a, i) => (i === 0 ? a : sq(a))).join(" ");
     const r = await this.run(tmuxArgv(this.commanderSource(), this.bin, ["new-session", "-d", "-s", rec.name, "-x", "200", "-y", "50", "-c", rec.workdir, cmd]));
+    if (r.code !== 0 && mcpConfig) await this.deps.onEnded?.(rec).catch(() => {});
     if (r.code !== 0) throw new HttpError(502, "unavailable", `tmux could not start the session: ${r.stderr.trim().slice(0, 300) || `exit ${r.code}`}`);
   }
 
@@ -308,6 +316,45 @@ export class DirectService {
     await this.run(tmuxArgv(this.commanderSource(), this.bin, ["kill-session", "-t", `=${rec.name}`]));
     for (const b of this.bridges.values()) if (b.target === `${COMMANDER_SOURCE_ID}/${rec.name}`) b.close();
     await this.saveSessions(this.sessions.filter((s) => s.id !== id));
+    await this.deps.onEnded?.(rec).catch(() => {}); // the session is ended either way
+  }
+
+  /**
+   * Agent channel delivery: types `text` into a native session as a bracketed paste (so a
+   * multi-line message stays one message), then presses Enter, exactly as the owner's composer
+   * does. Never starts or restarts a session: a stopped one is an error.
+   */
+  async deliver(source: string, session: string, text: string): Promise<void> {
+    // One delivery at a time per target: two pastes inside the Enter delay would merge into one message.
+    const key = `${source}/${session}`;
+    const prev = this.delivering.get(key) ?? Promise.resolve();
+    const run = prev.catch(() => {}).then(() => this.deliverNow(source, session, text));
+    this.delivering.set(key, run);
+    try {
+      await run;
+    } finally {
+      if (this.delivering.get(key) === run) this.delivering.delete(key);
+    }
+  }
+
+  private async deliverNow(source: string, session: string, text: string): Promise<void> {
+    const src = this.sourceById(source);
+    if (!src) throw new HttpError(404, "not_found", "that agent's session source no longer exists");
+    if (!NAME.test(session)) throw new HttpError(400, "invalid_input", "invalid session name");
+    const buf = `achan-${randomBytes(6).toString("hex")}`;
+    const fail = (r: { code: number | null; stderr: string }) =>
+      new HttpError(409, "conflict", `could not reach that agent's session (is it running?): ${r.stderr.trim().split("\n").slice(-1)[0]?.slice(0, 200) || `exit ${r.code}`}`);
+    let r = await this.run(tmuxArgv(src, this.bin, ["set-buffer", "-b", buf, text]));
+    if (r.code !== 0) throw fail(r);
+    r = await this.run(tmuxArgv(src, this.bin, ["paste-buffer", "-p", "-d", "-b", buf, "-t", `=${session}:`]));
+    if (r.code !== 0) {
+      await this.run(tmuxArgv(src, this.bin, ["delete-buffer", "-b", buf]));
+      throw fail(r);
+    }
+    // Sent together with the paste, Claude Code takes Enter as part of it and does not submit.
+    await new Promise((res) => setTimeout(res, 300));
+    r = await this.run(tmuxArgv(src, this.bin, ["send-keys", "-t", `=${session}:`, "Enter"]));
+    if (r.code !== 0) throw fail(r);
   }
 
   private async saveSessions(next: DirectSession[]): Promise<void> {

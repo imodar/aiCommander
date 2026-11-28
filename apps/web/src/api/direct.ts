@@ -42,6 +42,21 @@ export interface AttachResult {
   note?: string;
 }
 
+export interface ChannelMember {
+  id: string;
+  projectId: string;
+  name: string;
+  source: string;
+  session: string;
+  createdAt: string;
+}
+
+export interface ChannelConnect {
+  member: ChannelMember;
+  token: string;
+  commands: Array<{ url: string; command: string }>;
+}
+
 const seg = encodeURIComponent;
 
 export const directApi = {
@@ -58,5 +73,9 @@ export const directApi = {
     request<void>(`/api/direct/attach/${seg(id)}/input`, { method: "POST", body: message === undefined ? { data } : { data, message } }),
   resize: (id: string, cols: number, rows: number) => request<void>(`/api/direct/attach/${seg(id)}/resize`, { method: "POST", body: { cols, rows } }),
   detach: (id: string) => request<void>(`/api/direct/attach/${seg(id)}`, { method: "DELETE" }),
+  channel: (projectId: string) => request<{ members: ChannelMember[]; urls: string[] }>(`/api/direct/projects/${seg(projectId)}/channel`).then((r) => r.data),
+  connect: (projectId: string, body: { source: string; session: string; name: string }) =>
+    request<ChannelConnect>(`/api/direct/projects/${seg(projectId)}/channel`, { method: "POST", body }).then((r) => r.data),
+  disconnect: (id: string) => request<void>(`/api/direct/channel/${seg(id)}`, { method: "DELETE" }),
   streamUrl: (id: string) => `/api/direct/attach/${seg(id)}/stream`,
 };

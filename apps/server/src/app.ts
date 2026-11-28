@@ -49,7 +49,10 @@ import { CentralAgents } from "./team/central-agents";
 import { registerTeam } from "./team/routes";
 import { type MemberRunner, TaskService, TeamService } from "./team/service";
 import { registerDirect } from "./direct/routes";
-import { DirectService } from "./direct/service";
+import { type DirectSession, DirectService } from "./direct/service";
+import { CHANNEL_PATH, channelHandler } from "./channel/mcp";
+import { ChannelService } from "./channel/service";
+import { mkdir, writeFile } from "node:fs/promises";
 import { cliCommand } from "./runtimes/registry";
 import type { AccountId, ProjectId as ProjectIdT } from "@aicommander/contracts";
 
@@ -498,8 +501,32 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
     }
     return out;
   };
+  // Agent channel: native sessions reach Commander and each other over MCP (no model call).
+  let direct: DirectService | null = null;
+  const channel = await ChannelService.load({
+    store,
+    deliver: (source, session, text) => direct!.deliver(source, session, text),
+    paused: () => writePause.paused,
+    notify: (pid) => bus.notify(pid),
+  });
+  const localChannelUrl = `http://${config.host.includes(":") ? `[${config.host}]` : config.host}:${config.port}${CHANNEL_PATH}`;
+  const channelUrls = [localChannelUrl, ...config.allowedOrigins.filter((o) => !/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:|$)/.test(o)).map((o) => `${o}${CHANNEL_PATH}`)];
+  const channelConfig = async (rec: DirectSession): Promise<string> => {
+    const base = rec.title.toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^[^a-z0-9]+|-+$/g, "").slice(0, 30);
+    const taken = channel.list(rec.projectId).some((m) => m.name === base && !(m.source === "commander" && m.session === rec.name));
+    const name = base && !taken ? base : rec.name;
+    const { token } = await channel.connect({ projectId: rec.projectId, name, source: "commander", session: rec.name });
+    const dir = store.files.root.join("system", "direct", "mcp");
+    await mkdir(dir, { recursive: true, mode: 0o700 });
+    const file = `${dir}/${rec.id}.json`;
+    const body = { mcpServers: { commander: { type: "http", url: localChannelUrl, headers: { Authorization: `Bearer ${token}` } } } };
+    await writeFile(file, JSON.stringify(body, null, 2), { mode: 0o600 });
+    return file;
+  };
+  ctx.mountRaw((p) => p === CHANNEL_PATH, channelHandler(channel, store));
+
   // Direct mode: the owner types into native Claude Code sessions; Commander is only the terminal.
-  const direct = await DirectService.load({
+  direct = await DirectService.load({
     store,
     claudePath: async () => deps.orchestratorDefaults?.claudePath ?? (await cliCommand("claude-code", runtimesFile)),
     accountEnv: async (id) => {
@@ -516,10 +543,12 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
       return { path: r.workspace.path };
     },
     paused: () => writePause.paused,
+    channelConfig,
+    onEnded: (rec) => channel.forget("commander", rec.name),
     ...(deps.direct?.binaries ? { binaries: deps.direct.binaries } : {}),
     ...(deps.direct?.commanderSocket ? { commanderSocket: deps.direct.commanderSocket } : {}),
   });
-  registerDirect(app, ctx, direct);
+  registerDirect(app, ctx, direct, { channel, channelUrls });
   registerSteering(app, ctx);
   registerWorkspace(app, ctx);
   registerServers(app, ctx, {

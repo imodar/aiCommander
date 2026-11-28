@@ -4,6 +4,7 @@ import { z } from "zod";
 import type { AppContext } from "../app";
 import { SSE_HEADERS } from "../events/sse";
 import { HttpError } from "../http/errors";
+import type { ChannelService } from "../channel/service";
 import type { DirectService } from "./service";
 import { TmuxSource } from "./tmux";
 
@@ -23,12 +24,18 @@ const Input = z.strictObject({
 const Resize = z.strictObject({ cols: z.number().int().min(10).max(1000), rows: z.number().int().min(2).max(500) });
 const Start = z.strictObject({ accountId: z.string().max(80).nullable().default(null), title: z.string().max(120).optional() });
 const Sources = z.strictObject({ sources: z.array(TmuxSource).max(20) });
+const Connect = z.strictObject({ source: z.string().min(1).max(40), session: z.string().min(1).max(64), name: z.string().min(1).max(40) });
+
+/** The one command that adds the channel to a running Claude Code setup (user scope, for that OS user). */
+export function mcpAddCommand(url: string, token: string): string {
+  return `claude mcp add --scope user --transport http commander ${url} --header "Authorization: Bearer ${token}"`;
+}
 
 /**
  * Direct mode routes. Owner only (admin scope): a terminal is the owner typing into a native
  * session, never a service token. State changes go through the usual cookie + CSRF + Origin checks.
  */
-export function registerDirect(app: FastifyInstance, ctx: AppContext, direct: DirectService): void {
+export function registerDirect(app: FastifyInstance, ctx: AppContext, direct: DirectService, ch: { channel: ChannelService; channelUrls: string[] }): void {
   const owner = (req: FastifyRequest) => {
     const p = ctx.requireScope(req, "admin");
     if (p.actor.kind !== "owner") throw new HttpError(403, "forbidden", "terminals are for the owner only");
@@ -119,6 +126,38 @@ export function registerDirect(app: FastifyInstance, ctx: AppContext, direct: Di
   app.delete("/api/direct/attach/:id", async (req, reply) => {
     owner(req);
     direct.bridge((req.params as { id: string }).id).close();
+    return reply.status(204).send();
+  });
+
+  // ---- agent channel (native sessions talk to Commander and to each other over MCP) ----
+
+  app.get("/api/direct/projects/:pid/channel", async (req) => {
+    owner(req);
+    const pid = await project(req);
+    return { members: ch.channel.list(pid), urls: ch.channelUrls };
+  });
+
+  /** Connects an existing session (for example orch in a container). The token is shown once. */
+  app.post("/api/direct/projects/:pid/channel", async (req, reply) => {
+    const p = owner(req);
+    const pid = await project(req);
+    const body = Connect.parse(req.body);
+    if (!direct.listSources().some((s) => s.id === body.source && (!s.projectId || s.projectId === pid))) {
+      throw new HttpError(400, "invalid_input", "connect a session from one of this project's session sources (Commander's own sessions are connected when they start)");
+    }
+    const r = await ch.channel.connect({ projectId: pid, ...body });
+    await ctx.security
+      .record({ type: "direct.channel_connected", outcome: "succeeded", actor: p.actor, ip: req.ip, projectId: pid, detail: `${body.name} = ${body.source}/${body.session}` })
+      .catch((err: unknown) => req.log.error({ err }, "security log write failed"));
+    return reply.status(201).send({ member: r.member, token: r.token, commands: ch.channelUrls.map((u) => ({ url: u, command: mcpAddCommand(u, r.token) })) });
+  });
+
+  app.delete("/api/direct/channel/:id", async (req, reply) => {
+    const p = owner(req);
+    const m = await ch.channel.disconnect((req.params as { id: string }).id);
+    await ctx.security
+      .record({ type: "direct.channel_disconnected", outcome: "succeeded", actor: p.actor, ip: req.ip, projectId: m.projectId as ProjectId, detail: `${m.name} = ${m.source}/${m.session}` })
+      .catch((err: unknown) => req.log.error({ err }, "security log write failed"));
     return reply.status(204).send();
   });
 

@@ -41,6 +41,49 @@ browser (xterm.js) ──POST keys──▶ Commander ──stdin──▶ pty-h
   (for example after a Commander restart), opening it again continues the same conversation
   with `claude --resume <id>`.
 
+## Agent channel: sessions talk to Commander and to each other
+
+Typing into a session directly must not cut it off from the other agents. Each native session
+can be connected to its project's **agent channel**, an MCP server inside Commander (MCP is
+Claude Code's official way to add tools). The channel calls no model and adds no API cost.
+
+Tools a connected session gets (server name `commander`):
+
+| Tool | |
+|---|---|
+| `list_agents` | who this session is, and the project's other connected sessions |
+| `send_to_agent` | types a message into another session (prefixed `[from <name> via Commander]`), as a paste plus Enter, and logs it |
+| `post_note` | adds a note to the project's shared log without interrupting anyone |
+| `read_channel` | reads the shared log |
+| `read_project_document` | reads a steering document of the project (CLAUDE.md, MEMORY.md, ...) |
+
+- The shared log is a normal session of the project titled **Agent channel**, so the owner reads
+  it in Commander like any conversation.
+- **Sessions Commander starts** are connected automatically. Each start passes
+  `--mcp-config <file>` with a new token (the file is 0600 under `system/direct/mcp/`). The name
+  other agents use is taken from the session title.
+- **Existing sessions** (`orch`, `tl`): in the Direct panel, press *Connect* on the session,
+  choose its name, and run the command shown once, as the user that runs that session (inside its
+  container for a container session):
+  `claude mcp add --scope user --transport http commander <url> --header "Authorization: Bearer <token>"`.
+  Claude Code loads MCP servers at start, so the tools appear once that session restarts. Commander
+  never restarts it.
+- **Which URL**: the panel offers Commander's own address (for sessions on the same machine) and
+  each public origin in `AICOMMANDER_ALLOWED_ORIGINS` (for example
+  `https://ai.modar.cc/agent-channel/mcp`). A container usually cannot reach the host's
+  `127.0.0.1`, so a container session uses the public address, which Apache already proxies.
+
+Security: one token per session, only its SHA-256 is stored (`settings/agent-channel.json`); the
+caller is identified by the token alone, so a session cannot speak as another one. A session
+reaches only connected sessions of its own project. Delivered text is plain text: control characters (ESC, CR, ...) are removed so a message cannot
+end the paste early and type keys. Deliveries to one session run one at a time. Delivery presses
+Enter like the composer does, so a session that is waiting on its own question or permission
+prompt may take that Enter as an answer. Sends are limited to 20 a minute per session,
+and refused while AI actions are paused. Ending a Commander session or pressing *Disconnect*
+revokes its token. Connecting and disconnecting are in the security log. Text from another agent
+reaches the receiving session as a typed message, and Claude Code's own permissions still apply
+to anything it does next.
+
 ## Authentication and billing
 
 Direct mode runs the official, unmodified Claude Code CLI in its normal interactive mode, signed
@@ -106,3 +149,7 @@ when there is no `python3`). `deploy/account/check.sh` reports both. Optional ov
 | `POST /api/direct/attach/:id/input` | `{data, message?}` keys (and the composer message for the log) |
 | `POST /api/direct/attach/:id/resize` | `{cols, rows}` |
 | `DELETE /api/direct/attach/:id` | detach (the session keeps running) |
+| `GET /api/direct/projects/:pid/channel` | agent channel members and the URLs a session can use |
+| `POST /api/direct/projects/:pid/channel` | `{source, session, name}` connect an existing session → token (shown once) and commands |
+| `DELETE /api/direct/channel/:id` | disconnect (revokes the token) |
+| `POST /agent-channel/mcp` | the MCP endpoint (Streamable HTTP, bearer channel token) |

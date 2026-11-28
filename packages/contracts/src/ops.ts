@@ -44,6 +44,8 @@ export const SecurityEventType = z.enum([
   "direct.attached",
   "direct.session_started",
   "direct.session_ended",
+  "direct.channel_connected",
+  "direct.channel_disconnected",
 ]);
 export type SecurityEventType = z.infer<typeof SecurityEventType>;
 

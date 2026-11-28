@@ -48,6 +48,14 @@ beforeEach(() => {
           { id: "lane1", label: "lane1", kind: "docker", projectId, state: "ok", sessions: [{ name: "orch", attachedClients: 1, createdAt: now, command: "claude", path: "/AI/modar/code/plusINTRANET", claude: true }] },
         ],
       });
+    if (p === `/api/direct/projects/${projectId}/channel`) {
+      if (init.method !== "POST") return json(200, { members: [], urls: ["http://127.0.0.1:8787/agent-channel/mcp"] });
+      return json(201, {
+        member: { id: "am_0123456789abcdef", projectId, name: "orch", source: "lane1", session: "orch", createdAt: now },
+        token: "acht_TOKEN",
+        commands: [{ url: "https://ai.example/agent-channel/mcp", command: 'claude mcp add --scope user --transport http commander https://ai.example/agent-channel/mcp --header "Authorization: Bearer acht_TOKEN"' }],
+      });
+    }
     if (p === "/api/accounts") return json(200, observed({ storeConfigured: true, accounts: [] }));
     return json(404, { error: { code: "not_found", message: "nope", retryable: false } });
   }));
@@ -74,6 +82,19 @@ describe("Command Room modes", () => {
     expect(within(list).getByText("Also open in 1 other terminal")).toBeTruthy();
     await user.click(within(list).getAllByRole("button", { name: "Open" })[0]!);
     expect((await screen.findByRole("region", { name: "Fake terminal" })).textContent).toBe("lane1/orch/type");
+    expect(posts.filter((x) => x.url.includes("/messages"))).toEqual([]);
+  });
+
+  it("connects orch to the agent channel and shows the one-time claude mcp add command", async () => {
+    const user = userEvent.setup();
+    renderRoom();
+    const list = await screen.findByRole("complementary", { name: "Native sessions" });
+    await within(list).findByText("Not connected to the agent channel");
+    await user.click(within(list).getByRole("button", { name: "Connect" }));
+    await user.click(within(list).getByRole("button", { name: "Create token" }));
+    const cmd = await within(list).findByLabelText("Command to connect");
+    expect(cmd.textContent).toContain("claude mcp add --scope user --transport http commander https://ai.example/agent-channel/mcp");
+    expect(posts.find((x) => x.url.endsWith("/channel"))?.body).toEqual({ source: "lane1", session: "orch", name: "orch" });
     expect(posts.filter((x) => x.url.includes("/messages"))).toEqual([]);
   });
 

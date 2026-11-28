@@ -1,0 +1,147 @@
+import { execFileSync } from "node:child_process";
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import type { AddressInfo } from "node:net";
+import os from "node:os";
+import path from "node:path";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { afterEach, describe, expect, it } from "vitest";
+import { plainText } from "../src/channel/service";
+import { createProject, login, startServer, type TestServer } from "./helpers";
+
+const hasTmux = (() => {
+  try {
+    execFileSync("tmux", ["-V"]);
+    execFileSync("python3", ["-V"]);
+    return true;
+  } catch {
+    return false;
+  }
+})();
+
+let s: TestServer | null = null;
+const sockets: string[] = [];
+afterEach(async () => {
+  await s?.close();
+  s = null;
+  for (const sock of sockets.splice(0)) {
+    try {
+      execFileSync("tmux", ["-L", sock, "kill-server"], { stdio: "ignore" });
+    } catch {
+      /* already gone */
+    }
+  }
+});
+
+async function mcp(url: string, token: string): Promise<Client> {
+  const c = new Client({ name: "test-agent", version: "1.0.0" });
+  await c.connect(new StreamableHTTPClientTransport(new URL(url), { requestInit: { headers: { Authorization: `Bearer ${token}` } } }));
+  return c;
+}
+const text = (r: unknown) => (r as { content: Array<{ text: string }> }).content[0]!.text;
+const pane = (sock: string, name: string) => execFileSync("tmux", ["-L", sock, "capture-pane", "-p", "-t", `=${name}:`]).toString();
+async function waitPane(sock: string, name: string, re: RegExp): Promise<string> {
+  for (let i = 0; i < 40; i++) {
+    const p = pane(sock, name);
+    if (re.test(p)) return p;
+    await new Promise((r) => setTimeout(r, 150));
+  }
+  return pane(sock, name);
+}
+
+describe("agent channel: delivered text", () => {
+  it("drops escape and other control characters, so a message cannot end the paste and type keys", () => {
+    expect(plainText("run\x1b[201~/exit\rnow\ttab\r\nline\u009b")).toBe("run[201~/exit\nnow\ttab\nline");
+  });
+});
+
+describe.skipIf(!hasTmux)("agent channel: native sessions talk to Commander and to each other", () => {
+  it("connects sessions, delivers messages between them, keeps the shared log, and revokes tokens", async () => {
+    const base = await mkdtemp(path.join(os.tmpdir(), "aic-chan-"));
+    const repo = path.join(base, "repos", "app");
+    await mkdir(repo, { recursive: true });
+    // Stand-in for claude: prints its arguments, then echoes every line it receives.
+    const fake = path.join(base, "claude");
+    await writeFile(fake, `#!/bin/sh\necho "ARGS[$*]"\nwhile IFS= read -r l; do echo "got[$l]"; done\n`);
+    await chmod(fake, 0o755);
+    const own = `aic-chan-${process.pid}-own`;
+    const lab = `aic-chan-${process.pid}-lab`;
+    sockets.push(own, lab);
+    // An existing session Commander did not start ("orch" in a container, here a local tmux).
+    execFileSync("tmux", ["-L", lab, "new-session", "-d", "-s", "orch", "-x", "200", "-y", "40", "sh", "-c", `while IFS= read -r l; do echo "orch-got[$l]"; done`]);
+    try {
+      s = await startServer({ config: { workspaceRoots: [path.join(base, "repos")] }, orchestratorDefaults: { claudePath: fake }, direct: { commanderSocket: own } });
+      const b = await login(s.app);
+      const p = await createProject(s.app, b, "alpha");
+      expect((await s.app.inject({ method: "PUT", url: `/api/projects/${p.id}/workspace`, headers: b.headers(), payload: { location: { kind: "local", path: repo } } })).statusCode).toBe(200);
+      expect((await s.app.inject({ method: "PUT", url: "/api/direct/sources", headers: b.headers(), payload: { sources: [{ id: "lab", label: "Lab", kind: "local", socket: lab, projectId: p.id }] } })).statusCode).toBe(200);
+
+      // A Commander-started session is connected on start, through --mcp-config (a 0600 file).
+      const rec = (await s.app.inject({ method: "POST", url: `/api/direct/projects/${p.id}/sessions`, headers: b.headers(), payload: { title: "Main" } })).json() as { id: string; name: string };
+      const args = await waitPane(own, rec.name, /ARGS\[/);
+      const cfgPath = /--mcp-config (\S+)\]/.exec(args)?.[1];
+      expect(cfgPath).toBeTruthy();
+      expect((await stat(cfgPath!)).mode & 0o077).toBe(0);
+      const cfg = JSON.parse(await readFile(cfgPath!, "utf8")) as { mcpServers: { commander: { type: string; url: string; headers: { Authorization: string } } } };
+      expect(cfg.mcpServers.commander.type).toBe("http");
+      const mainToken = cfg.mcpServers.commander.headers.Authorization.replace(/^Bearer /, "");
+
+      // The owner connects orch; the token is returned once, with the claude mcp add command.
+      const bad = await s.app.inject({ method: "POST", url: `/api/direct/projects/${p.id}/channel`, headers: b.headers(), payload: { source: "nope", session: "orch", name: "orch" } });
+      expect(bad.statusCode).toBe(400);
+      const conn = await s.app.inject({ method: "POST", url: `/api/direct/projects/${p.id}/channel`, headers: b.headers(), payload: { source: "lab", session: "orch", name: "orch" } });
+      expect(conn.statusCode).toBe(201);
+      const { token: orchToken, member, commands } = conn.json() as { token: string; member: { id: string }; commands: Array<{ command: string }> };
+      expect(commands[0]!.command).toMatch(/^claude mcp add --scope user --transport http commander http:\/\/127\.0\.0\.1:\d+\/agent-channel\/mcp --header "Authorization: Bearer acht_/);
+      const list = (await s.app.inject({ method: "GET", url: `/api/direct/projects/${p.id}/channel`, headers: b.headers() })).json() as { members: Array<{ name: string; tokenHash?: string }> };
+      expect(list.members.map((m) => m.name).sort()).toEqual(["main", "orch"]);
+      expect(list.members.every((m) => m.tokenHash === undefined)).toBe(true);
+
+      await s.app.listen({ port: 0, host: "127.0.0.1" });
+      const url = `http://127.0.0.1:${(s.app.server.address() as AddressInfo).port}/agent-channel/mcp`;
+
+      // No token, or a wrong one: refused.
+      expect((await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" })).status).toBe(401);
+      expect((await fetch(url, { method: "POST", headers: { authorization: `Bearer acht_${"x".repeat(43)}` }, body: "{}" })).status).toBe(401);
+
+      const orch = await mcp(url, orchToken);
+      const tools = (await orch.listTools()).tools.map((t) => t.name).sort();
+      expect(tools).toEqual(["list_agents", "post_note", "read_channel", "read_project_document", "send_to_agent"]);
+      expect(JSON.parse(text(await orch.callTool({ name: "list_agents", arguments: {} }))).data).toMatchObject({ you: "orch", agents: [{ name: "main" }] });
+
+      // orch -> main: typed into main's session.
+      const sent = await orch.callTool({ name: "send_to_agent", arguments: { to: "main", message: "please run the tests" } });
+      expect(sent.isError).toBeFalsy();
+      expect(await waitPane(own, rec.name, /got\[\[from orch via Commander\] please run the tests\]/)).toMatch(/got\[\[from orch via Commander\] please run the tests\]/);
+
+      // main -> orch, with the token Commander gave main.
+      const main = await mcp(url, mainToken);
+      await main.callTool({ name: "send_to_agent", arguments: { to: "orch", message: "tests pass" } });
+      expect(await waitPane(lab, "orch", /orch-got\[\[from main via Commander\] tests pass\]/)).toMatch(/orch-got\[\[from main via Commander\] tests pass\]/);
+      // Unknown agent: a clear error, nothing typed anywhere.
+      const unknown = await main.callTool({ name: "send_to_agent", arguments: { to: "ghost", message: "x" } });
+      expect(unknown.isError).toBe(true);
+
+      await main.callTool({ name: "post_note", arguments: { text: "release notes drafted" } });
+      const log = JSON.parse(text(await orch.callTool({ name: "read_channel", arguments: { limit: 10 } }))).data as Array<{ from: string; to: string[]; text: string }>;
+      expect(log.map((m) => [m.from, m.to, m.text])).toEqual([
+        ["orch", ["main"], "please run the tests"],
+        ["main", ["orch"], "tests pass"],
+        ["main", [], "release notes drafted"],
+      ]);
+      // The owner sees the same log as a session of the project.
+      const sessions = (await s.app.inject({ method: "GET", url: `/api/projects/${p.id}/sessions`, headers: b.headers() })).json() as { data: Array<{ title: string; messageCount: number }> };
+      expect(sessions.data.find((x) => x.title === "Agent channel")?.messageCount).toBe(3);
+
+      // Disconnecting orch revokes its token; ending main revokes main's.
+      await orch.close();
+      expect((await s.app.inject({ method: "DELETE", url: `/api/direct/channel/${member.id}`, headers: b.headers() })).statusCode).toBe(204);
+      await expect(mcp(url, orchToken)).rejects.toThrow();
+      await main.close();
+      expect((await s.app.inject({ method: "DELETE", url: `/api/direct/sessions/${rec.id}`, headers: b.headers() })).statusCode).toBe(204);
+      await expect(mcp(url, mainToken)).rejects.toThrow();
+    } finally {
+      await rm(base, { recursive: true, force: true });
+    }
+  }, 40_000);
+});
