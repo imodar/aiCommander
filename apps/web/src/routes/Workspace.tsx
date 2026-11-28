@@ -419,30 +419,36 @@ function ChannelLine({ s, projectId, onChanged }: { s: LiveSession; projectId: s
 function Problems({ view }: { view: LiveView }) {
   const bad = view.sources.filter((s) => s.state === "error");
   if (!bad.length) return null;
+  // Everything one root command fixes is fixed by that one command; the rest is listed with its reason.
+  const rest = bad.filter((s) => !(view.fix && s.setup));
   return (
     <Panel title="Can't see these yet" icon="warning">
-      {bad.map((s) => {
-        const fix = s.setup ?? s.sudoers;
-        return (
-          <div key={s.id} className="flex flex-col gap-1 font-body text-body-sm">
-            <span className="font-title text-title-sm">{s.label}</span>
-            <span className="font-mono text-mono-sm text-error break-words" dir="ltr">
-              {s.error}
-            </span>
-            {fix && (
-              <>
-                <span className="text-on-surface-variant">{s.setup ? "Run this once on the server as root:" : "Install this sudoers rule once as root:"}</span>
-                <pre className="p-gutter-xs rounded bg-surface-container font-mono text-mono-sm whitespace-pre-wrap break-all" dir="ltr">
-                  {fix}
-                </pre>
-                <Button className="self-start py-0.5" onClick={() => void navigator.clipboard?.writeText(fix)}>
-                  Copy
-                </Button>
-              </>
-            )}
-          </div>
-        );
-      })}
+      {view.fix && (
+        <div className="flex flex-col gap-1 font-body text-body-sm">
+          <span>
+            Commander cannot read <span className="font-semibold">{view.fix.sources.join(", ")}</span> yet. Run this once on the server as root:
+          </span>
+          <pre className="p-gutter-xs rounded bg-surface-container font-mono text-mono-sm whitespace-pre-wrap break-all" dir="ltr">
+            {view.fix.command}
+          </pre>
+          <Button className="self-start py-0.5" onClick={() => void navigator.clipboard?.writeText(view.fix!.command)}>
+            Copy
+          </Button>
+        </div>
+      )}
+      {rest.map((s) => (
+        <details key={s.id} className="font-body text-body-sm">
+          <summary className="cursor-pointer font-title text-title-sm">{s.label}</summary>
+          <span className="block font-mono text-mono-sm text-error break-words" dir="ltr">
+            {s.error}
+          </span>
+          {s.sudoers && (
+            <pre className="mt-1 p-gutter-xs rounded bg-surface-container font-mono text-mono-sm whitespace-pre-wrap break-all" dir="ltr">
+              {s.sudoers}
+            </pre>
+          )}
+        </details>
+      ))}
     </Panel>
   );
 }

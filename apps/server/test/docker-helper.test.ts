@@ -165,6 +165,25 @@ describe.skipIf(!canRun)("docker helper: reaches tmux in an allowed container, r
     expect(await run(["lane1", "tmux", "new-window", "-d", "-n", "achan-connect", "-c", "/tmp", "-t", "=orch:", connect("https://ai.example/agent-channel/mcp")])).toMatchObject({ code: 0 });
     expect(await run(["lane1", "tmux", "new-window", "-d", "-n", "achan-connect", "-c", "/tmp", "-t", "=orch:", connect("https://ai.example/agent-channel/mcp").replace(/^PATH=\S+ /, "")])).toMatchObject({ code: 126 });
     expect((await run(["lane1", "tmux", "capture-pane", "-p", "-J", "-t", "=orch:", "-S", "-20"])).out).toContain("orch-got[through the helper]");
+
+    // A source saved with sudo (before the helper existed) goes through the helper by itself, and
+    // everything the helper refuses is fixed by one root command.
+    const old = await s.app.inject({
+      method: "PUT",
+      url: "/api/direct/sources",
+      headers: b.headers(),
+      payload: { sources: [{ id: "lane1", label: "lane1", kind: "docker", container: "lane1", socket: "tmux", sudo: true }, { id: "glm1", label: "glm1", kind: "docker", container: "glm1", sudo: true }] },
+    });
+    expect(old.statusCode).toBe(200);
+    const live = (await s.app.inject({ method: "GET", url: `/api/direct/projects/${p.id}/live`, headers: b.headers() })).json() as {
+      sources: Array<{ id: string; state: string; sudoers?: string }>;
+      sessions: Array<{ source: string; name: string }>;
+      fix: { command: string; sources: string[] } | null;
+    };
+    expect(live.sessions.filter((x) => x.source === "lane1").map((x) => x.name)).toEqual(["orch"]);
+    expect(live.sources.find((x) => x.id === "glm1")).toMatchObject({ state: "error" });
+    expect(live.sources.find((x) => x.id === "glm1")?.sudoers).toBeUndefined();
+    expect(live.fix).toMatchObject({ sources: ["glm1"], command: expect.stringMatching(/^bash \S+docker-access\.sh glm1$/) });
     await rm(dir, { recursive: true, force: true });
   }, 40_000);
 });

@@ -130,7 +130,7 @@ export function registerDirect(
       }
       return { ...s, channel };
     });
-    return { paused: live.paused, sources: live.sources.map(({ sessions: _s, ...rest }) => rest), sessions, channel: log, branches };
+    return { paused: live.paused, fix: live.fix, sources: live.sources.map(({ sessions: _s, ...rest }) => rest), sessions, channel: log, branches };
   });
 
   app.post("/api/direct/projects/:pid/sessions", async (req, reply) => {

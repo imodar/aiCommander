@@ -90,7 +90,7 @@ export interface DirectDeps {
    * Containers linked to the project (Project setup). Each one is searched for tmux sessions on its
    * own, so the owner never fills a source form for them.
    */
-  linkedContainers?: (projectId: ProjectId) => Promise<string[]>;
+  linkedContainers?: (projectId: ProjectId) => Promise<Array<{ name: string; explicit: boolean }>>;
   /**
    * How Commander reaches docker for those containers (AICOMMANDER_DIRECT_DOCKER). Unset: directly
    * as root, through the docker helper once its socket exists, else with sudo.
@@ -163,6 +163,8 @@ const CONTAINER_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
 const autoId = (container: string, user: string) =>
   `auto-${container.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/-+$/, "").slice(0, 24)}${user ? `-${user.toLowerCase().replace(/[^a-z0-9]+/g, "").slice(0, 8)}` : ""}`.replace(/-+$/, "");
 const AUTO_TTL_MS = 60_000;
+/** A container made for one run (CI jobs and their databases carry a timestamp or run id in the name). */
+export const looksThrowaway = (name: string) => /\d{8,}/.test(name);
 
 export interface DirectSessionView {
   id: string;
@@ -268,7 +270,28 @@ export class DirectService {
 
   private sourceById(id: string): Pick<TmuxSource, "kind" | "container" | "user" | "socket" | "sudo" | "helper"> | null {
     if (id === COMMANDER_SOURCE_ID) return this.commanderSource();
-    return this.sources.find((s) => s.id === id) ?? this.autoById.get(id) ?? null;
+    const s = this.sources.find((x) => x.id === id) ?? this.autoById.get(id);
+    return s ? this.effective(s) : null;
+  }
+
+  /**
+   * A docker source saved with sudo goes through the docker helper once the helper is installed:
+   * on installs whose service cannot use sudo (NoNewPrivileges), that is the only way in.
+   */
+  private effective<T extends Pick<TmuxSource, "kind" | "sudo" | "helper">>(s: T): T {
+    if (s.kind !== "docker" || !s.sudo || s.helper || !existsSync(this.helperSocket)) return s;
+    const { sudo: _sudo, ...rest } = s;
+    return { ...(rest as T), helper: true };
+  }
+
+  /** The one root command that lets Commander reach a docker source it cannot reach now, if one can. */
+  private fixFor(s: TmuxSource, error: string): string | null {
+    if (s.kind !== "docker" || !s.container) return null;
+    const e = this.effective(s);
+    const sudoBlocked = /effective uid is not 0|no new privileges|nosuid/i.test(error);
+    const refused = /docker helper|not allowed|aicommander-docker/i.test(error);
+    if (!(e.helper && refused) && !sudoBlocked && !/permission denied.*docker/i.test(error)) return null;
+    return helperSetupFor({ ...e, sudo: false, helper: true }, HELPER_SETUP);
   }
 
   /** A source this project may use: its own or shared configured sources, or one found in its containers. */
@@ -312,7 +335,9 @@ export class DirectService {
   }
 
   private async findAutoSources(projectId: ProjectId): Promise<TmuxSource[]> {
-    const names = [...new Set(await this.deps.linkedContainers!(projectId).catch(() => [] as string[]))].filter((n) => CONTAINER_NAME.test(n)).slice(0, 10);
+    const linked = await this.deps.linkedContainers!(projectId).catch(() => [] as Array<{ name: string; explicit: boolean }>);
+    const explicit = new Set(linked.filter((l) => l.explicit).map((l) => l.name));
+    const names = [...new Set(linked.map((l) => l.name))].filter((n) => CONTAINER_NAME.test(n)).slice(0, 30);
     const configured = new Set(this.sources.filter((s) => s.kind === "docker" && (!s.projectId || s.projectId === projectId)).map((s) => s.container));
     const users = ["", ...(this.deps.probeUsers ?? ["1000", "1001", "1002"])];
     const mode = this.deps.autoDocker?.mode ?? (process.getuid?.() === 0 ? "direct" : existsSync(this.helperSocket) ? "helper" : "sudo");
@@ -329,18 +354,21 @@ export class DirectService {
             ...(mode === "sudo" ? { sudo: true } : mode === "helper" ? { helper: true } : {}),
             projectId,
           });
-          const first = await this.tmuxSessions(mk(""));
+          const first = await this.tmuxSessions(this.effective(mk("")));
           if ("error" in first) {
             // Not on this server (another host's container): nothing to show here.
             if (/no such container|not running|is paused/i.test(first.error)) return [];
-            return [mk("")];
+            // Only a container the owner linked by name is worth a fix; the members of a linked
+            // stack (CI runs, databases) that cannot be read are left out instead of listed.
+            return explicit.has(container) || !looksThrowaway(container) ? [mk("")] : [];
           }
           const found: TmuxSource[] = first.sessions.length ? [mk("")] : [];
           for (const u of users.slice(1)) {
-            const r = await this.tmuxSessions(mk(u));
+            const r = await this.tmuxSessions(this.effective(mk(u)));
             if ("sessions" in r && r.sessions.length) found.push(mk(u));
           }
-          return found.length ? found : [mk("")];
+          // A stack member without tmux sessions is not shown; a container linked by name always is.
+          return found.length ? found : explicit.has(container) ? [mk("")] : [];
         }),
     );
     return perContainer.flat();
@@ -392,9 +420,10 @@ export class DirectService {
     const others = await Promise.all(
       [...this.sources.filter((s) => !s.projectId || s.projectId === projectId), ...auto]
         .map(async (s): Promise<SourceView> => {
-          const r = await this.tmuxSessions(s);
-          const hint = sudoersFor(this.deps.account ?? os.userInfo().username, s, this.bin.docker);
-          const setup = helperSetupFor(s, HELPER_SETUP);
+          const r = await this.tmuxSessions(this.effective(s));
+          const fix = "error" in r ? this.fixFor(s, r.error) : null;
+          const hint = fix ? null : sudoersFor(this.deps.account ?? os.userInfo().username, this.effective(s), this.bin.docker);
+          const setup = fix ?? helperSetupFor(this.effective(s), HELPER_SETUP);
           return {
             id: s.id,
             label: s.label,
@@ -420,7 +449,7 @@ export class DirectService {
   }
 
   /** Every session of the project with what it is doing now, for the project screen. */
-  async live(projectId: ProjectId): Promise<{ sources: SourceView[]; sessions: LiveSession[]; paused: boolean }> {
+  async live(projectId: ProjectId): Promise<{ sources: SourceView[]; sessions: LiveSession[]; paused: boolean; fix: { command: string; sources: string[] } | null }> {
     const v = await this.view(projectId);
     const rows: LiveSession[] = [];
     for (const src of v.sources) {
@@ -458,7 +487,10 @@ export class DirectService {
       }
     };
     await Promise.all(Array.from({ length: Math.min(6, rows.length) }, worker));
-    return { sources: v.sources, sessions: rows, paused: v.paused };
+    // One root command for everything Commander cannot reach yet (each container once).
+    const fixes = [...new Set(v.sources.filter((x) => x.state === "error" && x.setup).map((x) => x.setup!))];
+    const fix = fixes.length ? { command: fixes.join(" && "), sources: v.sources.filter((x) => x.state === "error" && x.setup).map((x) => x.label) } : null;
+    return { sources: v.sources, sessions: rows, paused: v.paused, fix };
   }
 
   /**

@@ -34,7 +34,7 @@ const BindingsFile = z.strictObject({ schemaVersion: z.literal(1), bindings: z.r
 
 export interface ResolvedGitHub {
   repo: string;
-  from: "binding" | "git-source";
+  from: "binding" | "git-source" | "folder";
   account: { id: string | null; label: string; missing: boolean };
   /** null when no usable connection: see `problem`. */
   client: GitHubClient | null;
@@ -66,6 +66,9 @@ export class GitHubBindings {
     private readonly defaultClient: () => Promise<GitHubClient | null>,
     private readonly makeClient: (tokenSource: () => Promise<string>) => GitHubClient,
   ) {}
+
+  /** The GitHub repository the project's work folder is a checkout of (its origin), when nothing else names one. */
+  folderRepo: ((projectId: ProjectId) => Promise<string | null>) | null = null;
 
   private async all(): Promise<Record<string, ProjectGitHubBinding>> {
     return (await this.store.files.readJson(FILE, BindingsFile))?.bindings ?? {};
@@ -116,9 +119,11 @@ export class GitHubBindings {
   /** The repository and connection in effect for a project, or null if it has neither a binding nor a github.com source. */
   async resolve(project: Project): Promise<ResolvedGitHub | null> {
     const binding = await this.get(project.id);
-    const repo = binding?.repo ?? gitSourceRepos(project)[0];
+    const fromSource = binding ? undefined : gitSourceRepos(project)[0];
+    const fromFolder = binding || fromSource ? null : await this.folderRepo?.(project.id).catch(() => null) ?? null;
+    const repo = binding?.repo ?? fromSource ?? fromFolder;
     if (!repo) return null;
-    const from = binding ? "binding" : "git-source";
+    const from = binding ? "binding" : fromSource ? "git-source" : "folder";
     if (binding?.accountId) {
       const a = await this.accountClient(binding.accountId);
       return {
@@ -152,4 +157,10 @@ export class GitHubBindings {
   async clientForAccount(id: string): Promise<GitHubClient | null> {
     return (await this.accountClient(id)).client;
   }
+}
+
+/** owner/name of a github.com remote URL (https, ssh or scp form), else null. Pure, for tests. */
+export function githubRepoFromUrl(url: string): string | null {
+  const m = /^(?:https?:\/\/(?:[^@/]+@)?github\.com\/|ssh:\/\/git@github\.com(?::22)?\/|git@github\.com:)([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/.exec(url.trim());
+  return m ? `${m[1]}/${m[2]}` : null;
 }

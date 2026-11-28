@@ -1,3 +1,4 @@
+import { execFile } from "node:child_process";
 import { createHash, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import cookie from "@fastify/cookie";
@@ -49,6 +50,7 @@ import { CentralAgents } from "./team/central-agents";
 import { registerTeam } from "./team/routes";
 import { type MemberRunner, TaskService, TeamService } from "./team/service";
 import { registerDirect } from "./direct/routes";
+import { githubRepoFromUrl } from "./github/bindings";
 import { type DirectSession, DirectService } from "./direct/service";
 import { CHANNEL_PATH, channelHandler } from "./channel/mcp";
 import { ChannelService, type RosterEntry } from "./channel/service";
@@ -479,6 +481,22 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
   registerOwnerEvents(app, ctx);
   registerAccountRoutes(app, ctx);
   registerMcpServerRoutes(app, ctx);
+  // A project whose work folder is a GitHub checkout uses that repository unless one is chosen.
+  const folderRepoCache = new Map<string, { at: number; repo: string | null }>();
+  githubBindings.folderRepo = async (pid) => {
+    const hit = folderRepoCache.get(pid);
+    if (hit && Date.now() - hit.at < 60_000) return hit.repo;
+    const r = await workspace.resolve(pid).catch(() => null);
+    let repo: string | null = null;
+    if (r && !("error" in r) && r.workspace.kind === "local") {
+      const url = await new Promise<string>((res) =>
+        execFile("git", ["-c", "safe.directory=*", "-C", r.workspace.path, "config", "--get", "remote.origin.url"], { timeout: 5000 }, (_e, out) => res(String(out ?? "").trim())),
+      );
+      repo = githubRepoFromUrl(url);
+    }
+    folderRepoCache.set(pid, { at: Date.now(), repo });
+    return repo;
+  };
   const repoOfProject = async (project: Parameters<typeof githubBindings.view>[0]) => (await githubBindings.view(project)).effective?.repo ?? null;
   const projectContainers = new ProjectContainers(store, workspace, sshServers, () => ctx.infra, repoOfProject, (pid) => {
     bus.notify(pid);
@@ -591,13 +609,12 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
     paused: () => writePause.paused,
     linkedContainers: async (pid: ProjectIdT) => {
       const l = await projectContainers.links(pid).catch(() => null);
-      const names = (l?.links ?? []).filter((x) => x.kind === "container").map((x) => x.name);
-      if ((l?.links ?? []).some((x) => x.kind === "stack")) {
-        const project = await store.getProject(pid);
-        const v = project ? await projectContainers.view(project).catch(() => null) : null;
-        for (const c of v?.containers ?? []) if (c.linked) names.push(c.name);
-      }
-      return names;
+      const out = (l?.links ?? []).filter((x) => x.kind === "container").map((x) => ({ name: x.name, explicit: true }));
+      // Members of a linked stack or labelled containers: searched, but shown only when they run tmux sessions.
+      const project = await store.getProject(pid);
+      const v = project ? await projectContainers.view(project).catch(() => null) : null;
+      for (const c of v?.containers ?? []) if (c.linked && !out.some((o) => o.name === c.name)) out.push({ name: c.name, explicit: false });
+      return out;
     },
     ...(["direct", "sudo", "helper"].includes(process.env.AICOMMANDER_DIRECT_DOCKER ?? "") ? { autoDocker: { mode: process.env.AICOMMANDER_DIRECT_DOCKER as "direct" | "sudo" | "helper" } } : {}),
     ...(process.env.AICOMMANDER_DIRECT_USERS ? { probeUsers: process.env.AICOMMANDER_DIRECT_USERS.split(",").map((u) => u.trim()).filter(Boolean) } : {}),
