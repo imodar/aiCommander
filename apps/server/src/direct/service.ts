@@ -361,7 +361,8 @@ export class DirectService {
     const buf = `achan-${randomBytes(6).toString("hex")}`;
     const fail = (r: { code: number | null; stderr: string }) =>
       new HttpError(409, "conflict", `could not reach that agent's session (is it running?): ${r.stderr.trim().split("\n").slice(-1)[0]?.slice(0, 200) || `exit ${r.code}`}`);
-    let r = await this.run(tmuxArgv(src, this.bin, ["set-buffer", "-b", buf, text]));
+    // "--": the text is never read as options. tmux ends a command at a trailing ";", so one is padded.
+    let r = await this.run(tmuxArgv(src, this.bin, ["set-buffer", "-b", buf, "--", text.endsWith(";") ? `${text} ` : text]));
     if (r.code !== 0) throw fail(r);
     r = await this.run(tmuxArgv(src, this.bin, ["paste-buffer", "-p", "-d", "-b", buf, "-t", `=${session}:`]));
     if (r.code !== 0) {

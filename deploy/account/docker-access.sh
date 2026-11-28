@@ -12,6 +12,11 @@
 #   bash .../docker-access.sh --refresh                                            reinstall the helper after an update
 #   bash .../docker-access.sh --status
 #
+# Options: --channel URL   Commander's agent-channel address (default https://<domain>/agent-channel/mcp)
+#          --yes           do not ask before installing the helper (it shows its sha256 and diff first)
+#
+# Allowing a container lets Commander type into the tmux sessions there, which means running code
+# as that container user (the same as the sudoers rule it replaces). Prefer a non-root USER.
 # The account is the owner of this checkout. Safe to run again.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -21,6 +26,16 @@ say() { printf '\033[1m%s\033[0m\n' "$*"; }
 die() { printf '\033[31merror:\033[0m %s\n' "$*" >&2; exit 1; }
 
 [ "$(id -u)" -eq 0 ] || die "run as root (WHM > Terminal, or su -)"
+case "$HERE" in *[[:space:]]*|*[[:cntrl:]]*) die "unexpected characters in $HERE" ;; esac
+YES=0; CHANNEL=""; ARGS=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --yes) YES=1; shift ;;
+    --channel) CHANNEL="${2:?}"; shift 2 ;;
+    *) ARGS+=("$1"); shift ;;
+  esac
+done
+set -- "${ARGS[@]+"${ARGS[@]}"}"
 [ "$ACCOUNT" != root ] || die "$ROOT belongs to root; run the copy inside the Commander account"
 getent passwd "$ACCOUNT" >/dev/null || die "no such user: $ACCOUNT"
 GROUP="$(id -gn "$ACCOUNT")"
@@ -35,11 +50,32 @@ UNIT="aicommander-docker-$ACCOUNT"
 
 install_helper() {
   install -d -o root -g root -m 755 /usr/local/libexec /etc/aicommander
-  # A root-owned copy: root never runs a file the account can change.
-  { echo "#!$PY -I"; tail -n +2 "$HERE/docker-helper.py"; } > "$HELPER.new"
-  chown root:root "$HELPER.new"; chmod 755 "$HELPER.new"; mv -f "$HELPER.new" "$HELPER"
+  # Root runs a root-owned COPY, so later changes in the account's folder change nothing. The source
+  # is in the account's checkout, though: look at what is about to be installed.
+  tmp="$(mktemp)"
+  { echo "#!$PY -I"; tail -n +2 "$HERE/docker-helper.py"; } > "$tmp"
+  if [ -f "$HELPER" ] && cmp -s "$tmp" "$HELPER"; then rm -f "$tmp"
+  else
+    echo "Helper to install as root: sha256 $(sha256sum "$tmp" | cut -c1-64)"
+    if [ -f "$HELPER" ]; then diff -u "$HELPER" "$tmp" | head -n 200 || true; else echo "(new install; source: $HERE/docker-helper.py)"; fi
+    if [ "$YES" != 1 ]; then
+      [ -t 0 ] || { rm -f "$tmp"; die "review the helper above, then run again with --yes"; }
+      read -r -p "Install it? Type yes: " ans; [ "$ans" = yes ] || { rm -f "$tmp"; die "nothing installed"; }
+    fi
+    chown root:root "$tmp"; chmod 755 "$tmp"; mv -f "$tmp" "$HELPER"
+  fi
   if [ ! -f "$CONF" ]; then
     printf '# Containers Commander (%s) may reach for tmux. Written by docker-access.sh.\naccount %s\ndocker %s\n' "$ACCOUNT" "$ACCOUNT" "$DOCKER" > "$CONF"
+  fi
+  # The one agent-channel address the helper lets Commander connect sessions to.
+  if [ -z "$CHANNEL" ]; then
+    dom="$(sed -n 's/^DOMAIN=//p' "$ROOT/../etc/deploy.conf" 2>/dev/null | tr -d "\"' " | head -n1)"
+    [ -n "$dom" ] && CHANNEL="https://$dom/agent-channel/mcp"
+  fi
+  if [ -n "$CHANNEL" ]; then
+    echo "$CHANNEL" | grep -qE '^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?/agent-channel/mcp$' || die "--channel must look like https://ai.example.com/agent-channel/mcp"
+    grep -v '^channel ' "$CONF" > "$CONF.new" || true
+    echo "channel $CHANNEL" >> "$CONF.new"; mv -f "$CONF.new" "$CONF"
   fi
   chown root:root "$CONF"; chmod 644 "$CONF"
   cat > "/etc/systemd/system/$UNIT.socket" <<EOF
@@ -75,6 +111,9 @@ ProtectHome=read-only
 ProtectSystem=full
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
+RestrictAddressFamilies=AF_UNIX
+TasksMax=64
+MemoryMax=256M
 RuntimeMaxSec=12h
 EOF
   chmod 644 "/etc/systemd/system/$UNIT.socket" "/etc/systemd/system/$UNIT@.service"
@@ -92,7 +131,7 @@ case "${1:-}" in
   --remove)
     c="${2:?container}"
     echo "$c" | grep -qE '^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$' || die "invalid container name: $c"
-    [ -f "$CONF" ] && sed -i "/^container $c\( \|$\)/d" "$CONF"
+    [ -f "$CONF" ] && { awk -v c="$c" '!($1 == "container" && $2 == c)' "$CONF" > "$CONF.new"; mv -f "$CONF.new" "$CONF"; chown root:root "$CONF"; chmod 644 "$CONF"; }
     say "$c is no longer allowed"; exit 0 ;;
 esac
 
@@ -100,9 +139,17 @@ CONTAINER="$1"; CUSER="${2:-}"
 echo "$CONTAINER" | grep -qE '^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$' || die "invalid container name: $CONTAINER"
 [ -z "$CUSER" ] || echo "$CUSER" | grep -qE '^([a-z_][a-z0-9_-]{0,31}|[0-9]{1,10})$' || die "invalid user: $CUSER"
 "$DOCKER" inspect -f '{{.State.Running}}' "$CONTAINER" >/dev/null 2>&1 || die "docker has no container named $CONTAINER"
+# Typing into a session runs code as its container user; say plainly when that reaches further.
+priv="$("$DOCKER" inspect -f '{{.HostConfig.Privileged}}' "$CONTAINER" 2>/dev/null || true)"
+mounts="$("$DOCKER" inspect -f '{{range .Mounts}}{{.Source}} {{end}}' "$CONTAINER" 2>/dev/null || true)"
+[ "$priv" = true ] && echo "WARNING: $CONTAINER is privileged: code run in it can reach this host."
+case " $mounts " in *docker.sock*|*" / "*) echo "WARNING: $CONTAINER mounts the docker socket or /: code run in it can reach this host." ;; esac
+[ -z "$CUSER" ] && echo "Note: no USER given, so any user in $CONTAINER is allowed (including root). Give the user that runs tmux there to narrow it."
 install_helper
-line="container $CONTAINER${CUSER:+ $CUSER}"
-grep -qxF "$line" "$CONF" || echo "$line" >> "$CONF"
+# This container's line is replaced, so allowing it for one user also narrows an earlier "any user".
+awk -v c="$CONTAINER" '!($1 == "container" && $2 == c)' "$CONF" > "$CONF.new"
+echo "container $CONTAINER${CUSER:+ $CUSER}" >> "$CONF.new"
+mv -f "$CONF.new" "$CONF"; chown root:root "$CONF"; chmod 644 "$CONF"
 say "Commander ($ACCOUNT) may now reach tmux in $CONTAINER${CUSER:+ as $CUSER}."
 echo "In Commander: Command Room > Direct > server icon > the $CONTAINER source > Access: Commander's docker helper."
-if runuser -u "$ACCOUNT" -- "$PY" "$ROOT/apps/server/src/direct/docker-client.py" "$SOCK" ${CUSER:+-u "$CUSER"} "$CONTAINER" tmux list-sessions -F '#{session_name}' 2>&1 | sed 's/^/  tmux: /'; then :; fi
+echo "Test from Commander's side: open the Direct panel and refresh; the $CONTAINER sessions should be listed."

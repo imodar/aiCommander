@@ -47,6 +47,9 @@ CHANNEL_URL = r"https://[A-Za-z0-9.-]+(?::[0-9]{1,5})?/agent-channel/mcp"
 CHANNEL_TOKEN = r"acht_[A-Za-z0-9_-]{43}"
 WORKDIR = re.compile(r"^/[A-Za-z0-9._/@+-]{0,500}$")
 MAX_FRAME = 1024 * 1024
+# The one list format Commander uses (apps/server/src/direct/tmux.ts LIST_FORMAT). Formats can run
+# commands (#(...)), so no other format is accepted.
+LIST_FORMAT = "\t".join(["#{session_name}", "#{session_attached}", "#{session_created}", "#{pane_current_command}", "#{pane_current_path}"])
 
 
 def connect_command(url, token):
@@ -70,7 +73,7 @@ def read_config(path):
     st = os.stat(path)
     if st.st_uid != 0 or st.st_mode & 0o022:
         raise SystemExit("config must be owned by root and not writable by others")
-    cfg = {"account": None, "docker": "/usr/bin/docker", "containers": {}}
+    cfg = {"account": None, "docker": "/usr/bin/docker", "containers": {}, "channels": set()}
     with open(path) as f:
         for raw in f:
             line = raw.split("#", 1)[0].split()
@@ -80,6 +83,8 @@ def read_config(path):
                 cfg["account"] = line[1]
             elif line[0] == "docker" and len(line) == 2 and line[1].startswith("/"):
                 cfg["docker"] = line[1]
+            elif line[0] == "channel" and len(line) == 2 and re.match("^%s$" % CHANNEL_URL, line[1]):
+                cfg["channels"].add(line[1])
             elif line[0] == "container" and len(line) in (2, 3) and CONTAINER.match(line[1]):
                 cfg["containers"].setdefault(line[1], set()).add(line[2] if len(line) == 3 else "*")
     return cfg
@@ -97,7 +102,7 @@ def target(t, colon):
     return bool(NAME.match(name))
 
 
-def tmux_command(args):
+def tmux_command(args, channels=frozenset()):
     """The tmux subcommand when args is one of the command lines Commander builds, else None."""
     a = list(args)
     if a[:1] == ["-L"]:
@@ -109,12 +114,13 @@ def tmux_command(args):
     cmd, rest = a[0], a[1:]
     ok = False
     if cmd == "list-sessions":
-        ok = len(rest) == 2 and rest[0] == "-F" and "\n" not in rest[1] and len(rest[1]) < 400
+        ok = rest == ["-F", LIST_FORMAT]
     elif cmd == "attach-session":
         r = rest[1:] if rest[:1] == ["-r"] else rest
         ok = len(r) == 2 and r[0] == "-t" and target(r[1], False)
     elif cmd == "set-buffer":
-        ok = len(rest) == 3 and rest[0] == "-b" and bool(BUFFER.match(rest[1])) and len(rest[2]) <= 70000
+        # "--" so the text is never read as options; a trailing ";" would end the tmux command.
+        ok = len(rest) == 4 and rest[0] == "-b" and bool(BUFFER.match(rest[1])) and rest[2] == "--" and len(rest[3]) <= 70000 and not rest[3].endswith(";")
     elif cmd == "paste-buffer":
         ok = len(rest) == 6 and rest[:3] == ["-p", "-d", "-b"] and bool(BUFFER.match(rest[3])) and rest[4] == "-t" and target(rest[5], True)
     elif cmd == "send-keys":
@@ -133,6 +139,7 @@ def tmux_command(args):
             and rest[:3] == ["-d", "-n", "achan-connect"]
             and rest[3] == "-c" and bool(WORKDIR.match(rest[4]))
             and rest[5] == "-t" and target(rest[6], True)
+            and m.group(1) in channels  # only Commander's own address, from the root-owned config
             and rest[7] == connect_command(m.group(1), m.group(2))
         )
     elif cmd == "show-options":
@@ -233,7 +240,15 @@ def run_tty(conn, argv, rows, cols):
             os.kill(pid, signal.SIGHUP)
         except OSError:
             pass
-        _, status = os.waitpid(pid, 0)
+        status = 0
+        for _ in range(50):  # up to 5 s, then SIGKILL
+            done, status = os.waitpid(pid, os.WNOHANG)
+            if done:
+                break
+            select.select([], [], [], 0.1)
+        else:
+            os.kill(pid, signal.SIGKILL)
+            _, status = os.waitpid(pid, 0)
     return os.WEXITSTATUS(status) if os.WIFEXITED(status) else 128 + os.WTERMSIG(status)
 
 
@@ -274,10 +289,12 @@ def main():
     if allowed is None or uid != allowed:
         conn.send("F", "this helper serves only the Commander account")
         return 1
+    sock.settimeout(10)  # a connection that never sends its request does not linger
     try:
         h = conn.header()
-    except (ValueError, UnicodeDecodeError):
+    except (ValueError, UnicodeDecodeError, socket.timeout):
         h = None
+    sock.settimeout(None)
     if not isinstance(h, dict):
         conn.send("F", "bad request")
         return 1
@@ -292,12 +309,20 @@ def main():
     if "*" not in users and (user or "") not in users:
         conn.send("F", "user %s is not allowed in %s" % (user or "(default)", container))
         return 1
-    cmd = tmux_command(args) if isinstance(args, list) and all(isinstance(a, str) for a in args) else None
+    cmd = tmux_command(args, cfg["channels"]) if isinstance(args, list) and all(isinstance(a, str) for a in args) else None
     if cmd is None or tty != (cmd == "attach-session"):
         conn.send("F", "only Commander's own tmux commands are allowed")
         return 1
     argv = [cfg["docker"], "exec"] + (["-it"] if tty else []) + (["-u", user] if user else []) + (["-e", "TERM=" + TERM] if tty else []) + [container, "tmux"] + args
-    code = run_tty(conn, argv, h.get("rows", 24), h.get("cols", 80)) if tty else run_plain(conn, argv)
+    try:
+        rows, cols = int(h.get("rows", 24)), int(h.get("cols", 80))
+    except (TypeError, ValueError):
+        conn.send("F", "bad size")
+        return 1
+    # Audit line in the journal: what ran, never message text or tokens.
+    sys.stderr.write("uid=%d container=%s user=%s tmux %s\n" % (uid, container, user or "-", cmd))
+    sys.stderr.flush()
+    code = run_tty(conn, argv, rows, cols) if tty else run_plain(conn, argv)
     try:
         conn.send("X", str(code))
     except OSError:
