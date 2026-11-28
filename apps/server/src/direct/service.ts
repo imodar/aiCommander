@@ -478,7 +478,8 @@ export class DirectService {
     const run = prev.catch(() => {}).then(async () => {
       await this.run(tmuxArgv(src, this.bin, ["set-option", "-gu", "@achan-ok"]));
       const claude = this.deps.binaries?.sessionClaude ?? "claude";
-      const cmd = `${claude} mcp remove --scope local commander >/dev/null 2>&1; ${claude} mcp add --scope local --transport http commander ${url} --header 'Authorization: Bearer ${token}' >/dev/null 2>&1; tmux set-option -g @achan-ok $?`;
+      // A window started from docker exec gets docker's default PATH: Claude Code's native installer uses ~/.local/bin.
+      const cmd = `PATH="$HOME/.local/bin:$PATH"; ${claude} mcp remove --scope local commander >/dev/null 2>&1; ${claude} mcp add --scope local --transport http commander ${url} --header 'Authorization: Bearer ${token}' >/dev/null 2>&1; tmux set-option -g @achan-ok $?`;
       const r = await this.run(tmuxArgv(src, this.bin, ["new-window", "-d", "-n", "achan-connect", "-c", folder, "-t", `=${session}:`, cmd]));
       if (r.code !== 0) throw new Error(r.stderr.trim().split("\n").slice(-1)[0]?.slice(0, 200) || `exit ${r.code}`);
       for (let i = 0; i < 40; i++) {

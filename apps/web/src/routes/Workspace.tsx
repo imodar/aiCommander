@@ -273,10 +273,19 @@ function NoSession({ projectId, disabled, onStarted }: { projectId: string; disa
   );
 }
 
+const RANK = ["orch", "tl"];
+/** Needs you first, then orch and tl, then other Claude Code sessions, then the rest. */
+export function sortSessions(sessions: LiveSession[]): LiveSession[] {
+  const r = (s: LiveSession) => (RANK.includes(s.name) ? RANK.indexOf(s.name) : RANK.length);
+  return [...sessions].sort(
+    (a, b) => Number(b.state === "waiting") - Number(a.state === "waiting") || r(a) - r(b) || Number(b.claude) - Number(a.claude) || Number(b.running) - Number(a.running) || a.title.localeCompare(b.title),
+  );
+}
+
 function Agents({ view, current, onPick, projectId, onChanged }: { view: LiveView; current: LiveSession | null; onPick: (s: LiveSession) => void; projectId: string; onChanged: () => void }) {
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const list = [...view.sessions].sort((a, b) => Number(b.claude) - Number(a.claude) || Number(b.running) - Number(a.running));
+  const list = sortSessions(view.sessions);
   return (
     <Panel
       title={`Agents & sessions (${list.length})`}
@@ -369,7 +378,7 @@ function ChannelLine({ s, projectId, onChanged }: { s: LiveSession; projectId: s
   return (
     <div className={base}>
       <span>{c.reason}</span>
-      {!cmd && (
+      {!cmd && c.button && (
         <Button
           className="self-start py-0.5"
           onClick={() => {

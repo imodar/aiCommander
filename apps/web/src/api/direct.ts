@@ -90,7 +90,7 @@ export type ChannelState =
   | { state: "connected"; name: string; restartNeeded: boolean }
   | { state: "connecting" }
   | { state: "at-next-start" }
-  | { state: "manual"; reason: string };
+  | { state: "manual"; reason: string; button: boolean };
 
 export interface LiveSession {
   source: string;

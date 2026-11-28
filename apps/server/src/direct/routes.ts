@@ -40,7 +40,8 @@ export type ChannelState =
   | { state: "connected"; name: string; restartNeeded: boolean }
   | { state: "connecting" }
   | { state: "at-next-start" }
-  | { state: "manual"; reason: string };
+  /** button: one Connect button can fix it (it shows the command); false: it cannot be connected from here. */
+  | { state: "manual"; reason: string; button: boolean };
 
 /**
  * Direct mode routes. Owner only (admin scope): a terminal is the owner typing into a native
@@ -93,7 +94,7 @@ export function registerDirect(
       let channel: ChannelState;
       if (m) channel = { state: "connected", name: m.name, restartNeeded: s.sourceKind !== "commander" && !!s.createdAt && m.createdAt > s.createdAt };
       else if (s.sourceKind === "commander") channel = { state: "at-next-start" };
-      else if (!s.claude) channel = { state: "manual", reason: "Not a Claude Code session." };
+      else if (!s.claude) channel = { state: "manual", reason: "Not a Claude Code session.", button: false };
       else {
         const c = connecting.get(key);
         // Local scope is per folder: of sessions sharing one folder, only one can hold the token there.
@@ -102,11 +103,11 @@ export function registerDirect(
         const shared = holder && holder !== s ? holder : undefined;
         const url = s.sourceKind === "docker" ? publicUrl : localUrl;
         if (c && !c.reason) channel = { state: "connecting" };
-        else if (c?.reason && Date.now() - c.at < RETRY_MS) channel = { state: "manual", reason: c.reason };
-        else if (ch.autoConnect === false) channel = { state: "manual", reason: "Automatic connection is off on this server." };
-        else if (shared) channel = { state: "manual", reason: `It runs in the same folder as ${shared.name}, which holds the channel there. Start it in its own folder (a worktree) and it connects by itself.` };
-        else if (!url) channel = { state: "manual", reason: "This server has no public https address for the container to reach (AICOMMANDER_ALLOWED_ORIGINS)." };
-        else if (direct.paused()) channel = { state: "manual", reason: "AI actions are paused." };
+        else if (c?.reason && Date.now() - c.at < RETRY_MS) channel = { state: "manual", reason: c.reason, button: true };
+        else if (ch.autoConnect === false) channel = { state: "manual", reason: "Automatic connection is off on this server.", button: true };
+        else if (shared) channel = { state: "manual", reason: `It runs in the same folder as ${shared.name}, which holds the channel there. Start it in its own folder (a worktree) and it connects by itself.`, button: false };
+        else if (!url) channel = { state: "manual", reason: "This server has no public https address for the container to reach (AICOMMANDER_ALLOWED_ORIGINS).", button: true };
+        else if (direct.paused()) channel = { state: "manual", reason: "AI actions are paused.", button: false };
         else {
           channel = { state: "connecting" };
           connecting.set(key, { at: Date.now() });

@@ -50,7 +50,7 @@ describe("docker helper: argv", () => {
   it("goes through the helper client instead of sudo when the source says so", () => {
     const bin = { tmux: "tmux", docker: "/usr/bin/docker", helper: ["/usr/bin/python3", "/x/docker-client.py", "/run/h.sock"] };
     expect(tmuxArgv({ kind: "docker", container: "lane1", user: "dev", socket: "tmux", helper: true }, bin, ["attach-session", "-t", "=orch"], true)).toEqual([
-      "/usr/bin/python3", "/x/docker-client.py", "/run/h.sock", "-t", "-u", "dev", "lane1", "tmux", "-L", "tmux", "attach-session", "-t", "=orch",
+      "/usr/bin/python3", "/x/docker-client.py", "/run/h.sock", "-t", "-u", "dev", "lane1", "tmux", "-u", "-L", "tmux", "attach-session", "-t", "=orch",
     ]);
   });
 });
