@@ -84,6 +84,15 @@ else ok "Codex CLI: install.sh puts it in $TOOLS"; fi
 # Direct mode: Claude Code's own terminal, bridged to the browser (tmux + a Python pty helper).
 command -v tmux >/dev/null && ok "tmux $(tmux -V 2>/dev/null | awk '{print $2}') (Direct mode terminals)" || warn "tmux is missing: Direct mode cannot open or start Claude Code sessions" "as root: dnf install -y tmux"
 if command -v python3 >/dev/null || [ -x /usr/libexec/platform-python ]; then ok "python3 for the terminal bridge"; else warn "no python3: Direct mode terminals cannot open" "as root: dnf install -y python3"; fi
+# Containers (orch/tl in lane1) are reached through a root helper, since sudo cannot run under NoNewPrivileges.
+DH_CONF="/etc/aicommander/docker-$ACCOUNT.conf"
+if [ -f "$DH_CONF" ]; then
+  if [ -S "/run/aicommander-docker-$ACCOUNT.sock" ]; then ok "docker helper for Direct mode: $(grep -c '^container' "$DH_CONF") container(s) allowed"
+  else warn "docker helper is configured but its socket is not running" "as root: bash $SRC_DIR/deploy/account/docker-access.sh --refresh"; fi
+  if ! cmp -s <(tail -n +2 /usr/local/libexec/aicommander-docker-helper 2>/dev/null) <(tail -n +2 "$SRC_DIR/deploy/account/docker-helper.py"); then
+    warn "the installed docker helper is older than this version" "as root: bash $SRC_DIR/deploy/account/docker-access.sh --refresh"
+  fi
+fi
 
 section "Network (outbound HTTPS)"
 probe() {
