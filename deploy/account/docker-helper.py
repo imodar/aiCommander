@@ -105,6 +105,8 @@ def target(t, colon):
 def tmux_command(args, channels=frozenset()):
     """The tmux subcommand when args is one of the command lines Commander builds, else None."""
     a = list(args)
+    if a[:1] == ["-u"]:
+        a = a[1:]  # UTF-8 client: docker exec passes no LANG, so tmux would turn tabs and Unicode into "_"
     if a[:1] == ["-L"]:
         if len(a) < 2 or not NAME.match(a[1]):
             return None
