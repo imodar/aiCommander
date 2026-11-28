@@ -192,7 +192,7 @@ export function Workspace() {
           <Problems view={live.data} />
           <Channel view={live.data} />
           <Tasks tasks={tasks.data} error={tasks.error} projectId={projectId} />
-          <Code view={live.data} gh={gh.data} />
+          <Code view={live.data} gh={gh.data} ghError={gh.error} projectId={projectId} />
           <Link
             to={`/p/${encodeURIComponent(projectId)}/more`}
             className="press self-start flex items-center gap-gutter-xs px-gutter-md py-2 rounded-full font-label text-label-md text-on-surface-variant hover:bg-surface-container"
@@ -515,6 +515,32 @@ function Tasks({ tasks, error, projectId }: { tasks: Task[] | null; error: strin
   );
 }
 
+/** Why there are no pull requests to show, with the one place that fixes it. */
+function GitHubWhy({ why, projectId }: { why: string | null; projectId: string }) {
+  if (why === null) return <span className="font-body text-body-sm text-on-surface-variant">GitHub: loading…</span>;
+  const account = /token|credential|unauthori[sz]ed|401|403|404|not found|disabled|no github account|bad credentials|forbidden/i.test(why);
+  return (
+    <span className="font-body text-body-sm text-on-surface-variant" dir="auto">
+      GitHub: {why}
+      {account ? (
+        <>
+          {" "}
+          <Link className="text-primary underline" to="/accounts">
+            Add or check the GitHub account
+          </Link>
+        </>
+      ) : /no github repository/i.test(why) ? (
+        <>
+          {" "}
+          <Link className="text-primary underline" to={`/p/${projectId}/setup`}>
+            Pick the repository
+          </Link>
+        </>
+      ) : null}
+    </span>
+  );
+}
+
 function checksTone(p: GitHubPull): Tone {
   const v = JSON.stringify(p.checks ?? "");
   if (/fail|error/i.test(v)) return "error";
@@ -522,7 +548,7 @@ function checksTone(p: GitHubPull): Tone {
   return "neutral";
 }
 
-function Code({ view, gh }: { view: LiveView; gh: { data: ProjectGitHub | null; why: string | null } | null }) {
+function Code({ view, gh, ghError, projectId }: { view: LiveView; gh: { data: ProjectGitHub | null; why: string | null } | null; ghError: string | null; projectId: string }) {
   const b = view.branches;
   const pulls = gh?.data?.pulls ?? [];
   return (
@@ -552,7 +578,7 @@ function Code({ view, gh }: { view: LiveView; gh: { data: ProjectGitHub | null; 
             {gh.data.repo.fullName} · {pulls.length} open pull request{pulls.length === 1 ? "" : "s"}
           </span>
         ) : (
-          <span className="font-body text-body-sm text-on-surface-variant">{gh?.why ?? "GitHub: loading…"}</span>
+          <GitHubWhy why={gh ? (gh.why ?? "GitHub did not answer for this project.") : ghError} projectId={projectId} />
         )}
         {pulls.slice(0, 6).map((p) => (
           <a key={p.number} href={p.htmlUrl} target="_blank" rel="noreferrer" className="flex items-center justify-between gap-gutter-xs font-body text-body-sm hover:text-primary">
