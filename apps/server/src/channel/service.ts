@@ -50,9 +50,22 @@ export interface ChannelDeps {
   paused: () => boolean;
   /** Tells live views a project changed. */
   notify: (projectId: ProjectId) => void;
+  /** Everything else that counts as an agent in this project (team, project agent files, unconnected sessions). */
+  roster?: (projectId: ProjectId) => Promise<RosterEntry[]>;
   /** Per-member send limit (messages per minute). */
   perMinute?: number;
   now?: () => number;
+}
+
+/** An agent a session can see but not message through the channel, and how it is reached instead. */
+export interface RosterEntry {
+  name: string;
+  kind: "team" | "project-agent" | "session";
+  /** What it is, in one line. */
+  what: string;
+  state: string;
+  /** How it is reached (or why it cannot be from here). */
+  howToReach: string;
 }
 
 export class ChannelService {
@@ -135,6 +148,18 @@ export class ChannelService {
   }
 
   // ---- what members can do ---------------------------------------------------
+
+  /** The owner's whole picture of the project's agents, as one session sees it. */
+  async overview(me: MemberView): Promise<{ you: string; messageable: Array<{ name: string; where: string }>; others: RosterEntry[] }> {
+    const peers = this.peers(me);
+    const others = this.deps.roster ? await this.deps.roster(me.projectId as ProjectId).catch(() => []) : [];
+    return {
+      you: me.name,
+      messageable: peers.map((p) => ({ name: p.name, where: p.source === "commander" ? "Claude Code session started from Commander" : `Claude Code session ${p.source}/${p.session}` })),
+      // A session that is already a member is listed above, not again here.
+      others: others.filter((o) => !(o.kind === "session" && peers.some((p) => `${p.source}/${p.session}` === o.name)) && !(o.kind === "session" && o.name === `${me.source}/${me.session}`)),
+    };
+  }
 
   peers(me: MemberView): MemberView[] {
     return this.list(me.projectId).filter((m) => m.id !== me.id);

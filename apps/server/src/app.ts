@@ -51,7 +51,8 @@ import { type MemberRunner, TaskService, TeamService } from "./team/service";
 import { registerDirect } from "./direct/routes";
 import { type DirectSession, DirectService } from "./direct/service";
 import { CHANNEL_PATH, channelHandler } from "./channel/mcp";
-import { ChannelService } from "./channel/service";
+import { ChannelService, type RosterEntry } from "./channel/service";
+import { listProjectAgents } from "./agents/project-agents";
 import { mkdir, writeFile } from "node:fs/promises";
 import { cliCommand } from "./runtimes/registry";
 import type { AccountId, ProjectId as ProjectIdT } from "@aicommander/contracts";
@@ -508,6 +509,47 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
     deliver: (source, session, text) => direct!.deliver(source, session, text),
     paused: () => writePause.paused,
     notify: (pid) => bus.notify(pid),
+    roster: async (pid) => {
+      const out: RosterEntry[] = [];
+      for (const a of await agentRegistry.list()) {
+        const how =
+          a.roleClass === "advisor"
+            ? "Not a live session: Commander runs it for each message the owner sends in Advisor or Collaboration mode. Sessions cannot call it; the owner chooses when it is used."
+            : a.roleClass === "orchestrator"
+              ? "Not a live session: Commander runs it for advisor requests (Collaboration mode) and team tasks. Ask the owner to send it work, or post_note for the owner."
+              : "A team member the orchestrator delegates to during Commander runs. Not a live session.";
+        out.push({ name: a.id, kind: "team", what: `${a.name} (Commander team, ${a.roleClass})${a.description ? `: ${a.description.slice(0, 160)}` : ""}`, state: "ready", howToReach: how });
+      }
+      const { view } = await listProjectAgents(ctx.brain, deps.runtimeLookup, pid).catch(() => ({ view: { agents: [] as Array<{ subagent: string; name: string; path: string; description: string; declaredModel: string | null }> } }));
+      for (const a of view.agents) {
+        out.push({
+          name: a.subagent,
+          kind: "project-agent",
+          what: `${a.path}${a.description ? `: ${a.description.replace(/\s+/g, " ").slice(0, 160)}` : ""}`,
+          state: "definition file (runs only when started as a subagent)",
+          howToReach: "A subagent definition, not a running agent. If you run in the project folder, start it with your own Agent tool. Commander's orchestrator can also delegate to it.",
+        });
+      }
+      const v = await direct!.view(pid).catch(() => ({ sources: [] as Awaited<ReturnType<DirectService["view"]>>["sources"] }));
+      for (const src of v.sources) {
+        if (src.state !== "ok") {
+          out.push({ name: `${src.id}/*`, kind: "session", what: `Session source ${src.label}`, state: `unreachable: ${src.error ?? "error"}`, howToReach: "Commander cannot list this source; the owner fixes it in the Direct panel." });
+          continue;
+        }
+        for (const t of src.sessions) {
+          if (channel.byTarget(pid, src.id, t.name)) continue;
+          const running = t.direct ? t.direct.running : true;
+          out.push({
+            name: `${src.id}/${t.name}`,
+            kind: "session",
+            what: `${t.direct ? `"${t.direct.title}" started from Commander` : `tmux session in ${src.label}`} (${t.claude ? "Claude Code" : t.command || "shell"})`,
+            state: running ? "running, not connected" : "stopped, not connected",
+            howToReach: src.kind === "commander" ? "Connects automatically the next time Commander starts it (it was started before the agent channel existed)." : "Not connected: the owner presses Connect next to it in the Direct panel, then restarts it.",
+          });
+        }
+      }
+      return out;
+    },
   });
   const localChannelUrl = `http://${config.host.includes(":") ? `[${config.host}]` : config.host}:${config.port}${CHANNEL_PATH}`;
   const channelUrls = [localChannelUrl, ...config.allowedOrigins.filter((o) => !/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:|$)/.test(o)).map((o) => `${o}${CHANNEL_PATH}`)];
