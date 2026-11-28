@@ -192,7 +192,7 @@ describe.skipIf(!hasTmux)("direct mode: native terminal bridge", () => {
       const url = `http://127.0.0.1:${(s.app.server.address() as AddressInfo).port}`;
       const open = async () => (await s!.app.inject({ method: "POST", url: "/api/direct/attach", headers: b.headers(), payload: { source: "commander", session: rec.name, cols: 200, rows: 30 } })).json() as { id: string };
       const first = await readTerminal(url, b.cookie, (await open()).id, /PWD\[[^\]]*\]/);
-      expect(first).toContain(`ARGS[--session-id ${rec.nativeSessionId}]`);
+      expect(first).toContain(`ARGS[--session-id ${rec.nativeSessionId} --mcp-config `);
       expect(first).toContain("KEY[]");
       expect(first).toContain(`PWD[${repo}]`);
 

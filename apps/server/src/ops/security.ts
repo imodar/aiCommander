@@ -167,6 +167,8 @@ function securityEntry(e: SecurityEvent): AuditEntry {
     "direct.attached": `Native terminal opened by ${who}`,
     "direct.session_started": `Claude Code session started from Commander by ${who}`,
     "direct.session_ended": `Claude Code session ended from Commander by ${who}`,
+    "direct.channel_connected": `Session connected to the agent channel by ${who}`,
+    "direct.channel_disconnected": `Session disconnected from the agent channel by ${who}`,
   };
   return {
     id: e.id,

@@ -1,7 +1,7 @@
 import type { Account } from "@aicommander/contracts";
 import { useCallback, useEffect, useState } from "react";
 import { ApiRequestError } from "../api/client";
-import { directApi, type SourceView, type TmuxSourceConfig } from "../api/direct";
+import { type ChannelConnect, type ChannelMember, directApi, type SourceView, type TmuxSourceConfig } from "../api/direct";
 import { api } from "../api/endpoints";
 import { DirectTerminal } from "../components/DirectTerminal";
 import { Badge, Button, Icon, Loading, StateBox } from "../components/ui";
@@ -25,8 +25,11 @@ export function DirectPanel({ projectId }: { projectId: string }) {
   const [error, setError] = useState<string | null>(null);
   const [open, setOpen] = useState<Open | null>(null);
   const [showSources, setShowSources] = useState(false);
+  const [members, setMembers] = useState<ChannelMember[]>([]);
+  const [connecting, setConnecting] = useState<{ source: string; session: string } | null>(null);
 
   const reload = useCallback(() => {
+    directApi.channel(projectId).then((c) => setMembers(c.members), () => setMembers([]));
     directApi.view(projectId).then(
       (v) => {
         setView(v);
@@ -74,6 +77,7 @@ export function DirectPanel({ projectId }: { projectId: string }) {
             {src.state === "ok" && src.sessions.length === 0 && <p className="font-body text-body-sm text-on-surface-variant">No sessions.</p>}
             {src.sessions.map((s) => {
               const label = s.direct ? s.direct.title : `${s.name}${src.kind === "commander" ? "" : ` · ${src.label}`}`;
+              const member = members.find((m) => m.source === src.id && m.session === s.name);
               return (
                 <article key={s.name} className="rounded bg-surface-container-low p-gutter-sm flex flex-col gap-1">
                   <div className="flex items-center justify-between gap-gutter-xs">
@@ -86,6 +90,15 @@ export function DirectPanel({ projectId }: { projectId: string }) {
                       {s.direct.account} · {s.direct.running ? "running" : "stopped, resumes natively when opened"}
                     </p>
                   )}
+                  <p className="font-body text-body-sm text-on-surface-variant">
+                    {member ? (
+                      <>Agent channel: <span className="font-mono text-mono-sm">{member.name}</span></>
+                    ) : src.kind === "commander" ? (
+                      "Agent channel: connects the next time it starts"
+                    ) : (
+                      "Not connected to the agent channel"
+                    )}
+                  </p>
                   {s.attachedClients > 0 && <p className="font-body text-body-sm text-on-surface-variant">Also open in {s.attachedClients} other terminal{s.attachedClients > 1 ? "s" : ""}</p>}
                   {s.createdAt && <p className="font-body text-body-sm text-on-surface-variant">Started {relativeTime(s.createdAt)}</p>}
                   <div className="flex flex-wrap gap-gutter-xs pt-1">
@@ -95,6 +108,22 @@ export function DirectPanel({ projectId }: { projectId: string }) {
                     <Button className="py-1" onClick={() => setOpen({ source: src.id, session: s.name, label, watchOnly: true })}>
                       <Icon name="lock" size={16} /> Watch
                     </Button>
+                    {src.kind !== "commander" && !member && (
+                      <Button className="py-1" onClick={() => setConnecting({ source: src.id, session: s.name })} title="Let this session talk to Commander and the other agents">
+                        <Icon name="hub" size={16} /> Connect
+                      </Button>
+                    )}
+                    {src.kind !== "commander" && member && (
+                      <Button
+                        className="py-1"
+                        onClick={() => {
+                          if (!window.confirm(`Disconnect "${member.name}" from the agent channel? Its token stops working.`)) return;
+                          void directApi.disconnect(member.id).then(reload, (e: unknown) => setError(e instanceof ApiRequestError ? e.message : String(e)));
+                        }}
+                      >
+                        Disconnect
+                      </Button>
+                    )}
                     {s.direct && (
                       <Button
                         className="py-1"
@@ -108,6 +137,9 @@ export function DirectPanel({ projectId }: { projectId: string }) {
                       </Button>
                     )}
                   </div>
+                  {connecting?.source === src.id && connecting.session === s.name && (
+                    <ConnectSession projectId={projectId} source={src.id} session={s.name} onDone={() => { setConnecting(null); reload(); }} />
+                  )}
                 </article>
               );
             })}
@@ -136,6 +168,64 @@ export function DirectPanel({ projectId }: { projectId: string }) {
         )}
       </section>
     </div>
+  );
+}
+
+/** Connects an existing session (orch, tl, ...) to the agent channel. The token is shown once. */
+function ConnectSession({ projectId, source, session, onDone }: { projectId: string; source: string; session: string; onDone: () => void }) {
+  const [name, setName] = useState(session);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [result, setResult] = useState<ChannelConnect | null>(null);
+  const [pick, setPick] = useState(0);
+  if (result) {
+    const cmd = result.commands[pick] ?? result.commands[0];
+    return (
+      <div className="mt-1 flex flex-col gap-gutter-xs font-body text-body-sm">
+        <p>
+          Run this once as the user that runs <span className="font-mono text-mono-sm">{session}</span> (inside its container for a container session). The token is shown only now.
+        </p>
+        {result.commands.length > 1 && (
+          <label className="flex flex-col gap-1">
+            <span className="text-on-surface-variant">Address the session can reach</span>
+            <select className="rounded border border-outline-variant bg-surface px-gutter-xs py-1" value={pick} onChange={(e) => setPick(Number(e.target.value))}>
+              {result.commands.map((c, i) => (
+                <option key={c.url} value={i}>{c.url}</option>
+              ))}
+            </select>
+          </label>
+        )}
+        <pre className="p-gutter-xs rounded bg-surface-container font-mono text-mono-sm whitespace-pre-wrap break-all" aria-label="Command to connect">{cmd?.command}</pre>
+        <p className="text-on-surface-variant">
+          Claude Code loads MCP servers when it starts, so the tools appear after that session restarts (or in its next session). Commander does not restart it for you.
+        </p>
+        <div className="flex gap-gutter-xs">
+          <Button className="py-1" onClick={() => void navigator.clipboard?.writeText(cmd?.command ?? "")}>Copy</Button>
+          <Button variant="primary" className="py-1" onClick={onDone}>Done</Button>
+        </div>
+      </div>
+    );
+  }
+  return (
+    <form
+      className="mt-1 flex flex-col gap-gutter-xs font-body text-body-sm"
+      onSubmit={(e) => {
+        e.preventDefault();
+        setBusy(true);
+        setError(null);
+        directApi.connect(projectId, { source, session, name: name.trim() }).then(setResult, (err: unknown) => setError(err instanceof ApiRequestError ? err.message : String(err))).finally(() => setBusy(false));
+      }}
+    >
+      <label className="flex flex-col gap-1">
+        <span className="text-on-surface-variant">Name other agents use for it</span>
+        <input className="rounded border border-outline-variant bg-surface px-gutter-xs py-1 font-mono text-mono-sm" value={name} onChange={(e) => setName(e.target.value)} maxLength={40} required pattern="[A-Za-z0-9][A-Za-z0-9._\-]*" />
+      </label>
+      {error && <p role="alert" className="text-error">{error}</p>}
+      <div className="flex gap-gutter-xs">
+        <Button type="submit" variant="primary" className="py-1" disabled={busy}>Create token</Button>
+        <Button className="py-1" onClick={onDone}>Cancel</Button>
+      </div>
+    </form>
   );
 }
 
