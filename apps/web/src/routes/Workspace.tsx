@@ -153,7 +153,7 @@ export function Workspace() {
       )}
       <div className="flex-1 min-h-0 flex flex-col lg:flex-row gap-gutter-md">
         <section
-          className={`${mobileTab === "work" ? "flex" : "hidden"} lg:flex flex-1 min-w-0 h-[calc(100vh-12rem)] lg:h-auto lg:min-h-0 flex-col rounded-md bg-surface-container-lowest overflow-hidden`}
+          className={`${mobileTab === "work" ? "flex" : "hidden"} lg:flex lg:flex-1 min-w-0 h-[calc(100dvh-14rem)] min-h-[20rem] lg:h-auto lg:min-h-0 flex-col rounded-md bg-surface-container-lowest overflow-hidden`}
           aria-label="Work"
         >
           {current ? (
