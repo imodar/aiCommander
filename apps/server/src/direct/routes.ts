@@ -86,7 +86,7 @@ export function registerDirect(
   app.get("/api/direct/projects/:pid/live", async (req) => {
     const p = owner(req);
     const pid = await project(req);
-    const [live, log, branches] = await Promise.all([direct.live(pid), ch.channel.recent(pid, 40).catch(() => []), direct.branches(pid).catch(() => null)]);
+    const [live, log, branches, lane] = await Promise.all([direct.live(pid), ch.channel.recent(pid, 40).catch(() => []), direct.branches(pid).catch(() => null), direct.glmLane(pid)]);
     const members = ch.channel.list(pid);
     const sessions = live.sessions.map((s) => {
       const key = `${pid}|${s.source}|${s.name}`;
@@ -131,7 +131,7 @@ export function registerDirect(
       }
       return { ...s, channel };
     });
-    return { paused: live.paused, fix: live.fix, sources: live.sources.map(({ sessions: _s, ...rest }) => rest), sessions, channel: log, branches };
+    return { paused: live.paused, fix: live.fix, sources: live.sources.map(({ sessions: _s, ...rest }) => rest), sessions, channel: log, branches, lane };
   });
 
   app.post("/api/direct/projects/:pid/sessions", async (req, reply) => {

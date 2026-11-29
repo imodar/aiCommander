@@ -110,6 +110,34 @@ export interface LiveSession {
   channel: ChannelState;
 }
 
+/** The GLM coder lane: a service working request files in rounds (no tmux session). */
+export interface LaneRound {
+  id: string;
+  state: "queued" | "working" | "answered";
+  summary: string;
+  role: string | null;
+  branch: string | null;
+  requestedAt: string | null;
+  startedAt: string | null;
+  updatedAt: string | null;
+  commits: string[];
+  uncommitted: number | null;
+  log: string[] | null;
+  outcome: string | null;
+}
+
+export interface LaneView {
+  name: string;
+  heartbeatAt: string | null;
+  alive: boolean | null;
+  paused: string | null;
+  parallel: number | null;
+  dailyCap: number | null;
+  startedToday: number;
+  rounds: LaneRound[];
+  logFix: string | null;
+}
+
 export interface LiveView {
   paused: boolean;
   /** One root command that lets Commander reach every source it cannot reach yet. */
@@ -118,6 +146,7 @@ export interface LiveView {
   sessions: LiveSession[];
   channel: Array<{ id: string; from: string; to: string[]; at: string; text: string }>;
   branches: { current: string | null; branches: Array<{ name: string; at: string | null; subject: string }> } | null;
+  lane?: LaneView | null;
 }
 
 export const liveApi = {

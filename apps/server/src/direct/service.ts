@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { type ProjectId, nowTimestamp } from "@aicommander/contracts";
+import { type LaneView, readGlmLane } from "./glm-lane";
 import type { CommanderStore } from "@aicommander/filestore";
 import { z } from "zod";
 import { HttpError } from "../http/errors";
@@ -98,6 +99,8 @@ export interface DirectDeps {
    * as root, through the docker helper once its socket exists, else with sudo.
    */
   autoDocker?: { mode?: "direct" | "sudo" | "helper" };
+  /** Where the GLM coder lane lives on this machine (AICOMMANDER_GLM_BASE, default /AI/glm). */
+  glmBase?: string;
   /** Users tried inside a linked container besides its default one (uids or names). */
   probeUsers?: string[];
   /** Overridable for tests. */
@@ -600,6 +603,21 @@ export class DirectService {
   }
 
   /** Local branches of the project's work folder, newest first (read-only git). */
+  private readonly lanes = new Map<string, { at: number; view: Promise<LaneView | null> }>();
+
+  /** The GLM coder lane serving this project's repository, read from files (cached a few seconds). */
+  glmLane(projectId: ProjectId): Promise<LaneView | null> {
+    const hit = this.lanes.get(projectId);
+    if (hit && Date.now() - hit.at < 5000) return hit.view;
+    const view = (async () => {
+      const wd = await this.deps.workdirFor(projectId).catch(() => ({ reason: "" }));
+      if ("reason" in wd) return null;
+      return readGlmLane(this.deps.glmBase ?? process.env.AICOMMANDER_GLM_BASE ?? "/AI/glm", wd.path);
+    })().catch(() => null);
+    this.lanes.set(projectId, { at: Date.now(), view });
+    return view;
+  }
+
   async branches(projectId: ProjectId): Promise<{ current: string | null; branches: Array<{ name: string; at: string | null; subject: string }> } | null> {
     const wd = await this.deps.workdirFor(projectId).catch(() => ({ reason: "" }));
     if ("reason" in wd) return null;
