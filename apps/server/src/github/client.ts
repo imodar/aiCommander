@@ -24,6 +24,16 @@ const CACHE_MS = 30_000;
 const MAX_PULLS = 30;
 const MAX_PULLS_WITH_CHECKS = 10;
 
+export interface IssueThread {
+  number: number;
+  title: string;
+  state: "open" | "closed";
+  url: string;
+  updatedAt: string | null;
+  commentCount: number;
+  comments: Array<{ id: number; author: string; at: string; body: string; url: string }>;
+}
+
 export function parseRepo(fullName: string): { owner: string; repo: string } {
   const m = REPO_RE.exec(fullName);
   if (!m || m[2] === "." || m[2] === ".." ) throw new HttpError(400, "invalid_input", "invalid repository name");
@@ -161,6 +171,55 @@ export class GitHubClient {
   async repo(fullName: string): Promise<GitHubRepo> {
     const { owner, repo } = parseRepo(fullName);
     return GitHubClient.repo((await this.get(`/repos/${owner}/${repo}`)).body as Record<string, unknown>);
+  }
+
+  /**
+   * An issue used as a channel (an agent on another computer talks through it): its title and
+   * state and its last comments, oldest first.
+   */
+  async issueThread(fullName: string, n: number, keep = 30): Promise<IssueThread> {
+    const { owner, repo } = parseRepo(fullName);
+    const i = (await this.get(`/repos/${owner}/${repo}/issues/${n}`)).body as Record<string, unknown>;
+    const count = typeof i.comments === "number" ? i.comments : 0;
+    const per = 50;
+    const last = Math.max(1, Math.ceil(count / per));
+    const pages = last > 1 && count % per !== 0 && count % per < keep ? [last - 1, last] : [last];
+    const raw: Array<Record<string, unknown>> = [];
+    for (const page of pages) {
+      const b = (await this.get(`/repos/${owner}/${repo}/issues/${n}/comments?per_page=${per}&page=${page}`)).body;
+      if (Array.isArray(b)) raw.push(...(b as Array<Record<string, unknown>>));
+    }
+    const login = (u: unknown) => (u && typeof (u as { login?: unknown }).login === "string" ? (u as { login: string }).login : "unknown");
+    return {
+      number: n,
+      title: String(i.title ?? "").slice(0, 300),
+      state: i.state === "closed" ? "closed" : "open",
+      url: String(i.html_url ?? ""),
+      updatedAt: typeof i.updated_at === "string" ? i.updated_at : null,
+      commentCount: count,
+      comments: raw.slice(-keep).map((c) => ({
+        id: Number(c.id),
+        author: login(c.user),
+        at: String(c.created_at ?? ""),
+        body: String(c.body ?? "").slice(0, 8000),
+        url: String(c.html_url ?? ""),
+      })),
+    };
+  }
+
+  /** Issues of a repository a GitHub account takes part in (author, commenter, assignee), latest first. */
+  async issuesInvolving(fullName: string, login: string, max = 5): Promise<Array<{ number: number; title: string; state: "open" | "closed"; url: string; updatedAt: string | null }>> {
+    parseRepo(fullName);
+    if (!/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/.test(login)) throw new HttpError(400, "invalid_input", "invalid GitHub account name");
+    const q = encodeURIComponent(`repo:${fullName} is:issue involves:${login}`);
+    const b = (await this.get(`/search/issues?q=${q}&sort=updated&order=desc&per_page=${max}`)).body as { items?: Array<Record<string, unknown>> } | null;
+    return (b?.items ?? []).slice(0, max).map((i) => ({
+      number: Number(i.number),
+      title: String(i.title ?? "").slice(0, 300),
+      state: i.state === "closed" ? "closed" : "open",
+      url: String(i.html_url ?? ""),
+      updatedAt: typeof i.updated_at === "string" ? i.updated_at : null,
+    }));
   }
 
   async checks(fullName: string, sha: string): Promise<GitHubChecks> {

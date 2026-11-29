@@ -4,6 +4,7 @@ import { Link, useParams } from "react-router-dom";
 import { ApiRequestError } from "../api/client";
 import { directApi, type LaneRound, type LaneScreen as LaneScreenData, type LaneView, type LiveSession, type LiveView, liveApi } from "../api/direct";
 import { api } from "../api/endpoints";
+import { type IssueThread, type RemoteAgentView, remoteApi } from "../api/remote";
 import { DirectTerminal } from "../components/DirectTerminal";
 import { Badge, Button, Icon, Loading, StateBox, type Tone } from "../components/ui";
 import type { IconName } from "../icons";
@@ -122,8 +123,21 @@ export function Workspace() {
   const [mobileTab, setMobileTab] = useState<"work" | "overview">("work");
 
   const sessions = live.data?.sessions ?? [];
+  const remote = usePoll((signal) => remoteApi.list(projectId, signal), SLOW_MS * 3, [projectId]);
   const laneTarget = picked?.startsWith("glm/") && live.data?.lane ? picked.slice(4) : null;
-  const current = live.data && picked !== "none" && !laneTarget ? defaultPick(sessions, picked) : null;
+  const remoteTarget = picked?.startsWith("remote/")
+    ? (() => {
+        const [, name = "", n = ""] = picked.split("/");
+        const agent = remote.data?.find((a) => a.name === name);
+        return agent && Number(n) > 0 ? { agent, issue: Number(n) } : null;
+      })()
+    : null;
+  const current = live.data && picked !== "none" && !laneTarget && !picked?.startsWith("remote/") ? defaultPick(sessions, picked) : null;
+  const openRemote = (name: string, n: number) => {
+    setPicked(`remote/${name}/${n}`);
+    storePick(projectId, `remote/${name}/${n}`);
+    setMobileTab("work");
+  };
   const openLane = (target: string) => {
     setPicked(`glm/${target}`);
     storePick(projectId, `glm/${target}`);
@@ -162,7 +176,19 @@ export function Workspace() {
           className={`${mobileTab === "work" ? "flex" : "hidden"} lg:flex lg:flex-1 min-w-0 h-[calc(100dvh-14rem)] min-h-[20rem] lg:h-auto lg:min-h-0 flex-col rounded-md bg-surface-container-lowest overflow-hidden`}
           aria-label="Work"
         >
-          {laneTarget ? (
+          {remoteTarget ? (
+            <IssueScreen
+              key={`${remoteTarget.agent.name}/${remoteTarget.issue}`}
+              projectId={projectId}
+              agent={remoteTarget.agent}
+              issue={remoteTarget.issue}
+              onOpen={openRemote}
+              onClose={() => {
+                setPicked("none");
+                storePick(projectId, null);
+              }}
+            />
+          ) : laneTarget ? (
             <LaneScreenView
               key={laneTarget}
               projectId={projectId}
@@ -206,7 +232,7 @@ export function Workspace() {
           className={`${mobileTab === "overview" ? "flex" : "hidden"} lg:flex w-full lg:w-[26rem] shrink-0 flex-col gap-gutter-md min-h-0 lg:overflow-y-auto`}
           aria-label="Everything in this project"
         >
-          <Agents view={live.data} current={current} onPick={pick} projectId={projectId} onChanged={live.refresh} laneTarget={laneTarget} onOpenLane={openLane} />
+          <Agents view={live.data} current={current} onPick={pick} projectId={projectId} onChanged={live.refresh} laneTarget={laneTarget} onOpenLane={openLane} remote={remote.data} remoteError={remote.error} remotePicked={remoteTarget ? remoteTarget.agent.name : null} onOpenRemote={openRemote} onRemoteChanged={remote.refresh} />
           <Problems view={live.data} />
           <Channel view={live.data} />
           <Tasks tasks={tasks.data} error={tasks.error} projectId={projectId} />
@@ -308,6 +334,11 @@ function Agents({
   onChanged,
   laneTarget,
   onOpenLane,
+  remote,
+  remoteError,
+  remotePicked,
+  onOpenRemote,
+  onRemoteChanged,
 }: {
   view: LiveView;
   current: LiveSession | null;
@@ -316,6 +347,11 @@ function Agents({
   onChanged: () => void;
   laneTarget: string | null;
   onOpenLane: (target: string) => void;
+  remote: RemoteAgentView[] | null;
+  remoteError: string | null;
+  remotePicked: string | null;
+  onOpenRemote: (name: string, n: number) => void;
+  onRemoteChanged: () => void;
 }) {
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -357,13 +393,17 @@ function Agents({
           {error}
         </p>
       )}
-      {list.length === 0 && !view.lane && <p className="font-body text-body-sm text-on-surface-variant">No sessions yet. Sessions in this project&apos;s containers appear here by themselves as soon as they start.</p>}
+      {list.length === 0 && !view.lane && !(remote ?? []).length && <p className="font-body text-body-sm text-on-surface-variant">No sessions yet. Sessions in this project&apos;s containers appear here by themselves as soon as they start.</p>}
       <ul className="flex flex-col gap-gutter-xs">
         {list.map((s) => (
           <AgentCard key={keyOf(s)} s={s} selected={!!current && keyOf(current) === keyOf(s)} onPick={() => onPick(s)} projectId={projectId} onChanged={onChanged} />
         ))}
       </ul>
       {view.lane && <LaneCard lane={view.lane} selected={laneTarget} onOpen={onOpenLane} />}
+      {(remote ?? []).map((a) => (
+        <RemoteCard key={a.name} agent={a} selected={remotePicked === a.name} onOpen={onOpenRemote} />
+      ))}
+      <AddRemote projectId={projectId} existing={remote ?? []} error={remoteError} onChanged={onRemoteChanged} />
       {empty.length > 0 && (
         <p className="font-body text-body-sm text-on-surface-variant" dir="auto">
           No tmux sessions in {empty.join(", ")} right now. They show up here when one starts.
@@ -441,6 +481,169 @@ function LaneCard({ lane, selected, onOpen }: { lane: LaneView; selected: string
           </pre>
         </details>
       )}
+    </div>
+  );
+}
+
+/** An agent on another computer, seen through the GitHub issues its account writes in. */
+function RemoteCard({ agent, selected, onOpen }: { agent: RemoteAgentView; selected: boolean; onOpen: (name: string, n: number) => void }) {
+  const t = agent.thread;
+  const last = t?.comments[t.comments.length - 1];
+  const fresh = agent.lastAt ? Date.now() - Date.parse(agent.lastAt) < 30 * 60_000 : false;
+  return (
+    <div className={`enter-up rounded bg-surface-container-low ${selected ? "ring-2 ring-primary" : ""}`}>
+      <button type="button" disabled={!t} onClick={() => t && onOpen(agent.name, t.number)} className="w-full text-start p-gutter-sm flex flex-col gap-1" aria-label={`Open ${agent.name}'s conversation`}>
+        <div className="flex items-center justify-between gap-gutter-xs">
+          <span className="flex items-center gap-gutter-xs min-w-0">
+            <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${agent.error ? "bg-warning" : fresh ? "bg-primary" : "bg-success"}`} aria-hidden="true" />
+            <span className="font-title text-title-sm truncate">{agent.name}</span>
+          </span>
+          <Badge tone={agent.error ? "warning" : fresh ? "primary" : "neutral"}>{agent.error ? "Can't read" : fresh ? "Active" : agent.lastAt ? "Quiet" : "No messages"}</Badge>
+        </div>
+        <span className="font-body text-body-sm text-on-surface-variant truncate">
+          Another computer · GitHub {agent.login}
+          {agent.lastAt ? ` · wrote ${relativeTime(agent.lastAt)}` : ""}
+        </span>
+        {agent.error && (
+          <span className="font-body text-body-sm text-error break-words" dir="auto">
+            {agent.error}
+          </span>
+        )}
+        {t && (
+          <span className="font-body text-body-sm truncate" dir="auto">
+            #{t.number} {t.title}
+          </span>
+        )}
+        {last && (
+          <span className="font-body text-body-sm text-on-surface-variant line-clamp-3 whitespace-pre-wrap break-words" dir="auto">
+            <span className="text-primary font-semibold">{last.author}:</span> {last.body}
+          </span>
+        )}
+      </button>
+    </div>
+  );
+}
+
+/** One place to name an agent that works on another computer: its name and its GitHub account. */
+function AddRemote({ projectId, existing, error, onChanged }: { projectId: string; existing: RemoteAgentView[]; error: string | null; onChanged: () => void }) {
+  const [open, setOpen] = useState(false);
+  const [name, setName] = useState("");
+  const [login, setLogin] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [why, setWhy] = useState<string | null>(null);
+  if (!open)
+    return (
+      <div className="flex flex-col gap-1">
+        {error && <span className="font-body text-body-sm text-error">{error}</span>}
+        <button type="button" className="self-start font-label text-label-md text-primary hover:underline" onClick={() => setOpen(true)}>
+          + Agent on another computer (talks through GitHub)
+        </button>
+      </div>
+    );
+  const save = () => {
+    setBusy(true);
+    setWhy(null);
+    remoteApi
+      .set(projectId, [...existing.map((a) => ({ name: a.name, login: a.login })), { name: name.trim(), login: login.trim().replace(/^@/, "") }])
+      .then(
+        () => {
+          setOpen(false);
+          setName("");
+          setLogin("");
+          onChanged();
+        },
+        (e: unknown) => setWhy(e instanceof ApiRequestError ? e.message : String(e)),
+      )
+      .finally(() => setBusy(false));
+  };
+  return (
+    <div className="flex flex-col gap-gutter-xs rounded bg-surface-container-low p-gutter-sm">
+      <span className="font-body text-body-sm text-on-surface-variant">Commander shows what this agent writes in this project&apos;s GitHub issues.</span>
+      <div className="flex gap-gutter-xs">
+        <input className="flex-1 min-w-0 rounded border border-outline-variant bg-surface px-2 py-1 font-body text-body-sm" placeholder="Name (m2)" value={name} onChange={(e) => setName(e.target.value)} aria-label="Name" />
+        <input className="flex-1 min-w-0 rounded border border-outline-variant bg-surface px-2 py-1 font-body text-body-sm" placeholder="GitHub account" value={login} onChange={(e) => setLogin(e.target.value)} aria-label="GitHub account" dir="ltr" />
+      </div>
+      {why && <span className="font-body text-body-sm text-error">{why}</span>}
+      <div className="flex gap-gutter-xs">
+        <Button disabled={busy || !name.trim() || !login.trim()} className="py-1 px-gutter-sm" onClick={save}>
+          Add
+        </Button>
+        <Button onClick={() => setOpen(false)} className="py-1 px-gutter-sm">
+          Cancel
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+/** The conversation of a remote agent's issue, read-only, refreshed every 30 s; replies go on GitHub. */
+function IssueScreen({ projectId, agent, issue, onOpen, onClose }: { projectId: string; agent: RemoteAgentView; issue: number; onOpen: (name: string, n: number) => void; onClose: () => void }) {
+  const thread = usePoll<IssueThread>((signal) => remoteApi.issue(projectId, agent.name, issue, signal), 30_000, [projectId, agent.name, issue]);
+  const box = useRef<HTMLDivElement | null>(null);
+  const count = thread.data?.comments.length ?? 0;
+  useEffect(() => {
+    if (box.current) box.current.scrollTop = box.current.scrollHeight;
+  }, [count]);
+  const t = thread.data;
+  return (
+    <div className="flex flex-col min-h-0 h-full">
+      <header className="flex items-center justify-between gap-gutter-xs px-gutter-md py-gutter-xs border-b border-outline-variant">
+        <span className="flex items-center gap-gutter-xs min-w-0 font-title text-title-sm">
+          <Icon name="forum" size={18} />
+          <span className="truncate" dir="auto">
+            {agent.name} · #{issue} {t?.title ?? ""}
+          </span>
+          <Badge tone="neutral">read-only</Badge>
+        </span>
+        <span className="flex items-center gap-gutter-xs shrink-0">
+          {t?.url && (
+            <a href={t.url} target="_blank" rel="noreferrer" className="press px-gutter-sm py-1 rounded-full bg-primary text-on-primary font-label text-label-md">
+              Reply on GitHub
+            </a>
+          )}
+          <Button className="py-1 px-gutter-sm" onClick={onClose}>
+            Close
+          </Button>
+        </span>
+      </header>
+      {agent.issues.length > 1 && (
+        <div className="flex gap-gutter-xs px-gutter-md py-gutter-xs overflow-x-auto border-b border-outline-variant">
+          {agent.issues.map((i) => (
+            <button
+              key={i.number}
+              type="button"
+              onClick={() => onOpen(agent.name, i.number)}
+              className={`shrink-0 px-gutter-sm py-0.5 rounded-full font-label text-label-sm ${i.number === issue ? "bg-primary text-on-primary" : "bg-surface-container-low text-on-surface-variant"}`}
+              title={i.title}
+            >
+              #{i.number}
+              {i.state === "closed" ? " (closed)" : ""}
+            </button>
+          ))}
+        </div>
+      )}
+      {thread.error && !t && <p className="p-gutter-md font-body text-body-sm text-error">{thread.error}</p>}
+      <div ref={box} className="flex-1 min-h-0 overflow-auto p-gutter-md flex flex-col gap-gutter-sm">
+        {!t && !thread.error && <p className="font-body text-body-sm text-on-surface-variant">Loading…</p>}
+        {t && t.commentCount > t.comments.length && (
+          <p className="font-body text-body-sm text-on-surface-variant">
+            Showing the last {t.comments.length} of {t.commentCount} comments.
+          </p>
+        )}
+        {t?.comments.map((c) => {
+          const mine = c.author.toLowerCase() === agent.login.toLowerCase();
+          return (
+            <article key={c.id} className={`rounded p-gutter-sm flex flex-col gap-1 max-w-[92%] ${mine ? "bg-primary-container self-start" : "bg-surface-container-low self-end"}`}>
+              <span className="font-label text-label-sm text-on-surface-variant">
+                <span className={mine ? "text-primary font-semibold" : "font-semibold"}>{mine ? agent.name : c.author}</span> · {relativeTime(c.at)}
+              </span>
+              <span className="font-body text-body-sm whitespace-pre-wrap break-words" dir="auto">
+                {c.body}
+              </span>
+            </article>
+          );
+        })}
+      </div>
     </div>
   );
 }
