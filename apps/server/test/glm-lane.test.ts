@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { laneEnabled, readGlmLane, requestFields, scriptSetting } from "../src/direct/glm-lane";
+import { laneEnabled, readGlmLane, readLaneScreen, requestFields, scriptSetting } from "../src/direct/glm-lane";
 
 const dirs: string[] = [];
 afterEach(async () => {
@@ -74,6 +74,14 @@ describe("GLM coder lane", () => {
     const withLog = (await readGlmLane(base, work))!;
     expect(withLog.logFix).toBeNull();
     expect(withLog.rounds[0]!.log).toEqual(["start", "reading spec", "writing router.ts"]);
+
+    // The round's "screen": its log, or (log folder closed) what it committed and is changing.
+    expect(await readLaneScreen(base, "r-001")).toMatchObject({ log: ["start", "reading spec", "writing router.ts"], logFix: null, activity: [expect.stringMatching(/^commit \w+ \d\d:\d\d  router: first slice$/), "changing ?? b.ts"] });
+    await writeFile(path.join(base, "runner", "log", "serve.log"), "glm-coder-serve started\nstart r-001\n");
+    expect((await readLaneScreen(base, "serve"))!.log).toEqual(["glm-coder-serve started", "start r-001"]);
+    expect(await readLaneScreen(base, "../zai.key")).toBeNull();
+    await rm(path.join(base, "runner"), { recursive: true });
+    expect(await readLaneScreen(base, "r-001")).toMatchObject({ log: null, logFix: expect.stringMatching(/setfacl/) });
 
     // STOP pauses it; another repository's lane is not this project's.
     await writeFile(path.join(base, "STOP"), "");

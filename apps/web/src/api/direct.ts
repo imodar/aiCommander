@@ -138,6 +138,14 @@ export interface LaneView {
   logFix: string | null;
 }
 
+export interface LaneScreen {
+  target: string;
+  log: string[] | null;
+  logAt: string | null;
+  activity: string[];
+  logFix: string | null;
+}
+
 export interface LiveView {
   paused: boolean;
   /** One root command that lets Commander reach every source it cannot reach yet. */
@@ -151,4 +159,6 @@ export interface LiveView {
 
 export const liveApi = {
   live: (projectId: string, signal?: AbortSignal) => request<LiveView>(`/api/direct/projects/${seg(projectId)}/live`, signal ? { signal } : {}).then((r) => r.data),
+  glm: (projectId: string, round: string, signal?: AbortSignal) =>
+    request<LaneScreen>(`/api/direct/projects/${seg(projectId)}/glm${round === "serve" ? "" : `?round=${encodeURIComponent(round)}`}`, signal ? { signal } : {}).then((r) => r.data),
 };
