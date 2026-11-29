@@ -225,3 +225,10 @@ changing) or answered (`<id>.outcome`). The heartbeat is the main checkout's las
 file and `lanes.glm_coder.enabled` show as paused. Commander reads only files its account can read.
 The rounds' logs (`runner/log`) need the runner folder to be passable:
 `setfacl -m u:modarai:x /AI/glm/runner` (its keys stay mode 600, unreadable).
+
+**Agents on other computers.** An agent on a computer Commander cannot reach (say a second Claude
+account on the work PC) that talks to the project through GitHub issues under its own GitHub
+account is added once on the project screen ("+ Agent on another computer": a name and the GitHub
+account). Commander searches the project's repository for the issues that account takes part in
+(`involves:`), shows a card with its last message, and opens the latest issue's conversation
+read-only in the big area. Replies go on GitHub. It uses the project's GitHub account (Accounts).

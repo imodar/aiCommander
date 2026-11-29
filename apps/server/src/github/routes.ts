@@ -3,6 +3,7 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { AppContext } from "../app";
 import { canAccessProject } from "../auth/principals";
 import { HttpError } from "../http/errors";
+import { RemoteAgents, RemoteAgentsFile } from "./remote-agents";
 
 const observed = <T>(data: T | null, capability: "supported" | "disabled" = "supported", errors: Array<{ code: string; message: string; retryable: boolean }> = []) => ({
   data,
@@ -82,6 +83,34 @@ export function registerGitHubRoutes(app: FastifyInstance, ctx: AppContext): voi
     if (!r) return { ...observed(null, "unsupported" as never, [{ code: "unsupported", message: "this project has no GitHub repository: pick one in the project's GitHub card", retryable: false }]), capability: "unsupported" };
     if (!r.client) return observed(null, "disabled", [{ ...DISABLED, message: r.problem ?? DISABLED.message }]);
     return observed(await r.client.project(r.repo));
+  });
+
+  // Agents on other computers that talk through GitHub issues under their own account (read-only).
+  const remote = new RemoteAgents(ctx.store);
+  app.get("/api/projects/:pid/remote-agents", async (req) => {
+    const { project } = await projectFor(req, "read");
+    const gh = await ctx.githubBindings.resolve(project).catch(() => null);
+    return { agents: await remote.view(project.id, gh) };
+  });
+
+  app.put("/api/projects/:pid/remote-agents", async (req) => {
+    const { principal, project } = await projectFor(req, "admin");
+    const body = RemoteAgentsFile.pick({ agents: true }).safeParse(req.body);
+    if (!body.success) throw new HttpError(400, "invalid_input", "agents: a list of { name, login } (login = the agent's GitHub account)");
+    const agents = await remote.set(project.id, body.data.agents);
+    await ctx.security.record({ type: "remote_agents.changed", outcome: "succeeded", actor: principal.actor, projectId: project.id, detail: agents.map((a) => `${a.name}=${a.login}`).join(", ").slice(0, 300) || "none" });
+    return { agents };
+  });
+
+  app.get("/api/projects/:pid/remote-agents/:name/issues/:n", async (req) => {
+    const { project } = await projectFor(req, "read");
+    const { name, n } = req.params as { name: string; n: string };
+    const agent = (await remote.list(project.id)).find((a) => a.name === name);
+    const num = Number(n);
+    if (!agent || !Number.isInteger(num) || num < 1) throw new HttpError(404, "not_found", "no such agent or issue");
+    const gh = await ctx.githubBindings.resolve(project);
+    if (!gh?.client) throw new HttpError(409, "conflict", gh?.problem ?? "GitHub is not connected: add a token on the Accounts page");
+    return gh.client.issueThread(gh.repo, num, 60);
   });
 
   app.get("/api/projects/:pid/github/binding", async (req) => {
