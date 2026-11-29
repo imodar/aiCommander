@@ -2,7 +2,7 @@ import type { GitHubPull, ProjectGitHub, Task } from "@aicommander/contracts";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { ApiRequestError } from "../api/client";
-import { directApi, type LiveSession, type LiveView, liveApi } from "../api/direct";
+import { directApi, type LaneRound, type LaneView, type LiveSession, type LiveView, liveApi } from "../api/direct";
 import { api } from "../api/endpoints";
 import { DirectTerminal } from "../components/DirectTerminal";
 import { Badge, Button, Icon, Loading, StateBox, type Tone } from "../components/ui";
@@ -323,18 +323,89 @@ function Agents({ view, current, onPick, projectId, onChanged }: { view: LiveVie
           {error}
         </p>
       )}
-      {list.length === 0 && <p className="font-body text-body-sm text-on-surface-variant">No sessions yet. Sessions in this project&apos;s containers appear here by themselves as soon as they start.</p>}
+      {list.length === 0 && !view.lane && <p className="font-body text-body-sm text-on-surface-variant">No sessions yet. Sessions in this project&apos;s containers appear here by themselves as soon as they start.</p>}
       <ul className="flex flex-col gap-gutter-xs">
         {list.map((s) => (
           <AgentCard key={keyOf(s)} s={s} selected={!!current && keyOf(current) === keyOf(s)} onPick={() => onPick(s)} projectId={projectId} onChanged={onChanged} />
         ))}
       </ul>
+      {view.lane && <LaneCard lane={view.lane} />}
       {empty.length > 0 && (
         <p className="font-body text-body-sm text-on-surface-variant" dir="auto">
           No tmux sessions in {empty.join(", ")} right now. They show up here when one starts.
         </p>
       )}
     </Panel>
+  );
+}
+
+const roundTone: Record<LaneRound["state"], Tone> = { working: "primary", queued: "warning", answered: "success" };
+const roundText: Record<LaneRound["state"], string> = { working: "Working", queued: "Waiting", answered: "Answered" };
+
+/** The GLM coder lane: a service, not a session. Its rounds are the GLM sub-agents at work. */
+function LaneCard({ lane }: { lane: LaneView }) {
+  const working = lane.rounds.filter((r) => r.state === "working");
+  const queued = lane.rounds.filter((r) => r.state === "queued");
+  const status = lane.paused ? `Paused: ${lane.paused}` : lane.alive === false ? `No sign of the service since ${lane.heartbeatAt ? relativeTime(lane.heartbeatAt) : "?"}` : working.length ? `${working.length} round${working.length === 1 ? "" : "s"} at work` : "Waiting for requests";
+  const dot = lane.paused || lane.alive === false ? "bg-warning" : working.length ? "bg-primary animate-pulse" : "bg-success";
+  return (
+    <div className="enter-up rounded bg-surface-container-low p-gutter-sm flex flex-col gap-1">
+      <div className="flex items-center justify-between gap-gutter-xs">
+        <span className="flex items-center gap-gutter-xs min-w-0">
+          <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${dot}`} aria-hidden="true" />
+          <span className="font-title text-title-sm truncate">{lane.name}</span>
+        </span>
+        <Badge tone={lane.paused || lane.alive === false ? "warning" : working.length ? "primary" : "success"}>{working.length ? "Working" : lane.paused ? "Paused" : "Ready"}</Badge>
+      </div>
+      <span className="font-body text-body-sm text-on-surface-variant">
+        GLM coder lane · {status}
+        {lane.dailyCap ? ` · today ${lane.startedToday}/${lane.dailyCap}` : ""}
+        {lane.parallel ? ` · up to ${lane.parallel} at once` : ""}
+        {queued.length ? ` · ${queued.length} waiting` : ""}
+      </span>
+      <ul className="flex flex-col gap-1">
+        {lane.rounds.slice(0, 8).map((r) => (
+          <li key={r.id} className="rounded bg-surface-container p-gutter-xs flex flex-col gap-0.5">
+            <div className="flex items-center justify-between gap-gutter-xs">
+              <span className="font-body text-body-sm truncate" dir="auto" title={r.id}>
+                {r.role ? <span className="text-primary font-semibold">{r.role} </span> : null}
+                {r.summary}
+              </span>
+              <Badge tone={roundTone[r.state]}>{roundText[r.state]}</Badge>
+            </div>
+            <span className="font-label text-label-sm text-on-surface-variant truncate" dir="ltr">
+              {r.branch ?? r.id}
+              {r.updatedAt ? ` · ${relativeTime(r.updatedAt)}` : ""}
+              {r.state === "working" ? ` · ${r.commits.length} commit${r.commits.length === 1 ? "" : "s"}${r.uncommitted ? `, ${r.uncommitted} file${r.uncommitted === 1 ? "" : "s"} changing` : ""}` : ""}
+            </span>
+            {r.state === "working" && r.commits[0] && (
+              <span className="font-body text-body-sm truncate" dir="auto">
+                Last: {r.commits[0]}
+              </span>
+            )}
+            {r.log && r.log.length > 0 && r.state === "working" && (
+              <pre className="rounded bg-[#11111b] text-[#cdd6f4] p-gutter-xs font-mono text-[11px] leading-tight whitespace-pre-wrap break-all max-h-24 overflow-hidden" dir="ltr">
+                {r.log.slice(-4).join("\n")}
+              </pre>
+            )}
+            {r.state === "answered" && r.outcome && (
+              <span className="font-body text-body-sm text-on-surface-variant line-clamp-2" dir="auto">
+                {r.outcome}
+              </span>
+            )}
+          </li>
+        ))}
+      </ul>
+      {lane.logFix && working.length > 0 && (
+        <details className="font-body text-body-sm text-on-surface-variant">
+          <summary className="cursor-pointer">See each round&apos;s live log too</summary>
+          Run once as root (lets Commander pass the runner folder; its keys stay unreadable):
+          <pre className="mt-1 p-gutter-xs rounded bg-surface-container font-mono text-mono-sm whitespace-pre-wrap break-all" dir="ltr">
+            {lane.logFix}
+          </pre>
+        </details>
+      )}
+    </div>
   );
 }
 

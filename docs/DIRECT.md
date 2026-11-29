@@ -215,3 +215,13 @@ Containers the owner linked by name are always shown; members of a linked stack 
 containers only when they run tmux sessions (or, when they cannot be read, unless their name carries
 a run stamp, as CI containers do). Everything Commander cannot read yet is fixed by one root command
 on the project screen.
+
+**GLM coder lane.** plusINTRANET's GLM coder lane (ADR-039) is a service in container glm1, not a
+tmux session. When a lane lives at `AICOMMANDER_GLM_BASE` (default `/AI/glm`, its
+`bin/glm-coder-serve.sh` present) and its trusted `main` checkout has the work folder's origin, the
+project screen shows a glm-coder card. Each request in the work folder's `.doc/requests/code` is a
+round: waiting (no clone yet), at work (its clone in `wt/<id>`: role, branch, commits, files
+changing) or answered (`<id>.outcome`). The heartbeat is the main checkout's last fetch; the STOP
+file and `lanes.glm_coder.enabled` show as paused. Commander reads only files its account can read.
+The rounds' logs (`runner/log`) need the runner folder to be passable:
+`setfacl -m u:modarai:x /AI/glm/runner` (its keys stay mode 600, unreadable).
