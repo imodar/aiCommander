@@ -134,6 +134,16 @@ export function registerDirect(
     return { paused: live.paused, fix: live.fix, sources: live.sources.map(({ sessions: _s, ...rest }) => rest), sessions, channel: log, branches, lane };
   });
 
+  /** A read-only view of the GLM coder lane: its service log, or one round (?round=<id>). */
+  app.get("/api/direct/projects/:pid/glm", async (req) => {
+    owner(req);
+    const pid = await project(req);
+    const round = (req.query as { round?: unknown }).round;
+    const screen = await direct.glmScreen(pid, typeof round === "string" && round ? round : "serve");
+    if (!screen) throw new HttpError(404, "not_found", "no such GLM lane round in this project");
+    return screen;
+  });
+
   app.post("/api/direct/projects/:pid/sessions", async (req, reply) => {
     owner(req);
     const pid = await project(req);

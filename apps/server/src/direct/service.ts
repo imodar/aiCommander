@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { type ProjectId, nowTimestamp } from "@aicommander/contracts";
-import { type LaneView, readGlmLane } from "./glm-lane";
+import { type LaneScreen, type LaneView, readGlmLane, readLaneScreen } from "./glm-lane";
 import type { CommanderStore } from "@aicommander/filestore";
 import { z } from "zod";
 import { HttpError } from "../http/errors";
@@ -616,6 +616,13 @@ export class DirectService {
     })().catch(() => null);
     this.lanes.set(projectId, { at: Date.now(), view });
     return view;
+  }
+
+  /** The lane's service log or one of its rounds, for the project screen (read-only). */
+  async glmScreen(projectId: ProjectId, target: string): Promise<LaneScreen | null> {
+    const lane = await this.glmLane(projectId);
+    if (!lane || (target !== "serve" && !lane.rounds.some((r) => r.id === target))) return null;
+    return readLaneScreen(this.deps.glmBase ?? process.env.AICOMMANDER_GLM_BASE ?? "/AI/glm", target);
   }
 
   async branches(projectId: ProjectId): Promise<{ current: string | null; branches: Array<{ name: string; at: string | null; subject: string }> } | null> {

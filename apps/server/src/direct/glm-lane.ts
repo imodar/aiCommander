@@ -169,3 +169,41 @@ export async function readGlmLane(base: string, workdir: string, now = Date.now(
     logFix: logsReadable ? null : `setfacl -m u:${process.env.USER || "modarai"}:x ${path.join(base, "runner")}`,
   };
 }
+
+export interface LaneScreen {
+  /** "serve" (the service's own log) or a round's request id. */
+  target: string;
+  /** The log's last lines, when Commander may read the lane's log folder. */
+  log: string[] | null;
+  logAt: string | null;
+  /** What the round has done so far, from its clone (always readable). */
+  activity: string[];
+  logFix: string | null;
+}
+
+/** A read-only "screen" of the lane: its service log, or one round's log and clone activity. */
+export async function readLaneScreen(base: string, target: string, lines = 400): Promise<LaneScreen | null> {
+  if (target !== "serve" && !ID.test(target)) return null;
+  const logDir = path.join(base, "runner", "log");
+  const file = path.join(logDir, target === "serve" ? "serve.log" : `${target}.log`);
+  const readable = await stat(logDir).then(
+    () => true,
+    () => false,
+  );
+  const text = readable ? await readText(file, 256_000) : null;
+  const log = text === null ? null : text.replace(/\r/g, "").replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").split("\n").map((l) => l.trimEnd().slice(0, 400)).slice(-lines);
+  while (log && log.length && !log[log.length - 1]) log.pop();
+  let activity: string[] = [];
+  if (target !== "serve") {
+    const wt = path.join(base, "wt", target);
+    const [commits, status] = await Promise.all([
+      git(wt, ["log", "--format=%h %ad  %s", "--date=format:%H:%M", "-30", "HEAD", "--not", "--remotes=origin"]),
+      git(wt, ["status", "--short"]),
+    ]);
+    activity = [
+      ...(commits ? commits.split("\n").filter(Boolean).map((l) => `commit ${l}`) : []),
+      ...(status ? status.split("\n").filter(Boolean).slice(0, 50).map((l) => `changing ${l.trim()}`) : []),
+    ];
+  }
+  return { target, log, logAt: iso(text === null ? null : await mtime(file)), activity, logFix: readable ? null : `setfacl -m u:${process.env.USER || "modarai"}:x ${path.join(base, "runner")}` };
+}

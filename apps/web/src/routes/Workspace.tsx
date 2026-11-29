@@ -2,7 +2,7 @@ import type { GitHubPull, ProjectGitHub, Task } from "@aicommander/contracts";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { ApiRequestError } from "../api/client";
-import { directApi, type LaneRound, type LaneView, type LiveSession, type LiveView, liveApi } from "../api/direct";
+import { directApi, type LaneRound, type LaneScreen as LaneScreenData, type LaneView, type LiveSession, type LiveView, liveApi } from "../api/direct";
 import { api } from "../api/endpoints";
 import { DirectTerminal } from "../components/DirectTerminal";
 import { Badge, Button, Icon, Loading, StateBox, type Tone } from "../components/ui";
@@ -122,7 +122,13 @@ export function Workspace() {
   const [mobileTab, setMobileTab] = useState<"work" | "overview">("work");
 
   const sessions = live.data?.sessions ?? [];
-  const current = live.data && picked !== "none" ? defaultPick(sessions, picked) : null;
+  const laneTarget = picked?.startsWith("glm/") && live.data?.lane ? picked.slice(4) : null;
+  const current = live.data && picked !== "none" && !laneTarget ? defaultPick(sessions, picked) : null;
+  const openLane = (target: string) => {
+    setPicked(`glm/${target}`);
+    storePick(projectId, `glm/${target}`);
+    setMobileTab("work");
+  };
 
   const pick = (s: LiveSession) => {
     setPicked(keyOf(s));
@@ -156,7 +162,19 @@ export function Workspace() {
           className={`${mobileTab === "work" ? "flex" : "hidden"} lg:flex lg:flex-1 min-w-0 h-[calc(100dvh-14rem)] min-h-[20rem] lg:h-auto lg:min-h-0 flex-col rounded-md bg-surface-container-lowest overflow-hidden`}
           aria-label="Work"
         >
-          {current ? (
+          {laneTarget ? (
+            <LaneScreenView
+              key={laneTarget}
+              projectId={projectId}
+              target={laneTarget}
+              lane={live.data.lane!}
+              onOpen={openLane}
+              onClose={() => {
+                setPicked("none");
+                storePick(projectId, null);
+              }}
+            />
+          ) : current ? (
             <DirectTerminal
               key={keyOf(current)}
               projectId={projectId}
@@ -188,7 +206,7 @@ export function Workspace() {
           className={`${mobileTab === "overview" ? "flex" : "hidden"} lg:flex w-full lg:w-[26rem] shrink-0 flex-col gap-gutter-md min-h-0 lg:overflow-y-auto`}
           aria-label="Everything in this project"
         >
-          <Agents view={live.data} current={current} onPick={pick} projectId={projectId} onChanged={live.refresh} />
+          <Agents view={live.data} current={current} onPick={pick} projectId={projectId} onChanged={live.refresh} laneTarget={laneTarget} onOpenLane={openLane} />
           <Problems view={live.data} />
           <Channel view={live.data} />
           <Tasks tasks={tasks.data} error={tasks.error} projectId={projectId} />
@@ -282,7 +300,23 @@ export function sortSessions(sessions: LiveSession[]): LiveSession[] {
   );
 }
 
-function Agents({ view, current, onPick, projectId, onChanged }: { view: LiveView; current: LiveSession | null; onPick: (s: LiveSession) => void; projectId: string; onChanged: () => void }) {
+function Agents({
+  view,
+  current,
+  onPick,
+  projectId,
+  onChanged,
+  laneTarget,
+  onOpenLane,
+}: {
+  view: LiveView;
+  current: LiveSession | null;
+  onPick: (s: LiveSession) => void;
+  projectId: string;
+  onChanged: () => void;
+  laneTarget: string | null;
+  onOpenLane: (target: string) => void;
+}) {
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const list = sortSessions(view.sessions);
@@ -329,7 +363,7 @@ function Agents({ view, current, onPick, projectId, onChanged }: { view: LiveVie
           <AgentCard key={keyOf(s)} s={s} selected={!!current && keyOf(current) === keyOf(s)} onPick={() => onPick(s)} projectId={projectId} onChanged={onChanged} />
         ))}
       </ul>
-      {view.lane && <LaneCard lane={view.lane} />}
+      {view.lane && <LaneCard lane={view.lane} selected={laneTarget} onOpen={onOpenLane} />}
       {empty.length > 0 && (
         <p className="font-body text-body-sm text-on-surface-variant" dir="auto">
           No tmux sessions in {empty.join(", ")} right now. They show up here when one starts.
@@ -343,20 +377,20 @@ const roundTone: Record<LaneRound["state"], Tone> = { working: "primary", queued
 const roundText: Record<LaneRound["state"], string> = { working: "Working", queued: "Waiting", answered: "Answered" };
 
 /** The GLM coder lane: a service, not a session. Its rounds are the GLM sub-agents at work. */
-function LaneCard({ lane }: { lane: LaneView }) {
+function LaneCard({ lane, selected, onOpen }: { lane: LaneView; selected: string | null; onOpen: (target: string) => void }) {
   const working = lane.rounds.filter((r) => r.state === "working");
   const queued = lane.rounds.filter((r) => r.state === "queued");
   const status = lane.paused ? `Paused: ${lane.paused}` : lane.alive === false ? `No sign of the service since ${lane.heartbeatAt ? relativeTime(lane.heartbeatAt) : "?"}` : working.length ? `${working.length} round${working.length === 1 ? "" : "s"} at work` : "Waiting for requests";
   const dot = lane.paused || lane.alive === false ? "bg-warning" : working.length ? "bg-primary animate-pulse" : "bg-success";
   return (
-    <div className="enter-up rounded bg-surface-container-low p-gutter-sm flex flex-col gap-1">
-      <div className="flex items-center justify-between gap-gutter-xs">
+    <div className={`enter-up rounded bg-surface-container-low p-gutter-sm flex flex-col gap-1 ${selected ? "ring-2 ring-primary" : ""}`}>
+      <button type="button" onClick={() => onOpen("serve")} className="text-start flex items-center justify-between gap-gutter-xs" aria-label={`Open the ${lane.name} service log`}>
         <span className="flex items-center gap-gutter-xs min-w-0">
           <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${dot}`} aria-hidden="true" />
           <span className="font-title text-title-sm truncate">{lane.name}</span>
         </span>
         <Badge tone={lane.paused || lane.alive === false ? "warning" : working.length ? "primary" : "success"}>{working.length ? "Working" : lane.paused ? "Paused" : "Ready"}</Badge>
-      </div>
+      </button>
       <span className="font-body text-body-sm text-on-surface-variant">
         GLM coder lane · {status}
         {lane.dailyCap ? ` · today ${lane.startedToday}/${lane.dailyCap}` : ""}
@@ -365,7 +399,8 @@ function LaneCard({ lane }: { lane: LaneView }) {
       </span>
       <ul className="flex flex-col gap-1">
         {lane.rounds.slice(0, 8).map((r) => (
-          <li key={r.id} className="rounded bg-surface-container p-gutter-xs flex flex-col gap-0.5">
+          <li key={r.id} className={`rounded bg-surface-container ${selected === r.id ? "ring-2 ring-primary" : ""}`}>
+            <button type="button" onClick={() => onOpen(r.id)} className="w-full text-start p-gutter-xs flex flex-col gap-0.5" aria-label={`Open round ${r.id}`}>
             <div className="flex items-center justify-between gap-gutter-xs">
               <span className="font-body text-body-sm truncate" dir="auto" title={r.id}>
                 {r.role ? <span className="text-primary font-semibold">{r.role} </span> : null}
@@ -393,6 +428,7 @@ function LaneCard({ lane }: { lane: LaneView }) {
                 {r.outcome}
               </span>
             )}
+            </button>
           </li>
         ))}
       </ul>
@@ -405,6 +441,69 @@ function LaneCard({ lane }: { lane: LaneView }) {
           </pre>
         </details>
       )}
+    </div>
+  );
+}
+
+/** A read-only screen of the GLM lane: the service log, or one round's log and what it changed so far. */
+function LaneScreenView({ projectId, target, lane, onOpen, onClose }: { projectId: string; target: string; lane: LaneView; onOpen: (t: string) => void; onClose: () => void }) {
+  const screen = usePoll<LaneScreenData>((signal) => liveApi.glm(projectId, target, signal), 2000, [projectId, target]);
+  const round = lane.rounds.find((r) => r.id === target);
+  const box = useRef<HTMLPreElement | null>(null);
+  const stick = useRef(true);
+  const text = screen.data ? [...(screen.data.log ?? []), ...(screen.data.log === null && screen.data.activity.length ? screen.data.activity : [])].join("\n") : "";
+  useEffect(() => {
+    if (box.current && stick.current) box.current.scrollTop = box.current.scrollHeight;
+  }, [text]);
+  return (
+    <div className="flex flex-col min-h-0 h-full">
+      <header className="flex items-center justify-between gap-gutter-xs px-gutter-md py-gutter-xs border-b border-outline-variant">
+        <span className="flex items-center gap-gutter-xs min-w-0 font-title text-title-sm">
+          <Icon name="smart_toy" size={18} />
+          <span className="truncate" dir="auto">
+            {lane.name} · {round ? `${round.role ? `${round.role}: ` : ""}${round.summary}` : "service log"}
+          </span>
+          <Badge tone="neutral">read-only</Badge>
+        </span>
+        <span className="flex items-center gap-gutter-xs shrink-0">
+          {target !== "serve" && (
+            <Button className="py-1 px-gutter-sm" onClick={() => onOpen("serve")}>
+              Service log
+            </Button>
+          )}
+          <Button className="py-1 px-gutter-sm" onClick={onClose} aria-label="Close this view">
+            Close
+          </Button>
+        </span>
+      </header>
+      {screen.error && !screen.data && <p className="p-gutter-md font-body text-body-sm text-error">{screen.error}</p>}
+      <pre
+        ref={box}
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+        }}
+        className="flex-1 min-h-0 overflow-auto m-0 p-gutter-sm bg-[#11111b] text-[#cdd6f4] font-mono text-[12px] leading-snug whitespace-pre-wrap break-words"
+        dir="ltr"
+        aria-live="off"
+      >
+        {screen.data ? text || (screen.data.log === null ? "Nothing to show from this round's folder yet." : "The log is empty so far.") : "Loading…"}
+      </pre>
+      {screen.data?.log === null && (
+        <div className="px-gutter-md py-gutter-xs border-t border-outline-variant font-body text-body-sm text-on-surface-variant flex flex-col gap-1">
+          {target === "serve" ? "The service log is in a root-only folder." : "Shown: what this round committed and is changing. Its live log is in a root-only folder."} Run this once on the server as root to see the live log here (the keys in that folder stay unreadable):
+          <code className="font-mono text-mono-sm break-all" dir="ltr">
+            {screen.data.logFix}
+          </code>
+        </div>
+      )}
+      {screen.data?.log !== null && screen.data?.activity.length ? (
+        <div className="px-gutter-md py-gutter-xs border-t border-outline-variant font-mono text-mono-sm text-on-surface-variant max-h-24 overflow-auto" dir="ltr">
+          {screen.data.activity.slice(0, 12).map((l) => (
+            <div key={l}>{l}</div>
+          ))}
+        </div>
+      ) : null}
     </div>
   );
 }
