@@ -17,7 +17,7 @@ import {
 import type { CommanderStore } from "@aicommander/filestore";
 import { z } from "zod";
 import { HttpError } from "../http/errors";
-import { cliCommand, probeApi, PROVIDERS, type RuntimesFile } from "../runtimes/registry";
+import { cliCommand, openRouterBaseUrl, probeApi, PROVIDERS, type RuntimesFile } from "../runtimes/registry";
 import type { SecretVault } from "./vault";
 
 /*
@@ -44,8 +44,9 @@ export const ACCOUNT_KIND_FOR: Record<ProviderId, AccountKind> = {
   "anthropic-api": "anthropic-api-key",
   "openai-api": "openai-api-key",
   "zai-api": "zai-api-key",
+  openrouter: "openrouter-api-key",
 };
-const API_PROVIDER_FOR: Partial<Record<AccountKind, ProviderId>> = { "anthropic-api-key": "anthropic-api", "openai-api-key": "openai-api", "zai-api-key": "zai-api" };
+const API_PROVIDER_FOR: Partial<Record<AccountKind, ProviderId>> = { "anthropic-api-key": "anthropic-api", "openai-api-key": "openai-api", "zai-api-key": "zai-api", "openrouter-api-key": "openrouter" };
 
 const SYSTEM: Record<"system-claude" | "system-codex", { kind: AccountKind; label: string }> = {
   "system-claude": { kind: "claude-cli", label: "This machine's Claude sign-in" },
@@ -288,6 +289,8 @@ export class AccountsService {
     }
     const key = await this.secretOf(a.id);
     if (providerId === "glm") return { ANTHROPIC_AUTH_TOKEN: key, ANTHROPIC_BASE_URL: "https://api.z.ai/api/anthropic" };
+    // Claude Code against OpenRouter's Anthropic-compatible endpoint (its documented setup).
+    if (a.kind === "openrouter-api-key") return { ANTHROPIC_AUTH_TOKEN: key, ANTHROPIC_BASE_URL: openRouterBaseUrl(this.runtimesFile) };
     if (a.kind === "anthropic-api-key") return { ANTHROPIC_API_KEY: key };
     if (a.kind === "openai-api-key") return { OPENAI_API_KEY: key };
     return { ZAI_API_KEY: key };

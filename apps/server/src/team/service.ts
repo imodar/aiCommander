@@ -57,10 +57,12 @@ const MAX_OPEN = 100;
 export const DEFAULT_MAX_RUNNING = 8;
 const RESULT_CHARS = 24_000;
 const BRIEF_RESULT_CHARS = 600;
-/** Accounts a member can run on: a Claude Code sign-in, or a Z.ai key (Claude Code against GLM's Anthropic-compatible endpoint). */
-const MEMBER_KINDS: readonly string[] = ["claude-cli", "zai-api-key"];
+/** Accounts a member can run on: a Claude Code sign-in, or a Z.ai or OpenRouter key (Claude Code against their Anthropic-compatible endpoints). */
+const MEMBER_KINDS: readonly string[] = ["claude-cli", "zai-api-key", "openrouter-api-key"];
 /** Which runtime env an account gives a member. */
-const providerOf = (kind: string) => (kind === "zai-api-key" ? ("glm" as const) : ("claude-code" as const));
+const providerOf = (kind: string) => (kind === "zai-api-key" ? ("glm" as const) : kind === "openrouter-api-key" ? ("openrouter" as const) : ("claude-code" as const));
+/** Account kinds that carry a provider key, which Commander never sends to another machine. */
+const KEY_KINDS: Record<string, string> = { "zai-api-key": "a Z.ai key", "openrouter-api-key": "an OpenRouter key" };
 const plain = (s: string, max: number) => s.replace(/[\x00-\x08\x0b-\x1f\x7f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, max);
 
 export interface TeamDeps {
@@ -119,7 +121,7 @@ export class TeamService {
       names.add(m.name);
       const a = await this.d.accounts.get(m.accountId).catch(() => null);
       if (!a) throw new HttpError(400, "invalid_input", `account for "${m.name}" not found`);
-      if (!MEMBER_KINDS.includes(a.kind)) throw new HttpError(400, "invalid_input", `"${m.name}": a member is a Claude Code sign-in or a Z.ai (GLM) key; others cannot work on tasks yet`);
+      if (!MEMBER_KINDS.includes(a.kind)) throw new HttpError(400, "invalid_input", `"${m.name}": a member is a Claude Code sign-in, a Z.ai (GLM) key or an OpenRouter key; others cannot work on tasks yet`);
     }
     return this.write(projectId, by, (s) => ({ ...s, members }));
   }
@@ -275,7 +277,7 @@ export class TaskService {
           workdir: workspace ? undefined : (d.defaultWorkdir ?? undefined),
           workdirOptional: true,
           claudePath: d.claudePath,
-          model: member.model ?? (env.ANTHROPIC_BASE_URL ? "glm-4.6" : undefined),
+          model: member.model ?? (env.ANTHROPIC_BASE_URL?.includes("api.z.ai") ? "glm-4.6" : undefined),
           env: { ...claudeCliEnv(), ...env },
           maxTurns: 30,
           maxBudgetUsd: 5,
@@ -597,7 +599,7 @@ export class TaskService {
       // A member always starts its own session: it never continues the owner's existing one.
       let workspace = place ? (({ existingSession: _drop, ...w }) => w as RunWorkspace)(place.workspace) : null;
       // A key is never sent to another machine: a GLM member works on folders on this machine only.
-      if (account.kind === "zai-api-key" && workspace?.kind === "ssh") return void (await fail(`"${member.name}" uses a Z.ai key, which Commander does not send to the project's server; give the task to a Claude Code member`, "refused"));
+      if (KEY_KINDS[account.kind] && workspace?.kind === "ssh") return void (await fail(`"${member.name}" uses ${KEY_KINDS[account.kind]}, which Commander does not send to the project's server; give the task to a Claude Code member`, "refused"));
       let env: Record<string, string>;
       try {
         env = await this.d.accounts.envFor(providerOf(account.kind), member.accountId as AccountId);

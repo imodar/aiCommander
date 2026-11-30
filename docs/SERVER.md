@@ -132,6 +132,8 @@ Runtimes file (`AICOMMANDER_RUNTIMES_FILE`), every field optional:
 
 CLI runtimes use the owner's own logins (nothing is extracted); API keys are read only from 0600 files at check time. Role assignments are stored in the data root (`settings/runtimes.json`).
 
+**OpenRouter** (`openrouter`) needs no file entry: add an OpenRouter key under Accounts & Keys (kind `openrouter-api-key`, checked against `GET https://openrouter.ai/api/v1/key` before it is saved). Commander then runs Claude Code itself with `ANTHROPIC_BASE_URL=https://openrouter.ai/api` and `ANTHROPIC_AUTH_TOKEN=<key>`, the setup OpenRouter documents; Commander adds no relay of its own. It can be the advisor, the orchestrator, a worker or a team member, with any OpenRouter model id (`openai/gpt-5`, `anthropic/claude-sonnet-4.5`; the picker lists OpenRouter's live models after Test connection). Choosing it without a key picks the first OpenRouter key; with no key at all it refuses, so it never runs on the machine's Claude sign-in by mistake. Usage is billed separately on the OpenRouter credits, and the UI says so. Like a Z.ai key, the key never leaves this server: a member on an SSH project is refused.
+
 Accounts and MCP servers (all owner only; no route ever returns a secret value):
 
 | Method and path | Body → response |

@@ -32,6 +32,7 @@ function ProviderRow({ p, onChanged }: { p: RuntimeProvider; onChanged: () => vo
         </h3>
         <div className="flex flex-wrap gap-gutter-xs">
           <Badge>{p.auth === "native-login" ? "your own sign-in" : "API key by reference"}</Badge>
+          {p.billedSeparately && <Badge tone="warning">billed separately</Badge>}
           <Badge tone={p.configured ? "success" : "neutral"}>{p.configured ? "configured" : "not configured"}</Badge>
           <Badge tone={healthTone[p.health.state]} dot>{p.health.state}</Badge>
         </div>

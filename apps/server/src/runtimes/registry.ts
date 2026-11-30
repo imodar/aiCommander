@@ -22,7 +22,10 @@ import { readSecretFile } from "../secrets";
 import type { AccountsService } from "../accounts/service";
 
 /** Which managed account kind can back each runtime (Accounts page). */
-const ACCOUNT_KIND = { "claude-code": "claude-cli", codex: "codex-cli", glm: "zai-api-key", "anthropic-api": "anthropic-api-key", "openai-api": "openai-api-key", "zai-api": "zai-api-key" } as const;
+const ACCOUNT_KIND = { "claude-code": "claude-cli", codex: "codex-cli", glm: "zai-api-key", "anthropic-api": "anthropic-api-key", "openai-api": "openai-api-key", "zai-api": "zai-api-key", openrouter: "openrouter-api-key" } as const;
+
+/** CLI runtimes that run Claude Code against another provider's Anthropic-compatible endpoint, so they need its key. */
+export const KEYED_CLI: readonly ProviderId[] = ["glm", "openrouter"];
 
 /*
  * Which runtimes this host can use. CLIs (Claude Code, Codex) run on the
@@ -43,8 +46,20 @@ export interface ProviderDef {
   command?: string;
   models: Array<{ id: string; label: string }>;
   /** API health check: GET <baseUrl><path> with the key. */
-  api?: { baseUrl: string; path: string; headers: (key: string) => Record<string, string> };
+  api?: {
+    baseUrl: string;
+    path: string;
+    headers: (key: string) => Record<string, string>;
+    /** Health text from the answer, for endpoints that are not a models list. */
+    describe?: (body: unknown) => string | undefined;
+    /** Extra model list fetched after the key works. */
+    models?: (base: string, opts: ProbeOpts) => Promise<Array<{ id: string; label: string }>>;
+  };
+  /** Paid per request on the provider's own bill (shown in the UI). */
+  billedSeparately?: boolean;
 }
+
+type ProbeOpts = { fetch?: typeof fetch; timeoutMs?: number };
 
 const DEFAULT = { id: "default", label: "Runtime default" };
 
@@ -103,7 +118,70 @@ export const PROVIDERS: ProviderDef[] = [
     models: [DEFAULT, { id: "glm-4.6", label: "GLM-4.6" }],
     api: { baseUrl: "https://api.z.ai", path: "/api/paas/v4/models", headers: (k) => ({ authorization: `Bearer ${k}` }) },
   },
+  {
+    // Claude Code itself, pointed at OpenRouter's Anthropic-compatible endpoint
+    // (ANTHROPIC_BASE_URL=https://openrouter.ai/api). Commander adds no relay of its own.
+    id: "openrouter",
+    kind: "cli",
+    label: "OpenRouter through Claude Code",
+    vendor: "openrouter",
+    roles: ["advisor", "orchestrator", "worker"],
+    command: "claude",
+    billedSeparately: true,
+    models: [DEFAULT, { id: "sonnet", label: "Claude Sonnet (latest)" }, { id: "opus", label: "Claude Opus (latest)" }, { id: "haiku", label: "Claude Haiku (latest)" }],
+    api: {
+      baseUrl: "https://openrouter.ai",
+      // The key endpoint answers 401 for a bad key; the models list is public and proves nothing.
+      path: "/api/v1/key",
+      headers: (k) => ({ authorization: `Bearer ${k}` }),
+      describe: (b) => describeOpenRouterKey(b),
+      models: (base, o) => openRouterModels(base, o),
+    },
+  },
 ];
+
+/** "key works, $1.20 used of $20.00 limit" from OpenRouter's /api/v1/key answer. No key material is in it. */
+export function describeOpenRouterKey(body: unknown): string | undefined {
+  const d = (body as { data?: unknown } | null)?.data as Record<string, unknown> | undefined;
+  if (!d || typeof d !== "object") return undefined;
+  const usd = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? `$${v.toFixed(2)}` : null);
+  const used = usd(d.usage);
+  const limit = usd(d.limit);
+  const parts = ["key works (billed on your OpenRouter credits)"];
+  if (used) parts.push(`${used} used${limit ? ` of ${limit} limit` : ""}`);
+  if (d.is_free_tier === true) parts.push("free tier");
+  return parts.join(", ").slice(0, 300);
+}
+
+/** Model families offered first; OpenRouter lists hundreds. */
+const OPENROUTER_FIRST = ["anthropic/", "openai/", "google/", "x-ai/", "deepseek/", "z-ai/", "qwen/", "moonshotai/", "mistralai/", "meta-llama/"];
+
+/** OpenRouter's public model list, known families first, capped for the picker. Never throws. */
+export async function openRouterModels(base: string, opts: ProbeOpts): Promise<Array<{ id: string; label: string }>> {
+  try {
+    const res = await (opts.fetch ?? fetch)(`${base}/api/v1/models`, { headers: { accept: "application/json" }, redirect: "error", signal: AbortSignal.timeout(opts.timeoutMs ?? 10_000) });
+    if (!res.ok) return [];
+    const body = (await res.json().catch(() => null)) as { data?: unknown } | null;
+    const list = (Array.isArray(body?.data) ? body.data : []) as Array<{ id?: unknown; name?: unknown }>;
+    const rank = (id: string) => {
+      const i = OPENROUTER_FIRST.findIndex((p) => id.startsWith(p));
+      return i < 0 ? OPENROUTER_FIRST.length : i;
+    };
+    return list
+      .flatMap((m, i) => (typeof m.id === "string" && ModelId.safeParse(m.id).success ? [{ id: m.id, label: typeof m.name === "string" ? m.name.slice(0, 120) : m.id, r: rank(m.id), i }] : []))
+      .sort((a, b) => a.r - b.r || a.i - b.i)
+      .slice(0, 60)
+      .map(({ id, label }) => ({ id, label }));
+  } catch {
+    return [];
+  }
+}
+
+/** The ANTHROPIC_BASE_URL Claude Code uses for OpenRouter (a runtimes-file baseUrl replaces the origin). */
+export function openRouterBaseUrl(file: RuntimesFile): string {
+  const b = file.providers.openrouter?.baseUrl;
+  return `${b ? safeBaseUrl(b) : "https://openrouter.ai"}/api`;
+}
 
 const ModelId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,99}$/);
 export const RuntimesFile = z.strictObject({
@@ -167,7 +245,7 @@ function run(cmd: string, args: string[], timeoutMs: number): Promise<{ ok: bool
  * runtimes file first, then CLAUDE_PATH / CODEX_PATH, then PATH (skipping
  * node_modules/.bin), so the health check and the real runtime agree.
  */
-export function cliCommand(id: "claude-code" | "codex" | "glm", file: RuntimesFile): Promise<string | null> {
+export function cliCommand(id: "claude-code" | "codex" | "glm" | "openrouter", file: RuntimesFile): Promise<string | null> {
   const env = id === "codex" ? process.env.CODEX_PATH : process.env.CLAUDE_PATH;
   return which(file.providers[id]?.command ?? env ?? (id === "codex" ? "codex" : "claude"));
 }
@@ -184,7 +262,7 @@ export async function probeApi(
   def: ProviderDef,
   key: string,
   baseUrl: string | undefined,
-  opts: { fetch?: typeof fetch; timeoutMs?: number },
+  opts: ProbeOpts,
 ): Promise<RuntimeHealth & { liveModels?: Array<{ id: string; label: string }> }> {
   try {
     const base = safeBaseUrl(baseUrl ?? def.api!.baseUrl);
@@ -194,8 +272,13 @@ export async function probeApi(
       signal: AbortSignal.timeout(opts.timeoutMs ?? 10_000),
     });
     if (!res.ok) return { state: "failing", detail: `models endpoint answered HTTP ${res.status}` };
-    const body = (await res.json().catch(() => null)) as { data?: Array<{ id?: unknown; display_name?: unknown }> } | null;
-    const live = (body?.data ?? [])
+    const body = (await res.json().catch(() => null)) as { data?: unknown } | null;
+    if (def.api!.describe) {
+      const extra = def.api!.models ? await def.api!.models(base, opts) : [];
+      const merged = [...def.models, ...extra.filter((m) => !def.models.some((d) => d.id === m.id))].slice(0, 64);
+      return { state: "ok", detail: def.api!.describe(body) ?? "key works", ...(extra.length ? { liveModels: merged } : {}) };
+    }
+    const live = ((Array.isArray(body?.data) ? body.data : []) as Array<{ id?: unknown; display_name?: unknown }>)
       .filter((m) => typeof m.id === "string" && ModelId.safeParse(m.id).success)
       .slice(0, 63)
       .map((m) => ({ id: m.id as string, label: typeof m.display_name === "string" ? m.display_name.slice(0, 120) : (m.id as string) }));
@@ -236,9 +319,10 @@ export class RuntimeRegistryService {
     const c = this.conf(def.id);
     if (c.disabled) return { configured: false };
     if (def.kind === "cli") {
-      const bin = await cliCommand(def.id as "claude-code" | "codex" | "glm", this.file);
-      // GLM runs Claude Code against Z.ai, so it also needs its key file.
-      if (def.id === "glm" && !c.keyFile && (await this.accountsFor("glm")).length === 0) return { configured: false, ...(bin ? { command: bin } : {}) };
+      const bin = await cliCommand(def.id as "claude-code" | "codex" | "glm" | "openrouter", this.file);
+      // GLM and OpenRouter run Claude Code against another endpoint, so they also need its key
+      // (OpenRouter only as an account on the Accounts page).
+      if (KEYED_CLI.includes(def.id) && !(def.id === "glm" && c.keyFile) && (await this.accountsFor(def.id)).length === 0) return { configured: false, ...(bin ? { command: bin } : {}) };
       return bin ? { configured: true, command: bin } : { configured: false };
     }
     return { configured: Boolean(c.keyFile) || (await this.accountsFor(def.id)).length > 0 };
@@ -260,7 +344,8 @@ export class RuntimeRegistryService {
         kind: def.kind,
         label: def.label,
         vendor: def.vendor,
-        auth: def.kind === "cli" && def.id !== "glm" ? "native-login" : "api-key-ref",
+        auth: def.kind === "cli" && !KEYED_CLI.includes(def.id) ? "native-login" : "api-key-ref",
+        ...(def.billedSeparately || def.kind === "api" || KEYED_CLI.includes(def.id) ? { billedSeparately: true } : {}),
         configured: r.configured,
         ...(r.command ? { command: r.command } : {}),
         ...(h?.version ? { version: h.version } : {}),
@@ -283,7 +368,7 @@ export class RuntimeRegistryService {
       this.health.set(id, h);
       return { state: h.state, ...(h.checkedAt ? { checkedAt: h.checkedAt } : {}), ...(h.detail ? { detail: h.detail } : {}) };
     };
-    if (!r.configured) return set({ state: "unknown", checkedAt: at, detail: def.kind === "cli" && !r.command ? `${def.command} not found on PATH` : "no key file configured (AICOMMANDER_RUNTIMES_FILE)" });
+    if (!r.configured) return set({ state: "unknown", checkedAt: at, detail: def.kind === "cli" && !r.command ? `${def.command} not found on PATH` : id === "openrouter" ? "add an OpenRouter key under Accounts & Keys" : "no key file configured (AICOMMANDER_RUNTIMES_FILE)" });
     const conf = this.conf(id);
     if (def.kind === "cli") {
       const v = await run(r.command!, ["--version"], this.opts.timeoutMs ?? 10_000);
@@ -294,6 +379,15 @@ export class RuntimeRegistryService {
         } catch (e) {
           return set({ state: "failing", checkedAt: at, detail: (e as Error).message, version: v.out });
         }
+      }
+      // OpenRouter: the CLI starting proves little, so ask OpenRouter whether the key works too.
+      const acc = id === "openrouter" && this.accounts ? (await this.accountsFor(id))[0] : undefined;
+      if (acc) {
+        const probe = await this.accounts!.secretOf(acc.id).then(
+          (key) => probeApi(def, key, conf.baseUrl, this.opts),
+          (e: Error) => ({ state: "failing" as const, detail: e.message }),
+        );
+        return set({ ...probe, checkedAt: at, version: v.out, detail: `Claude Code starts; ${probe.detail ?? probe.state}` });
       }
       return set({ state: "ok", checkedAt: at, version: v.out, detail: "the CLI starts (version check only). Sign-in and credits are not tested here; see Accounts & Keys" });
     }
@@ -324,10 +418,12 @@ export class RuntimeRegistryService {
     if (!def.roles.includes(cls)) throw new HttpError(409, "conflict", `${def.label} cannot fill the ${cls} role`);
     if (!(await this.resolve(def)).configured) throw new HttpError(409, "conflict", `${def.label} is not configured on this server`);
     if (input.accountId && !(await this.accountsFor(def.id)).some((a) => a.id === input.accountId)) throw new HttpError(409, "conflict", `that account cannot run ${def.label}`);
+    // OpenRouter runs only on an OpenRouter key: with none chosen, use the first one (never the machine's Claude sign-in).
+    const accountId = input.accountId ?? (def.id === "openrouter" ? (await this.accountsFor(def.id))[0]?.id : undefined);
     const model = input.model === "default" ? null : input.model;
     return this.store.files.mutex.run("settings:runtimes", async () => {
       const all = await this.assignments();
-      const a: RuntimeAssignment = { providerId: input.providerId, model, ...(input.accountId ? { accountId: input.accountId } : {}), updatedAt: nowTimestamp() };
+      const a: RuntimeAssignment = { providerId: input.providerId, model, ...(accountId ? { accountId } : {}), updatedAt: nowTimestamp() };
       all[role] = a;
       await this.store.files.writeJson(ASSIGNMENTS_PATH, Assignments, all);
       return a;
