@@ -87,7 +87,7 @@ export const directApi = {
 
 /** The project screen (GET /api/direct/projects/:pid/live). */
 export type ChannelState =
-  | { state: "connected"; name: string; restartNeeded: boolean }
+  | { state: "connected"; name: string; restartNeeded: boolean; memory?: "commander" | "pending" | "failed"; memoryReason?: string }
   | { state: "connecting" }
   | { state: "at-next-start" }
   | { state: "manual"; reason: string; button: boolean };

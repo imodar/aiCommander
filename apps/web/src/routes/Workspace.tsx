@@ -752,6 +752,8 @@ function ChannelLine({ s, projectId, onChanged }: { s: LiveSession; projectId: s
           Channel: <span className="font-mono text-mono-sm">{c.name}</span>
           {c.restartNeeded ? " (its tools load after it restarts)" : ""}
         </span>
+        {c.memory === "commander" && <span>Memory: in Commander (its own auto-memory is off)</span>}
+        {c.memory === "failed" && <span>Memory: still in its account ({c.memoryReason})</span>}
       </p>
     );
   if (c.state === "connecting") return <p className={base}>Connecting to the agent channel…</p>;

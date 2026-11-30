@@ -96,6 +96,9 @@ export function claudeCliEnv(src: NodeJS.ProcessEnv = process.env): Record<strin
     const v = src[k];
     if (typeof v === "string") out[k] = v;
   }
+  // A project's memory lives in Commander (steering), never in the sign-in account's own auto-memory:
+  // the account behind a run can change, and its ~/.claude files go with it.
+  out.CLAUDE_CODE_DISABLE_AUTO_MEMORY = "1";
   return out;
 }
 

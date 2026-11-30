@@ -280,6 +280,14 @@ describe.skipIf(!hasTmux)("project screen: live sessions and automatic channel c
         expect(calls).toMatch(new RegExp(`${work}\\|mcp add --scope local --transport http commander http://127\\.0\\.0\\.1:\\d+/agent-channel/mcp --header Authorization: Bearer acht_`));
         // Nothing was typed into the session itself.
         expect(execFileSync("tmux", ["-L", sock, "capture-pane", "-p", "-t", "=orch:"]).toString()).not.toContain("mcp add");
+        // Then its folder stops using Claude Code's own auto-memory: the project memory is in Commander.
+        for (let i = 0; i < 40 && v.sessions.find((x: { name: string }) => x.name === "orch").channel.memory !== "commander"; i++) {
+          await new Promise((r) => setTimeout(r, 250));
+          v = await get();
+        }
+        expect(v.sessions.find((x: { name: string }) => x.name === "orch").channel).toMatchObject({ state: "connected", memory: "commander", restartNeeded: true });
+        const local = await import("node:fs/promises").then((f) => f.readFile(path.join(work, ".claude", "settings.local.json"), "utf8"));
+        expect(JSON.parse(local)).toEqual({ autoMemoryEnabled: false });
       }
     } finally {
       await rm(dir, { recursive: true, force: true });

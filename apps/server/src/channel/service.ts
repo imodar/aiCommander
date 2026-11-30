@@ -29,6 +29,8 @@ export const ChannelMember = z.strictObject({
   /** SHA-256 of the bearer token. The token itself is never stored. */
   tokenHash: z.string().regex(/^[0-9a-f]{64}$/),
   createdAt: z.string(),
+  /** When Claude Code's own auto-memory was turned off in this session's folder (memory lives in Commander). */
+  memoryOffAt: z.string().optional(),
 });
 export type ChannelMember = z.infer<typeof ChannelMember>;
 const MembersFile = z.strictObject({ schemaVersion: z.literal(1), members: z.array(ChannelMember).max(500) });
@@ -130,6 +132,11 @@ export class ChannelService {
   /** Forgets every member bound to a session (the session was ended or could not start). */
   async forget(source: string, session: string): Promise<void> {
     await this.mutate((cur) => cur.filter((m) => !(m.source === source && m.session === session)));
+  }
+
+  /** Records that the member's folder no longer uses Claude Code's own auto-memory. */
+  async markMemoryOff(id: string): Promise<void> {
+    await this.mutate((cur) => cur.map((m) => (m.id === id ? { ...m, memoryOffAt: nowTimestamp() } : m)));
   }
 
   authenticate(token: string): MemberView | null {

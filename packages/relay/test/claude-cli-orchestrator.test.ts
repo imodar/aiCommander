@@ -204,7 +204,7 @@ describe("ClaudeCliOrchestrator", () => {
   });
 
   it("never passes API keys through the default environment", () => {
-    expect(claudeCliEnv({ PATH: "/bin", HOME: "/h", ANTHROPIC_API_KEY: "k", OPENAI_API_KEY: "k", GITHUB_TOKEN: "t", CLAUDE_CODE_OAUTH_TOKEN: "t" })).toEqual({ PATH: "/bin", HOME: "/h" });
+    expect(claudeCliEnv({ PATH: "/bin", HOME: "/h", ANTHROPIC_API_KEY: "k", OPENAI_API_KEY: "k", GITHUB_TOKEN: "t", CLAUDE_CODE_OAUTH_TOKEN: "t" })).toEqual({ PATH: "/bin", HOME: "/h", CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" });
   });
 
   it("loads only the MCP servers enabled for it, from a private file that is removed after the run", async () => {
