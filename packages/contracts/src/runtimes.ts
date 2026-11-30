@@ -46,7 +46,7 @@ export const RuntimeProvider = z.strictObject({
   version: z.string().max(200).optional(),
   roles: z.array(RoleClass),
   health: RuntimeHealth,
-  models: z.array(RuntimeModel).max(64),
+  models: z.array(RuntimeModel).max(200),
   /** Managed accounts this runtime can run as (Accounts page). */
   accounts: z.array(z.strictObject({ id: AccountId, label: z.string(), state: z.string() })).max(64).optional(),
 });

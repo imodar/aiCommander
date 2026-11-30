@@ -156,21 +156,43 @@ export function describeOpenRouterKey(body: unknown): string | undefined {
 /** Model families offered first; OpenRouter lists hundreds. */
 const OPENROUTER_FIRST = ["anthropic/", "openai/", "google/", "x-ai/", "deepseek/", "z-ai/", "qwen/", "moonshotai/", "mistralai/", "meta-llama/"];
 
-/** OpenRouter's public model list, known families first, capped for the picker. Never throws. */
+/** How many models a runtime may offer in the picker (OpenRouter lists hundreds). */
+export const MAX_MODELS = 200;
+
+type OpenRouterModel = { id?: unknown; name?: unknown; pricing?: { prompt?: unknown; completion?: unknown }; supported_parameters?: unknown };
+
+/** A model OpenRouter serves at no cost: a ":free" variant or zero prompt and completion prices. */
+export function isFreeOpenRouterModel(m: OpenRouterModel): boolean {
+  if (typeof m.id === "string" && m.id.endsWith(":free")) return true;
+  const zero = (v: unknown) => v === 0 || v === "0";
+  return zero(m.pricing?.prompt) && zero(m.pricing?.completion);
+}
+
+/**
+ * OpenRouter's public model list for the picker: free models first (marked "free"), then known
+ * families. Claude Code works only with models that take tools, so models that say they do not are
+ * left out (a model that does not list its parameters is kept). Never throws.
+ */
 export async function openRouterModels(base: string, opts: ProbeOpts): Promise<Array<{ id: string; label: string }>> {
   try {
     const res = await (opts.fetch ?? fetch)(`${base}/api/v1/models`, { headers: { accept: "application/json" }, redirect: "error", signal: AbortSignal.timeout(opts.timeoutMs ?? 10_000) });
     if (!res.ok) return [];
     const body = (await res.json().catch(() => null)) as { data?: unknown } | null;
-    const list = (Array.isArray(body?.data) ? body.data : []) as Array<{ id?: unknown; name?: unknown }>;
-    const rank = (id: string) => {
+    const list = (Array.isArray(body?.data) ? body.data : []) as OpenRouterModel[];
+    const rank = (id: string, free: boolean) => {
       const i = OPENROUTER_FIRST.findIndex((p) => id.startsWith(p));
-      return i < 0 ? OPENROUTER_FIRST.length : i;
+      return (free ? 0 : OPENROUTER_FIRST.length + 1) + (i < 0 ? OPENROUTER_FIRST.length : i);
     };
     return list
-      .flatMap((m, i) => (typeof m.id === "string" && ModelId.safeParse(m.id).success ? [{ id: m.id, label: typeof m.name === "string" ? m.name.slice(0, 120) : m.id, r: rank(m.id), i }] : []))
+      .flatMap((m, i) => {
+        if (typeof m.id !== "string" || !ModelId.safeParse(m.id).success) return [];
+        if (Array.isArray(m.supported_parameters) && !m.supported_parameters.includes("tools")) return [];
+        const free = isFreeOpenRouterModel(m);
+        const name = typeof m.name === "string" ? m.name.slice(0, 110) : m.id;
+        return [{ id: m.id, label: free && !/\bfree\b/i.test(name) ? `${name} (free)` : name, r: rank(m.id, free), i }];
+      })
       .sort((a, b) => a.r - b.r || a.i - b.i)
-      .slice(0, 60)
+      .slice(0, MAX_MODELS - 4)
       .map(({ id, label }) => ({ id, label }));
   } catch {
     return [];
@@ -275,7 +297,7 @@ export async function probeApi(
     const body = (await res.json().catch(() => null)) as { data?: unknown } | null;
     if (def.api!.describe) {
       const extra = def.api!.models ? await def.api!.models(base, opts) : [];
-      const merged = [...def.models, ...extra.filter((m) => !def.models.some((d) => d.id === m.id))].slice(0, 64);
+      const merged = [...def.models, ...extra.filter((m) => !def.models.some((d) => d.id === m.id))].slice(0, MAX_MODELS);
       return { state: "ok", detail: def.api!.describe(body) ?? "key works", ...(extra.length ? { liveModels: merged } : {}) };
     }
     const live = ((Array.isArray(body?.data) ? body.data : []) as Array<{ id?: unknown; display_name?: unknown }>)
@@ -351,7 +373,7 @@ export class RuntimeRegistryService {
         ...(h?.version ? { version: h.version } : {}),
         roles: def.roles,
         health: h ? { state: h.state, ...(h.checkedAt ? { checkedAt: h.checkedAt } : {}), ...(h.detail ? { detail: h.detail } : {}) } : { state: "unknown", detail: r.configured ? "not checked yet" : "not configured on this server" },
-        models: models.slice(0, 64),
+        models: models.slice(0, MAX_MODELS),
         accounts: (await this.accountsFor(def.id)).slice(0, 64).map((a) => ({ id: a.id, label: a.label, state: a.status.state })),
       });
     }

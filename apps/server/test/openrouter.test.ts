@@ -34,7 +34,18 @@ function fakeOpenRouter(seen: string[] = []) {
       if (auth !== `Bearer ${GOOD}`) return new Response("{}", { status: 401 });
       return Response.json({ data: { label: "sk-or-v1-goo...890", usage: 1.2, limit: 20, is_free_tier: false } });
     }
-    if (u.pathname === "/api/v1/models") return Response.json({ data: [{ id: "some/other-model", name: "Other" }, { id: "openai/gpt-5", name: "GPT-5" }, { id: "anthropic/claude-sonnet-4.5", name: "Claude Sonnet 4.5" }, { id: "bad id with spaces" }] });
+    if (u.pathname === "/api/v1/models")
+      return Response.json({
+        data: [
+          { id: "some/other-model", name: "Other" },
+          { id: "openai/gpt-5", name: "GPT-5", pricing: { prompt: "0.00000125", completion: "0.00001" }, supported_parameters: ["tools", "temperature"] },
+          { id: "anthropic/claude-sonnet-4.5", name: "Claude Sonnet 4.5" },
+          { id: "qwen/qwen3-coder:free", name: "Qwen3 Coder (free)", pricing: { prompt: "0", completion: "0" }, supported_parameters: ["tools"] },
+          { id: "z-ai/glm-4.5-air:free", name: "GLM 4.5 Air", pricing: { prompt: "0", completion: "0" }, supported_parameters: ["tools"] },
+          { id: "some/chat-only:free", name: "Chat only", pricing: { prompt: "0", completion: "0" }, supported_parameters: ["temperature"] },
+          { id: "bad id with spaces" },
+        ],
+      });
     return new Response("{}", { status: 404 });
   }) as unknown as typeof fetch;
 }
@@ -72,8 +83,14 @@ describe("OpenRouter provider", () => {
     const t = await s.app.inject({ method: "POST", url: "/api/runtimes/openrouter/test", headers: b.headers() });
     expect(t.json()).toMatchObject({ state: "ok", detail: expect.stringMatching(/^Claude Code starts; key works/) });
     reg = (await s.app.inject({ url: "/api/runtimes", headers: { cookie: b.cookie } })).json().data;
-    const ids = reg.providers.find((p: { id: string }) => p.id === "openrouter").models.map((m: { id: string }) => m.id);
+    const models: { id: string; label: string }[] = reg.providers.find((p: { id: string }) => p.id === "openrouter").models;
+    const ids = models.map((m) => m.id);
     expect(ids.slice(0, 4)).toEqual(["default", "sonnet", "opus", "haiku"]);
+    // Free models come right after, marked; a model that cannot take tools (Claude Code needs them) is left out.
+    expect(ids.slice(4, 6)).toEqual(["z-ai/glm-4.5-air:free", "qwen/qwen3-coder:free"]);
+    expect(models.find((m) => m.id === "z-ai/glm-4.5-air:free")?.label).toBe("GLM 4.5 Air (free)");
+    expect(models.find((m) => m.id === "qwen/qwen3-coder:free")?.label).toBe("Qwen3 Coder (free)");
+    expect(ids).not.toContain("some/chat-only:free");
     expect(ids.indexOf("anthropic/claude-sonnet-4.5")).toBeLessThan(ids.indexOf("openai/gpt-5"));
     expect(ids.indexOf("openai/gpt-5")).toBeLessThan(ids.indexOf("some/other-model"));
     expect(ids).not.toContain("bad id with spaces");
