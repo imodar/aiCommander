@@ -19,6 +19,7 @@ const KIND_LABEL: Record<AccountKind, string> = {
   "anthropic-api-key": "Anthropic API key",
   "openai-api-key": "OpenAI API key",
   "zai-api-key": "Z.ai (GLM) API key",
+  "openrouter-api-key": "OpenRouter API key",
 };
 
 /** The CLI's own sign-in, shown as the official URL and code it prints. */
@@ -263,6 +264,12 @@ const SECTIONS: Array<{ title: string; icon: "merge" | "smart_toy" | "chat" | "k
   { title: "Claude", icon: "smart_toy", kinds: ["claude-cli", "anthropic-api-key"], intro: "Claude Code sign-ins on your own subscriptions, or Anthropic API keys." },
   { title: "ChatGPT / Codex", icon: "chat", kinds: ["codex-cli", "openai-api-key"], intro: "Codex sign-ins with your ChatGPT account, or OpenAI API keys." },
   { title: "Z.ai (GLM)", icon: "key", kinds: ["zai-api-key"], intro: "Keys for GLM workers." },
+  {
+    title: "OpenRouter",
+    icon: "key",
+    kinds: ["openrouter-api-key"],
+    intro: "Billed separately: every request is paid from your OpenRouter credits, not from a Claude or ChatGPT subscription. Claude Code runs against OpenRouter with this key, so an agent, the orchestrator or a team member can use any OpenRouter model (for example anthropic/claude-sonnet-4.5 or openai/gpt-5). Create a key at openrouter.ai/keys; setting a credit limit on it is a good idea.",
+  },
 ];
 
 export function Accounts() {

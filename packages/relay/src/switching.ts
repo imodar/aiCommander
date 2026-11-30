@@ -49,8 +49,17 @@ export function runtimeNameFor(base: string, accountId: string | null | undefine
 /** Only the variables an account may set reach each runtime. */
 const pick = (env: Record<string, string>, keys: string[]) => Object.fromEntries(keys.filter((k) => env[k]).map((k) => [k, env[k]!]));
 
-export const ADVISOR_PROVIDERS = ["claude-code", "codex", "openai-api"] as const;
-export const ORCHESTRATOR_PROVIDERS = ["claude-code", "anthropic-api"] as const;
+export const ADVISOR_PROVIDERS = ["claude-code", "codex", "openai-api", "openrouter"] as const;
+export const ORCHESTRATOR_PROVIDERS = ["claude-code", "anthropic-api", "openrouter"] as const;
+
+/**
+ * OpenRouter is Claude Code itself pointed at OpenRouter's Anthropic-compatible endpoint:
+ * only the base URL and the account's key are added. Without a key it refuses, so it never
+ * quietly runs on the machine's own Claude sign-in instead.
+ */
+const OPENROUTER_ENV = ["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN"];
+const openRouterEnv = (extras: RuntimeExtras): Record<string, string> | string =>
+  extras.env.ANTHROPIC_AUTH_TOKEN && extras.env.ANTHROPIC_BASE_URL ? pick(extras.env, OPENROUTER_ENV) : "OpenRouter needs an OpenRouter key: add one under Accounts & Keys and choose it for this role";
 
 /** Builds the advisor adapter for a provider. Unknown providers are reported, never guessed. */
 export function advisorFor(a: RoleAssignment, env: NodeJS.ProcessEnv = process.env, extras: RuntimeExtras = NO_EXTRAS): Advisor | string {
@@ -61,6 +70,11 @@ export function advisorFor(a: RoleAssignment, env: NodeJS.ProcessEnv = process.e
     case "codex": {
       const iso = codexIsolation(env);
       return new CodexAdvisor({ workdir: env.CODEX_ADVISOR_WORKDIR, codexPath: env.CODEX_ADVISOR_PATH ?? env.CODEX_PATH, model: model ?? env.CODEX_ADVISOR_MODEL, env: { ...allowlistedEnv(env), ...pick(extras.env, ["CODEX_HOME"]) }, ...("reason" in iso ? { blockedReason: iso.reason } : {}) });
+    }
+    case "openrouter": {
+      const or = openRouterEnv(extras);
+      if (typeof or === "string") return or;
+      return new ClaudeCliAdvisor({ workdir: env.CLAUDE_ADVISOR_WORKDIR ?? env.CLAUDE_ORCHESTRATOR_WORKDIR, claudePath: env.CLAUDE_ADVISOR_PATH ?? env.CLAUDE_PATH, model, env: { ...claudeCliEnv(env), ...or } });
     }
     case "openai-api":
       return OpenAIAdvisor.fromEnv({ ...env, ...pick(extras.env, ["OPENAI_API_KEY"]), ...(model ? { OPENAI_ADVISOR_MODEL: model } : {}) });
@@ -75,6 +89,11 @@ export function orchestratorFor(a: RoleAssignment, env: NodeJS.ProcessEnv = proc
   switch (a.providerId) {
     case "claude-code":
       return new ClaudeCliOrchestrator({ workdir: e.CLAUDE_ORCHESTRATOR_WORKDIR, workdirOptional: true, claudePath: e.CLAUDE_PATH, model: e.CLAUDE_ORCHESTRATOR_MODEL, env: { ...claudeCliEnv(e), ...pick(extras.env, ["CLAUDE_CONFIG_DIR"]) }, mcpServers: extras.mcpServers });
+    case "openrouter": {
+      const or = openRouterEnv(extras);
+      if (typeof or === "string") return or;
+      return new ClaudeCliOrchestrator({ workdir: e.CLAUDE_ORCHESTRATOR_WORKDIR, workdirOptional: true, claudePath: e.CLAUDE_PATH, model, env: { ...claudeCliEnv(e), ...or }, mcpServers: extras.mcpServers });
+    }
     case "anthropic-api":
       return ClaudeOrchestrator.fromEnv({ ...e, ...pick(extras.env, ["ANTHROPIC_API_KEY"]) }, { workdirOptional: true });
     default:

@@ -3,7 +3,8 @@ import { Timestamp } from "./common";
 
 /**
  * Accounts the owner manages from the UI: GitHub tokens, Claude and Codex
- * (ChatGPT) command-line sign-ins, and provider API keys. Secret values go
+ * (ChatGPT) command-line sign-ins, and provider API keys (Anthropic, OpenAI,
+ * Z.ai, OpenRouter; keys are separately billed API usage). Secret values go
  * one way only: the browser sends them once, the server verifies them,
  * encrypts them into its secret store and never returns them. CLI accounts
  * hold no secret here at all: the CLI's own official login writes its own
@@ -14,9 +15,9 @@ import { Timestamp } from "./common";
 export const AccountId = z.string().regex(/^(acc_[0-9a-f]{16}|system-claude|system-codex)$/);
 export type AccountId = z.infer<typeof AccountId>;
 
-export const AccountKind = z.enum(["github-token", "claude-cli", "codex-cli", "anthropic-api-key", "openai-api-key", "zai-api-key"]);
+export const AccountKind = z.enum(["github-token", "claude-cli", "codex-cli", "anthropic-api-key", "openai-api-key", "zai-api-key", "openrouter-api-key"]);
 export type AccountKind = z.infer<typeof AccountKind>;
-export const SECRET_KINDS = ["github-token", "anthropic-api-key", "openai-api-key", "zai-api-key"] as const satisfies readonly AccountKind[];
+export const SECRET_KINDS = ["github-token", "anthropic-api-key", "openai-api-key", "zai-api-key", "openrouter-api-key"] as const satisfies readonly AccountKind[];
 export const CLI_KINDS = ["claude-cli", "codex-cli"] as const satisfies readonly AccountKind[];
 export function isSecretKind(k: AccountKind): k is (typeof SECRET_KINDS)[number] {
   return (SECRET_KINDS as readonly string[]).includes(k);
