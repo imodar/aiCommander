@@ -49,8 +49,8 @@ export function runtimeNameFor(base: string, accountId: string | null | undefine
 /** Only the variables an account may set reach each runtime. */
 const pick = (env: Record<string, string>, keys: string[]) => Object.fromEntries(keys.filter((k) => env[k]).map((k) => [k, env[k]!]));
 
-export const ADVISOR_PROVIDERS = ["claude-code", "codex", "openai-api", "openrouter"] as const;
-export const ORCHESTRATOR_PROVIDERS = ["claude-code", "anthropic-api", "openrouter"] as const;
+export const ADVISOR_PROVIDERS = ["claude-code", "codex", "openai-api", "openrouter", "omniroute"] as const;
+export const ORCHESTRATOR_PROVIDERS = ["claude-code", "anthropic-api", "openrouter", "omniroute"] as const;
 
 /**
  * OpenRouter is Claude Code itself pointed at OpenRouter's Anthropic-compatible endpoint:
@@ -60,6 +60,15 @@ export const ORCHESTRATOR_PROVIDERS = ["claude-code", "anthropic-api", "openrout
 const OPENROUTER_ENV = ["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN"];
 const openRouterEnv = (extras: RuntimeExtras): Record<string, string> | string =>
   extras.env.ANTHROPIC_AUTH_TOKEN && extras.env.ANTHROPIC_BASE_URL ? pick(extras.env, OPENROUTER_ENV) : "OpenRouter needs an OpenRouter key: add one under Accounts & Keys and choose it for this role";
+
+/**
+ * OmniRoute: Claude Code pointed at the OmniRoute gateway on this server (free models only).
+ * Its key comes from the server's own OmniRoute account; the model settings send every alias
+ * to the free route. Without them it refuses, never falling back to the machine's Claude sign-in.
+ */
+const OMNIROUTE_ENV = [...OPENROUTER_ENV, "ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_SMALL_FAST_MODEL"];
+const omniRouteEnv = (extras: RuntimeExtras): Record<string, string> | string =>
+  extras.env.ANTHROPIC_AUTH_TOKEN && extras.env.ANTHROPIC_BASE_URL ? pick(extras.env, OMNIROUTE_ENV) : "OmniRoute is not ready on this server: run deploy/account/update.sh, then choose \"OmniRoute on this server\" for this role";
 
 /** Builds the advisor adapter for a provider. Unknown providers are reported, never guessed. */
 export function advisorFor(a: RoleAssignment, env: NodeJS.ProcessEnv = process.env, extras: RuntimeExtras = NO_EXTRAS): Advisor | string {
@@ -75,6 +84,11 @@ export function advisorFor(a: RoleAssignment, env: NodeJS.ProcessEnv = process.e
       const or = openRouterEnv(extras);
       if (typeof or === "string") return or;
       return new ClaudeCliAdvisor({ workdir: env.CLAUDE_ADVISOR_WORKDIR ?? env.CLAUDE_ORCHESTRATOR_WORKDIR, claudePath: env.CLAUDE_ADVISOR_PATH ?? env.CLAUDE_PATH, model, env: { ...claudeCliEnv(env), ...or } });
+    }
+    case "omniroute": {
+      const om = omniRouteEnv(extras);
+      if (typeof om === "string") return om;
+      return new ClaudeCliAdvisor({ workdir: env.CLAUDE_ADVISOR_WORKDIR ?? env.CLAUDE_ORCHESTRATOR_WORKDIR, claudePath: env.CLAUDE_ADVISOR_PATH ?? env.CLAUDE_PATH, model, env: { ...claudeCliEnv(env), ...om } });
     }
     case "openai-api":
       return OpenAIAdvisor.fromEnv({ ...env, ...pick(extras.env, ["OPENAI_API_KEY"]), ...(model ? { OPENAI_ADVISOR_MODEL: model } : {}) });
@@ -93,6 +107,11 @@ export function orchestratorFor(a: RoleAssignment, env: NodeJS.ProcessEnv = proc
       const or = openRouterEnv(extras);
       if (typeof or === "string") return or;
       return new ClaudeCliOrchestrator({ workdir: e.CLAUDE_ORCHESTRATOR_WORKDIR, workdirOptional: true, claudePath: e.CLAUDE_PATH, model, env: { ...claudeCliEnv(e), ...or }, mcpServers: extras.mcpServers });
+    }
+    case "omniroute": {
+      const om = omniRouteEnv(extras);
+      if (typeof om === "string") return om;
+      return new ClaudeCliOrchestrator({ workdir: e.CLAUDE_ORCHESTRATOR_WORKDIR, workdirOptional: true, claudePath: e.CLAUDE_PATH, model, env: { ...claudeCliEnv(e), ...om }, mcpServers: extras.mcpServers });
     }
     case "anthropic-api":
       return ClaudeOrchestrator.fromEnv({ ...e, ...pick(extras.env, ["ANTHROPIC_API_KEY"]) }, { workdirOptional: true });

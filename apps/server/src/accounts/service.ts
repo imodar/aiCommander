@@ -1,4 +1,6 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { existsSync } from "node:fs";
+import path from "node:path";
 import { randomBytes } from "node:crypto";
 import {
   type Account,
@@ -7,9 +9,12 @@ import {
   type AccountKind,
   type AccountStatus,
   type AccountsView,
+  type AddOmniRouteKeyRequest,
   type CreateAccountRequest,
   isSecretKind,
   type LoginFlow,
+  OmniRouteConnection,
+  type OmniRouteProvidersView,
   nowTimestamp,
   type ProviderId,
   type UpdateAccountRequest,
@@ -17,7 +22,8 @@ import {
 import type { CommanderStore } from "@aicommander/filestore";
 import { z } from "zod";
 import { HttpError } from "../http/errors";
-import { cliCommand, openRouterBaseUrl, probeApi, PROVIDERS, type RuntimesFile } from "../runtimes/registry";
+import { cliCommand, OMNIROUTE_DEFAULT_MODEL, omniRouteKeyFile, omniRouteUrl, openRouterBaseUrl, probeApi, PROVIDERS, type RuntimesFile } from "../runtimes/registry";
+import { readSecretFile } from "../secrets";
 import type { SecretVault } from "./vault";
 
 /*
@@ -45,13 +51,19 @@ export const ACCOUNT_KIND_FOR: Record<ProviderId, AccountKind> = {
   "openai-api": "openai-api-key",
   "zai-api": "zai-api-key",
   openrouter: "openrouter-api-key",
+  omniroute: "omniroute-key",
 };
-const API_PROVIDER_FOR: Partial<Record<AccountKind, ProviderId>> = { "anthropic-api-key": "anthropic-api", "openai-api-key": "openai-api", "zai-api-key": "zai-api", "openrouter-api-key": "openrouter" };
+const API_PROVIDER_FOR: Partial<Record<AccountKind, ProviderId>> = { "anthropic-api-key": "anthropic-api", "openai-api-key": "openai-api", "zai-api-key": "zai-api", "openrouter-api-key": "openrouter", "omniroute-key": "omniroute" };
 
-const SYSTEM: Record<"system-claude" | "system-codex", { kind: AccountKind; label: string }> = {
+type SystemId = "system-claude" | "system-codex" | "system-omniroute";
+const SYSTEM: Record<SystemId, { kind: AccountKind; label: string }> = {
   "system-claude": { kind: "claude-cli", label: "This machine's Claude sign-in" },
   "system-codex": { kind: "codex-cli", label: "This machine's Codex / ChatGPT sign-in" },
+  "system-omniroute": { kind: "omniroute-key", label: "OmniRoute on this server (free models)" },
 };
+
+/** Claude Code model settings for OmniRoute: every alias (and background calls) goes to the free route. */
+const OMNIROUTE_MODEL_ENV = ["ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_SMALL_FAST_MODEL"] as const;
 
 const stripAnsi = (s: string) => s.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07/g, "");
 
@@ -120,15 +132,23 @@ export class AccountsService {
     });
   }
 
-  private systemAccount(id: "system-claude" | "system-codex", saved: Account | undefined): Account {
+  private systemAccount(id: SystemId, saved: Account | undefined): Account {
     const s = SYSTEM[id];
-    return saved ?? { id, kind: s.kind, label: s.label, profile: "system", hasSecret: false, status: { state: "unknown", detail: "not checked yet" }, createdAt: nowTimestamp(new Date(0)), updatedAt: nowTimestamp(new Date(0)) };
+    const fresh: Account = { id, kind: s.kind, label: s.label, profile: "system", hasSecret: id === "system-omniroute", status: { state: "unknown", detail: "not checked yet" }, createdAt: nowTimestamp(new Date(0)), updatedAt: nowTimestamp(new Date(0)) };
+    return saved ? { ...saved, kind: s.kind, label: s.label, hasSecret: fresh.hasSecret } : fresh;
+  }
+
+  /** The OmniRoute key file, when deploy/account installed OmniRoute here. */
+  private omniKeyFile(): string | null {
+    const f = omniRouteKeyFile();
+    return f && existsSync(f) ? f : null;
   }
 
   async list(): Promise<AccountsView> {
     const all = await this.stored();
     const byId = new Map(all.map((a) => [a.id, a]));
-    const accounts = [this.systemAccount("system-claude", byId.get("system-claude")), this.systemAccount("system-codex", byId.get("system-codex")), ...all.filter((a) => !(a.id in SYSTEM))];
+    const omni = this.omniKeyFile() ? [this.systemAccount("system-omniroute", byId.get("system-omniroute"))] : [];
+    const accounts = [this.systemAccount("system-claude", byId.get("system-claude")), this.systemAccount("system-codex", byId.get("system-codex")), ...omni, ...all.filter((a) => !(a.id in SYSTEM))];
     return { storeConfigured: this.storeConfigured, accounts };
   }
 
@@ -165,7 +185,7 @@ export class AccountsService {
     }
     const providerId = API_PROVIDER_FOR[kind];
     const def = PROVIDERS.find((p) => p.id === providerId)!;
-    const r = await probeApi(def, secret, this.runtimesFile.providers[def.id]?.baseUrl, this.opts);
+    const r = await probeApi(def, secret, def.id === "omniroute" ? omniRouteUrl(this.runtimesFile) : this.runtimesFile.providers[def.id]?.baseUrl, this.opts);
     if (r.state === "failing" && /HTTP 40[13]/.test(r.detail ?? "")) throw new HttpError(400, "invalid_input", `${def.label} rejected this key (${r.detail})`);
     return { state: r.state, checkedAt: at, ...(r.detail ? { detail: r.detail } : {}) };
   }
@@ -242,6 +262,13 @@ export class AccountsService {
 
   /** Server code only: the stored secret of an account. Never routed to a client. */
   async secretOf(id: AccountId): Promise<string> {
+    if (id === "system-omniroute") {
+      const f = this.omniKeyFile();
+      if (!f) throw new HttpError(409, "conflict", "OmniRoute is not installed on this server");
+      return readSecretFile(f, "OmniRoute key").catch((e: Error) => {
+        throw new HttpError(409, "conflict", e.message);
+      });
+    }
     const v = await this.requireVault().get(id);
     if (!v) throw new HttpError(409, "conflict", "no secret stored for this account");
     return v;
@@ -288,6 +315,10 @@ export class AccountsService {
       return Object.fromEntries(Object.entries(env).filter(([k, v]) => (k === "CLAUDE_CONFIG_DIR" || k === "CODEX_HOME") && v)) as Record<string, string>;
     }
     const key = await this.secretOf(a.id);
+    if (a.kind === "omniroute-key") {
+      // Claude Code against OmniRoute's Anthropic-compatible endpoint; every model alias maps to the free route.
+      return { ANTHROPIC_AUTH_TOKEN: key, ANTHROPIC_BASE_URL: omniRouteUrl(this.runtimesFile), ...Object.fromEntries(OMNIROUTE_MODEL_ENV.map((k) => [k, OMNIROUTE_DEFAULT_MODEL])) };
+    }
     if (providerId === "glm") return { ANTHROPIC_AUTH_TOKEN: key, ANTHROPIC_BASE_URL: "https://api.z.ai/api/anthropic" };
     // Claude Code against OpenRouter's Anthropic-compatible endpoint (its documented setup).
     if (a.kind === "openrouter-api-key") return { ANTHROPIC_AUTH_TOKEN: key, ANTHROPIC_BASE_URL: openRouterBaseUrl(this.runtimesFile) };
@@ -298,7 +329,7 @@ export class AccountsService {
 
   private setStatus(id: AccountId, status: AccountStatus): Promise<void> {
     return this.write(async (all) => {
-      if (id in SYSTEM && !all.some((a) => a.id === id)) all.push(this.systemAccount(id as keyof typeof SYSTEM, undefined));
+      if (id in SYSTEM && !all.some((a) => a.id === id)) all.push(this.systemAccount(id as SystemId, undefined));
       return all.map((a) => (a.id === id ? { ...a, status } : a));
     });
   }
@@ -347,6 +378,99 @@ export class AccountsService {
     await this.setStatus(id, status);
     this.opts.onChange?.("accounts");
     return { ...a, status };
+  }
+
+  // ---- OmniRoute free provider keys -----------------------------------------
+  // Commander signs in to OmniRoute's management API on loopback with the dashboard password
+  // from etc/omniroute.env (same server user, mode 600), so the owner adds free keys here
+  // instead of opening OmniRoute's dashboard. Keys go to OmniRoute once; none come back.
+
+  private omniEnvFile(): string | null {
+    const f = process.env.OMNIROUTE_ENV_FILE;
+    return f && path.isAbsolute(f) && existsSync(f) ? f : null;
+  }
+
+  private async omniAdmin(): Promise<(p: string, init?: { method?: string; body?: unknown }) => Promise<{ status: number; body: unknown }>> {
+    const envFile = this.omniEnvFile();
+    if (!envFile) throw new HttpError(409, "conflict", "OmniRoute is not installed on this server (deploy/account/update.sh installs it)");
+    const text = await readSecretFile(envFile, "OmniRoute settings", 64 * 1024).catch((e: Error) => {
+      throw new HttpError(409, "conflict", e.message);
+    });
+    const password = /^\s*INITIAL_PASSWORD=['"]?([^'"\n]+)['"]?\s*$/m.exec(text)?.[1];
+    if (!password) throw new HttpError(409, "conflict", "no INITIAL_PASSWORD in OmniRoute's settings file");
+    const base = omniRouteUrl(this.runtimesFile);
+    const f = this.opts.fetch ?? fetch;
+    let cookie = "";
+    const call = async (p: string, init: { method?: string; body?: unknown } = {}) => {
+      let res: Response;
+      try {
+        res = await f(`${base}${p}`, {
+          method: init.method ?? "GET",
+          headers: { "content-type": "application/json", ...(cookie ? { cookie } : {}) },
+          ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
+          redirect: "error",
+          signal: AbortSignal.timeout(this.opts.timeoutMs ?? 30_000),
+        });
+      } catch (e) {
+        throw new HttpError(502, "unavailable", `OmniRoute does not answer on ${base} (${(e as Error).name})`);
+      }
+      const set = res.headers.get("set-cookie") ?? "";
+      const auth = /(?:^|,\s*)(auth_token=[^;,]+)/.exec(set)?.[1];
+      if (auth) cookie = auth;
+      return { status: res.status, body: await res.json().catch(() => null) };
+    };
+    const login = await call("/api/auth/login", { method: "POST", body: { password } });
+    if (login.status !== 200 || !cookie) throw new HttpError(409, "conflict", `could not sign in to OmniRoute (HTTP ${login.status}); if its dashboard password changed, put it in INITIAL_PASSWORD in ${envFile}`);
+    return call;
+  }
+
+  private static omniConnection(c: unknown): OmniRouteConnection | null {
+    const r = c as { id?: unknown; provider?: unknown; name?: unknown; isActive?: unknown; testStatus?: unknown; lastError?: unknown };
+    const parsed = OmniRouteConnection.safeParse({
+      id: r?.id,
+      provider: typeof r?.provider === "string" ? r.provider.slice(0, 80) : "",
+      name: typeof r?.name === "string" ? r.name.slice(0, 120) : "",
+      active: r?.isActive === true,
+      test: typeof r?.testStatus === "string" ? r.testStatus.slice(0, 40) : "unknown",
+      ...(typeof r?.lastError === "string" && r.lastError ? { detail: r.lastError.replace(/\b[A-Za-z0-9_-]{24,}\b/g, "…").slice(0, 300) } : {}),
+    });
+    return parsed.success ? parsed.data : null;
+  }
+
+  async omniProviders(): Promise<OmniRouteProvidersView> {
+    if (!this.omniEnvFile()) return { installed: false, connections: [] };
+    const call = await this.omniAdmin();
+    const r = await call("/api/providers");
+    if (r.status !== 200) throw new HttpError(502, "unavailable", `OmniRoute answered HTTP ${r.status}`);
+    const list = ((r.body as { connections?: unknown[] } | null)?.connections ?? []).slice(0, 200);
+    return { installed: true, connections: list.map((c) => AccountsService.omniConnection(c)).filter((c): c is OmniRouteConnection => c !== null) };
+  }
+
+  /** Adds a free provider key to OmniRoute and tests it there. */
+  async omniAddKey(input: AddOmniRouteKeyRequest): Promise<OmniRouteConnection> {
+    const call = await this.omniAdmin();
+    const c = await call("/api/providers", { method: "POST", body: { provider: input.provider, apiKey: input.apiKey, name: `${input.provider} (free, from Commander)` } });
+    const created = AccountsService.omniConnection((c.body as { connection?: unknown } | null)?.connection);
+    if (c.status >= 300 || !created) {
+      const msg = (c.body as { error?: unknown } | null)?.error;
+      throw new HttpError(400, "invalid_input", `OmniRoute refused the key (HTTP ${c.status}${typeof msg === "string" ? `: ${msg.slice(0, 200)}` : ""})`);
+    }
+    await call(`/api/providers/${encodeURIComponent(created.id)}/test`, { method: "POST" });
+    const after = (await this.omniProviders()).connections.find((x) => x.id === created.id) ?? created;
+    // A key OmniRoute cannot use is not kept, so the list only shows keys that work.
+    if (after.test === "error") {
+      await call(`/api/providers/${encodeURIComponent(created.id)}`, { method: "DELETE" });
+      throw new HttpError(400, "invalid_input", `${input.provider} did not accept this key${after.detail ? ` (${after.detail})` : ""}; nothing was saved`);
+    }
+    return after;
+  }
+
+  async omniRemove(id: string): Promise<void> {
+    if (!/^[A-Za-z0-9-]{1,80}$/.test(id)) throw new HttpError(404, "not_found", "connection not found");
+    const call = await this.omniAdmin();
+    const r = await call(`/api/providers/${encodeURIComponent(id)}`, { method: "DELETE" });
+    if (r.status === 404) throw new HttpError(404, "not_found", "connection not found");
+    if (r.status >= 300) throw new HttpError(502, "unavailable", `OmniRoute answered HTTP ${r.status}`);
   }
 
   // ---- official CLI sign-in -------------------------------------------------

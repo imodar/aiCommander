@@ -53,6 +53,8 @@ if [ "$RESET_PW" = 0 ]; then
   install_node
   install_claude
   install_codex
+  OMNI_OK=1
+  install_omniroute >/dev/null || { OMNI_OK=0; printf '%sOmniRoute could not be installed (output above); Commander is installed without it. Run install.sh again later.%s\n' "$C_YEL" "$C_OFF"; }
 
   as_acc tee "$DEPLOY_CONF" >/dev/null <<CONF
 # Written by deploy/account/install.sh. update.sh and check.sh read it.
@@ -69,6 +71,7 @@ CONF
     activate_release "$dir"
   fi
   write_paths_env
+  write_omniroute_env
 fi
 
 ask_password() {
@@ -130,6 +133,13 @@ systemctl enable "$UNIT_SVC" >/dev/null 2>&1
 systemctl restart "$UNIT_SVC"
 wait_healthy 60 || { journalctl -u "$UNIT_SVC" -n 40 --no-pager || true; die "Commander did not become healthy (log above)"; }
 write_cpanel_include
+if [ "$RESET_PW" = 0 ] && [ "${OMNI_OK:-0}" = 1 ]; then
+  say "starting OmniRoute (free models, 127.0.0.1:$OMNIROUTE_PORT only)"
+  systemctl enable "$UNIT_OMNI" >/dev/null 2>&1
+  systemctl restart "$UNIT_OMNI" || true
+  if wait_omniroute 90; then omniroute_setup && prune_omniroute || true
+  else journalctl -u "$UNIT_OMNI" -n 30 --no-pager || true; printf '%sOmniRoute did not start (log above). Commander works without it.%s\n' "$C_YEL" "$C_OFF"; fi
+fi
 k=""; [ "$TLS_MODE" = "internal" ] && k="-k"
 for _ in $(seq 1 20); do curl -fsS $k --noproxy '*' --max-time 5 "https://$DOMAIN/api/health" >/dev/null 2>&1 && break; sleep 2; done
 prune_releases
@@ -143,6 +153,8 @@ ${C_GRN}Commander is installed inside $APP_ROOT.${C_OFF}
   Update:    as $ACCOUNT (no root needed): bash $SRC_DIR/deploy/account/update.sh
   Check:     bash $SRC_DIR/deploy/account/check.sh
   Logs:      journalctl -u $UNIT_SVC -f
+  OmniRoute: free models only; add free API keys in its dashboard (docs/OMNIROUTE.md),
+             password: grep INITIAL_PASSWORD $OMNI_ENV
   New server after an account move: as root, run this install.sh again.
 DONE
 else
