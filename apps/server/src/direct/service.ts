@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { type ProjectId, nowTimestamp } from "@aicommander/contracts";
+import { type ChatMessage, mergeChat, parseClaudeScreen } from "./chat";
 import { type LaneScreen, type LaneView, readGlmLane, readLaneScreen } from "./glm-lane";
 import type { CommanderStore } from "@aicommander/filestore";
 import { z } from "zod";
@@ -514,6 +515,30 @@ export class DirectService {
     if (!src || !NAME.test(session)) return null;
     const r = await this.run(tmuxArgv(src, this.bin, ["capture-pane", "-p", "-J", "-t", `=${session}:`, "-S", `-${Math.max(1, Math.min(200, lines))}`]), 5000);
     return r.code === 0 ? previewLines(r.stdout) : null;
+  }
+
+  private readonly chats = new Map<string, { messages: ChatMessage[]; at: number }>();
+
+  /**
+   * The conversation of a session as its own screen shows it: the owner's messages and the agent's
+   * replies, read from the tmux scrollback (no model involved). The screen holds only the latest
+   * part, so what was read before is kept while Commander runs.
+   */
+  async chat(projectId: ProjectId, source: string, session: string): Promise<{ messages: ChatMessage[]; at: string } | null> {
+    if (!NAME.test(session)) return null;
+    if (source === COMMANDER_SOURCE_ID ? !this.sessions.some((d) => d.projectId === projectId && d.name === session) : !this.hasSource(source, projectId)) return null;
+    const src = this.sourceById(source);
+    if (!src) return null;
+    // The docker helper allows at most 200 lines of scrollback; Commander's own and local tmux more.
+    const depth = src.helper ? 200 : 3000;
+    const r = await this.run(tmuxArgv(src, this.bin, ["capture-pane", "-p", "-J", "-t", `=${session}:`, "-S", `-${depth}`]), 6000);
+    const key = `${projectId}|${source}|${session}`;
+    const kept = this.chats.get(key)?.messages ?? [];
+    if (r.code !== 0) return kept.length ? { messages: kept, at: new Date(this.chats.get(key)!.at).toISOString() } : null;
+    const messages = mergeChat(kept, parseClaudeScreen(r.stdout.replace(/\r/g, "").split("\n")));
+    this.chats.set(key, { messages, at: Date.now() });
+    if (this.chats.size > 200) this.chats.delete(this.chats.keys().next().value!);
+    return { messages, at: new Date().toISOString() };
   }
 
   /** Every session of the project with what it is doing now, for the project screen. */
