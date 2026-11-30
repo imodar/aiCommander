@@ -232,3 +232,16 @@ account is added once on the project screen ("+ Agent on another computer": a na
 account). Commander searches the project's repository for the issues that account takes part in
 (`involves:`), shows a card with its last message, and opens the latest issue's conversation
 read-only in the big area. Replies go on GitHub. It uses the project's GitHub account (Accounts).
+
+## The conversation view (chat and screen tabs)
+
+On the project screen, an open Claude Code session shows two tabs: **Chat** (the default) and
+**Screen** (the native terminal, as before). The chat is read from the session's own screen
+(`tmux capture-pane`, up to 3000 lines locally and 200 through the docker helper), with no model in
+between: lines after Claude Code's prompt mark are the owner's, blocks after `●` are the agent's,
+`● Tool(args)` with `⎿` output are tool calls (folded), and the input box and spinner lines are left
+out. A question Claude Code asks now (a permission prompt, the trust screen) shows as "Waiting for
+you", with its numbered options as buttons that send the same keys. Messages that scroll off the
+screen are kept in memory (up to 400 per session) until Commander restarts.
+`GET /api/direct/projects/:pid/chat?source=&session=` (owner only) returns `{messages, at}`.
+The chat lies over the terminal, so the session keeps its real size while the chat tab is shown.
