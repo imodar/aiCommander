@@ -29,8 +29,8 @@ const workLabel: Record<NonNullable<Task["work"]>["state"], string> = {
   publishing: "being sent to GitHub",
   pushed: "sent to GitHub; the pull request waits in Approvals",
 };
-const MEMBER_KINDS = ["claude-cli", "zai-api-key"];
-const kindLabel = (k: string) => (k === "zai-api-key" ? "GLM (Z.ai key)" : "Claude Code");
+const MEMBER_KINDS = ["claude-cli", "zai-api-key", "openrouter-api-key"];
+const kindLabel = (k: string) => (k === "zai-api-key" ? "GLM (Z.ai key)" : k === "openrouter-api-key" ? "OpenRouter key (billed separately)" : "Claude Code");
 
 function Members({ projectId, onSaved }: { projectId: string; onSaved: () => void }) {
   const [team, reloadTeam] = useObserved((s) => api.team(projectId, s), [projectId]);

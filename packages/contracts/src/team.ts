@@ -31,7 +31,8 @@ export type AgentsMode = z.infer<typeof AgentsMode>;
 export const MemberName = z.string().regex(/^[a-z][a-z0-9-]{0,31}$/, "lowercase letters, digits and dashes, starting with a letter");
 export type MemberName = z.infer<typeof MemberName>;
 
-const ModelName = z.string().regex(/^[A-Za-z0-9._:\[\]-]{1,100}$/);
+/** A Claude alias or id, or a provider/model slug (OpenRouter: "openai/gpt-5"). */
+const ModelName = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:\/\[\]-]{0,99}$/);
 
 export const TeamMember = z.strictObject({
   name: MemberName,

@@ -161,6 +161,17 @@ export function registerDirect(
     return { paused: live.paused, fix: live.fix, sources: live.sources.map(({ sessions: _s, ...rest }) => rest), sessions, channel: log, branches, lane };
   });
 
+  /** A session's conversation, read from its own screen (the owner's messages and the agent's replies). */
+  app.get("/api/direct/projects/:pid/chat", async (req) => {
+    owner(req);
+    const pid = await project(req);
+    const q = req.query as { source?: unknown; session?: unknown };
+    if (typeof q.source !== "string" || typeof q.session !== "string") throw new HttpError(400, "invalid_input", "source and session are required");
+    const chat = await direct.chat(pid, q.source, q.session);
+    if (!chat) throw new HttpError(404, "not_found", "no such session in this project");
+    return chat;
+  });
+
   /** A read-only view of the GLM coder lane: its service log, or one round (?round=<id>). */
   app.get("/api/direct/projects/:pid/glm", async (req) => {
     owner(req);

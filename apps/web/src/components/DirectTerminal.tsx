@@ -4,6 +4,7 @@ import "@xterm/xterm/css/xterm.css";
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { ApiRequestError } from "../api/client";
 import { directApi } from "../api/direct";
+import { DirectChat } from "./DirectChat";
 import { Badge, Button, Icon } from "./ui";
 
 /*
@@ -80,6 +81,8 @@ export function DirectTerminal({
   const retryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const liveSince = useRef(0);
   const closedByUser = useRef(false);
+  /** The project screen opens on the conversation; the session's own screen is the other tab. */
+  const [tab, setTab] = useState<"chat" | "screen">(bigComposer ? "chat" : "screen");
 
   const flush = useCallback(async () => {
     if (flushing.current) return;
@@ -198,7 +201,7 @@ export function DirectTerminal({
     const ro = new ResizeObserver(() => {
       if (rz) clearTimeout(rz);
       rz = setTimeout(() => {
-        if (!el.isConnected) return;
+        if (!el.isConnected || el.clientWidth < 50 || el.clientHeight < 50) return;
         f.fit();
         const b = bridge.current;
         if (b) void directApi.resize(b.id, t.cols, t.rows).catch(() => {});
@@ -238,7 +241,7 @@ export function DirectTerminal({
       // Claude Code treats keys that arrive with pasted text as part of the paste: Enter goes separately.
       await new Promise((r) => setTimeout(r, 300));
       await directApi.input(b.id, "\r");
-      term.current?.focus();
+      if (tab === "screen") term.current?.focus();
     } catch (e) {
       setText(msg);
       setError(e instanceof ApiRequestError ? e.message : String(e));
@@ -251,6 +254,16 @@ export function DirectTerminal({
       void sendMessage();
     }
   };
+
+  useEffect(() => {
+    if (tab !== "screen") return;
+    const t = term.current;
+    const f = fit.current;
+    if (!t || !f) return;
+    f.fit();
+    const b = bridge.current;
+    if (b) void directApi.resize(b.id, t.cols, t.rows).catch(() => {});
+  }, [tab]);
 
   const tone = status === "live" ? "success" : status === "connecting" ? "primary" : status === "ended" ? "neutral" : "warning";
   const statusText = { connecting: "Connecting…", live: "Live", disconnected: "Disconnected", ended: "Session closed" }[status];
@@ -265,6 +278,22 @@ export function DirectTerminal({
           {readOnly && <Badge tone="warning">Watch only</Badge>}
         </div>
         <div className="flex items-center gap-gutter-xs">
+          {bigComposer && (
+            <div className="flex rounded-full bg-surface-container-low p-0.5" role="tablist" aria-label="View">
+              {(["chat", "screen"] as const).map((k) => (
+                <button
+                  key={k}
+                  type="button"
+                  role="tab"
+                  aria-selected={tab === k}
+                  onClick={() => setTab(k)}
+                  className={`px-gutter-sm py-0.5 rounded-full font-label text-label-md ${tab === k ? "bg-primary text-on-primary" : "text-on-surface-variant"}`}
+                >
+                  {k === "chat" ? "Chat" : "Screen"}
+                </button>
+              ))}
+            </div>
+          )}
           {(status === "disconnected" || status === "ended") && (
             <Button onClick={() => { retries.current = 0; closedByUser.current = false; void connect(); }} className="py-1">
               <Icon name="sync" size={16} /> Reconnect
@@ -277,7 +306,15 @@ export function DirectTerminal({
       </div>
       {note && <p role="status" className="px-gutter-md py-gutter-xs bg-warning-container text-on-warning-container font-body text-body-sm">{note}</p>}
       {error && <p role="alert" className="px-gutter-md py-gutter-xs bg-error-container text-on-error-container font-body text-body-sm whitespace-pre-wrap">{error}</p>}
-      <div ref={host} className="flex-1 min-h-[240px] bg-[#16141c] p-1 overflow-hidden" />
+      {/* The chat lies over the terminal, so the terminal keeps its real size (and the session's). */}
+      <div className="relative flex-1 min-h-[240px] flex flex-col">
+        <div ref={host} className="flex-1 min-h-0 bg-[#16141c] p-1 overflow-hidden" aria-hidden={tab === "chat"} />
+        {tab === "chat" && (
+          <div className="absolute inset-0 z-10 flex flex-col">
+            <DirectChat projectId={projectId} source={source} session={session} {...(readOnly ? {} : { onAnswer: (k: string) => send(k) })} />
+          </div>
+        )}
+      </div>
       {!readOnly && (
         <>
           <div className="flex gap-1 overflow-x-auto px-gutter-sm py-1 border-t border-outline-variant" role="toolbar" aria-label="Terminal keys">
