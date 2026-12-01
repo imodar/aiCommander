@@ -1,4 +1,4 @@
-import { AccountId, CreateAccountRequest, LoginCodeRequest, nowTimestamp, UpdateAccountRequest } from "@aicommander/contracts";
+import { AccountId, AddOmniRouteKeyRequest, CreateAccountRequest, LoginCodeRequest, nowTimestamp, UpdateAccountRequest } from "@aicommander/contracts";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { z } from "zod";
 import type { AppContext } from "../app";
@@ -79,6 +79,28 @@ export function registerAccountRoutes(app: FastifyInstance, ctx: AppContext): vo
   app.delete("/api/accounts/:id/login", async (req) => {
     ctx.requireScope(req, "admin");
     return { flow: svc.cancelLogin(id(req)) };
+  });
+
+  // OmniRoute free provider keys (docs/OMNIROUTE.md): in to OmniRoute once, never out.
+  app.get("/api/omniroute/providers", async (req) => {
+    ctx.requireScope(req, "admin");
+    return svc.omniProviders();
+  });
+
+  app.post("/api/omniroute/providers", async (req, reply) => {
+    ctx.requireScope(req, "admin");
+    const body = parse(AddOmniRouteKeyRequest, req.body);
+    const c = await svc.omniAddKey(body);
+    audit(req, "omniroute.key.added", { provider: body.provider, connectionId: c.id, test: c.test });
+    return reply.status(201).send(c);
+  });
+
+  app.delete("/api/omniroute/providers/:cid", async (req, reply) => {
+    ctx.requireScope(req, "admin");
+    const cid = String((req.params as { cid?: string }).cid ?? "");
+    await svc.omniRemove(cid);
+    audit(req, "omniroute.key.removed", { connectionId: cid });
+    return reply.status(204).send();
   });
 
   app.post("/api/accounts/:id/logout", async (req) => {

@@ -50,6 +50,8 @@ fi
 
 install_claude || die "could not install the Claude Code CLI; nothing was changed"
 install_codex || die "could not install the Codex CLI; nothing was changed"
+# OmniRoute is optional: a failure here never stops Commander's update.
+omni_state="$(install_omniroute)" || { omni_state="failed"; printf '%sOmniRoute %s could not be installed (output above); Commander updates without it.%s\n' "$C_YEL" "$OMNIROUTE_VERSION" "$C_OFF" >&2; }
 prev="$(readlink -f "$CURRENT" 2>/dev/null || true)"
 target="$(git -C "$SRC_DIR" rev-parse HEAD)"
 dir="$(build_release "$target")" || die "the build of ${target:0:7} failed (output above). The running version was not touched."
@@ -60,6 +62,7 @@ if [ "$SNAPSHOT" = 1 ] && [ "${free_kb:-0}" -lt "$need_kb" ]; then
   die "not enough disk for the snapshot (need ~$((need_kb / 1024)) MB). Free space, or run with --no-snapshot. Nothing was changed."
 fi
 write_paths_env
+[ "$omni_state" != "failed" ] && write_omniroute_env
 
 snap=""
 rolled_back=0
@@ -106,6 +109,20 @@ if ! wait_healthy 60; then
 fi
 trap - ERR
 prune_releases
+
+if [ "$omni_state" != "failed" ] && [ -x "$OMNI_BIN" ]; then
+  if ! systemctl cat "$UNIT_OMNI" >/dev/null 2>&1 || ! sudo -n -l "$SYSTEMCTL" restart "$UNIT_OMNI" >/dev/null 2>&1; then
+    printf '%sOmniRoute is installed but not set up as a service yet. Once, as root:%s bash %s/deploy/account/install.sh --domain %s\n' "$C_YEL" "$C_OFF" "$SRC_DIR" "$DOMAIN"
+  else
+    if [ "$omni_state" = "changed" ] || ! omniroute_healthy; then
+      say "restarting OmniRoute $OMNIROUTE_VERSION"
+      svc reset-failed "$UNIT_OMNI" 2>/dev/null || true
+      svc restart "$UNIT_OMNI" || true
+    fi
+    if wait_omniroute 90; then omniroute_setup && prune_omniroute || true
+    else printf '%sOmniRoute does not answer on 127.0.0.1:%s. Commander works without it. Log (as root): journalctl -u %s -n 50%s\n' "$C_YEL" "$OMNIROUTE_PORT" "$UNIT_OMNI" "$C_OFF"; fi
+  fi
+fi
 
 say "checking everything after the update"
 if bash "$HERE/check.sh" --stage post; then

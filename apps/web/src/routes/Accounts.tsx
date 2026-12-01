@@ -1,4 +1,4 @@
-import type { Account, AccountKind, LoginFlow } from "@aicommander/contracts";
+import type { Account, AccountKind, LoginFlow, OmniRouteFreeProvider, OmniRouteProvidersView } from "@aicommander/contracts";
 import { useEffect, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import { ApiRequestError } from "../api/client";
@@ -20,6 +20,7 @@ const KIND_LABEL: Record<AccountKind, string> = {
   "openai-api-key": "OpenAI API key",
   "zai-api-key": "Z.ai (GLM) API key",
   "openrouter-api-key": "OpenRouter API key",
+  "omniroute-key": "OmniRoute key (free models)",
 };
 
 /** The CLI's own sign-in, shown as the official URL and code it prints. */
@@ -171,7 +172,7 @@ function AccountRow({ a, onChanged }: { a: Account; onChanged: () => void }) {
         {a.hasSecret && (
           <>
             <dt className="text-on-surface-variant">Secret</dt>
-            <dd className="flex items-center gap-gutter-xs"><Icon name="lock" size={16} /> stored encrypted on the server, never shown</dd>
+            <dd className="flex items-center gap-gutter-xs"><Icon name="lock" size={16} /> {a.kind === "omniroute-key" ? "a private key file on the server, never shown" : "stored encrypted on the server, never shown"}</dd>
           </>
         )}
       </dl>
@@ -189,14 +190,18 @@ function AccountRow({ a, onChanged }: { a: Account; onChanged: () => void }) {
       <div className="flex flex-wrap gap-gutter-xs">
         <Button disabled={busy} onClick={() => void act(() => api.checkAccount(a.id))()}><Icon name="sync" /> {busy ? "Checking…" : "Check"}</Button>
         {a.kind === "github-token" && !a.active && <Button disabled={busy} onClick={() => void act(() => api.updateAccount(a.id, { active: true }))()}>Use for GitHub views</Button>}
-        {a.hasSecret && !replacing && <Button disabled={busy} onClick={() => setReplacing(true)}><Icon name="edit" /> Replace</Button>}
+        {a.hasSecret && a.profile !== "system" && !replacing && <Button disabled={busy} onClick={() => setReplacing(true)}><Icon name="edit" /> Replace</Button>}
         {isCli && a.profile === "isolated" && a.status.state === "ok" && <Button disabled={busy} onClick={() => void act(() => api.logoutAccount(a.id))()}><Icon name="logout" /> Sign out</Button>}
         {a.profile !== "system" && (
           <Button disabled={busy} onClick={() => window.confirm?.(`Remove “${a.label}”? Its stored secret or sign-in is deleted from the server.`) !== false && void act(() => api.removeAccount(a.id))()}>Remove</Button>
         )}
       </div>
       {a.profile === "system" && (
-        <p className="font-label text-label-sm text-on-surface-variant">Read only. Sign this machine in or out in its own terminal ({a.kind === "claude-cli" ? "claude auth login" : "codex login"}).</p>
+        <p className="font-label text-label-sm text-on-surface-variant">
+          {a.kind === "omniroute-key"
+            ? "Read only. The server's install and update scripts create this key and keep OmniRoute on free models."
+            : `Read only. Sign this machine in or out in its own terminal (${a.kind === "claude-cli" ? "claude auth login" : "codex login"}).`}
+        </p>
       )}
       {error && <p role="alert" className="font-body text-body-sm text-error">{error}</p>}
     </Card>
@@ -259,7 +264,88 @@ function AddAccount({ kinds, disabled, onAdded }: { kinds: AccountKind[]; disabl
   );
 }
 
-const SECTIONS: Array<{ title: string; icon: "merge" | "smart_toy" | "chat" | "key"; kinds: AccountKind[]; intro: string }> = [
+const OMNI_PROVIDERS: Array<{ id: OmniRouteFreeProvider; label: string; where: string }> = [
+  { id: "gemini", label: "Google AI Studio (Gemini)", where: "aistudio.google.com/apikey" },
+  { id: "groq", label: "Groq", where: "console.groq.com/keys" },
+  { id: "cerebras", label: "Cerebras", where: "cloud.cerebras.ai" },
+  { id: "mistral", label: "Mistral (free Experiment plan)", where: "console.mistral.ai" },
+  { id: "nvidia", label: "NVIDIA NIM", where: "build.nvidia.com" },
+  { id: "openrouter", label: "OpenRouter (free models only)", where: "openrouter.ai/keys" },
+];
+
+/** Free provider keys for this server's OmniRoute: added here, kept by OmniRoute, never shown again. */
+function OmniRouteKeys({ onChanged }: { onChanged: () => void }) {
+  const [view, setView] = useState<OmniRouteProvidersView | null>(null);
+  const [provider, setProvider] = useState<OmniRouteFreeProvider>("gemini");
+  const [key, setKey] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const load = () =>
+    api.omniProviders().then(
+      (v) => setView(v),
+      (e) => setError(errText(e)),
+    );
+  useEffect(() => void load(), []);
+  const act = async (fn: () => Promise<unknown>) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await fn();
+    } catch (e) {
+      setError(errText(e));
+    } finally {
+      setBusy(false);
+      await load();
+      onChanged();
+    }
+  };
+  const add = (e: FormEvent) => {
+    e.preventDefault();
+    void act(async () => {
+      await api.addOmniKey({ provider, apiKey: key.trim() });
+      setKey("");
+    });
+  };
+  if (view && !view.installed) return null;
+  const where = OMNI_PROVIDERS.find((p) => p.id === provider)?.where;
+  return (
+    <div className="flex flex-col gap-gutter-sm border-t border-outline-variant pt-gutter-sm">
+      <h3 className="font-title text-title-sm">Free provider keys in OmniRoute</h3>
+      {view && view.connections.length === 0 && <p className="font-body text-body-sm text-on-surface-variant">No provider yet: free routes have nothing to run on until you add at least one key.</p>}
+      {view && view.connections.length > 0 && (
+        <ul className="flex flex-col gap-gutter-xs">
+          {view.connections.map((c) => (
+            <li key={c.id} className="flex flex-wrap items-center gap-gutter-xs font-body text-body-sm">
+              <span className="font-medium">{c.provider}</span>
+              <Badge tone={c.active || ["ok", "success", "active"].includes(c.test) ? "success" : c.test === "error" ? "error" : "neutral"} dot>
+                {c.active || ["ok", "success", "active"].includes(c.test) ? "working" : c.test === "error" ? "failing" : "not tested"}
+              </Badge>
+              {c.detail && <span className="text-on-surface-variant break-all">{c.detail}</span>}
+              <Button disabled={busy} onClick={() => window.confirm?.(`Remove the ${c.provider} key from OmniRoute?`) !== false && void act(() => api.removeOmniKey(c.id))}>Remove</Button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <form className="flex flex-wrap items-end gap-gutter-xs" onSubmit={add}>
+        <label className="flex flex-col gap-gutter-xs">
+          <span className="font-label text-label-sm text-on-surface-variant">Provider</span>
+          <select className={input} value={provider} onChange={(e) => setProvider(e.target.value as OmniRouteFreeProvider)}>
+            {OMNI_PROVIDERS.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
+          </select>
+        </label>
+        <label className="flex flex-col gap-gutter-xs grow">
+          <span className="font-label text-label-sm text-on-surface-variant">Free API key{where ? ` (from ${where})` : ""}</span>
+          <input className={input} type="password" value={key} onChange={(e) => setKey(e.target.value)} autoComplete="off" spellCheck={false} />
+        </label>
+        <Button type="submit" variant="primary" disabled={busy || key.trim().length < 8}>{busy ? "Adding…" : "Add to OmniRoute"}</Button>
+      </form>
+      <p className="font-label text-label-sm text-on-surface-variant">Use an account with no payment method on it. The key goes to OmniRoute on this server once and is never shown again.</p>
+      {error && <p role="alert" className="font-body text-body-sm text-error">{error}</p>}
+    </div>
+  );
+}
+
+const SECTIONS: Array<{ title: string; icon: "merge" | "smart_toy" | "chat" | "key"; kinds: AccountKind[]; intro: string; readOnly?: true }> = [
   { title: "GitHub", icon: "merge", kinds: ["github-token"], intro: "Tokens for the read-only GitHub views (repositories, pull requests, checks). Writes go through the Approval Center." },
   { title: "Claude", icon: "smart_toy", kinds: ["claude-cli", "anthropic-api-key"], intro: "Claude Code sign-ins on your own subscriptions, or Anthropic API keys." },
   { title: "ChatGPT / Codex", icon: "chat", kinds: ["codex-cli", "openai-api-key"], intro: "Codex sign-ins with your ChatGPT account, or OpenAI API keys." },
@@ -269,6 +355,14 @@ const SECTIONS: Array<{ title: string; icon: "merge" | "smart_toy" | "chat" | "k
     icon: "key",
     kinds: ["openrouter-api-key"],
     intro: "Billed separately: every request is paid from your OpenRouter credits, not from a Claude or ChatGPT subscription. Claude Code runs against OpenRouter with this key, so an agent, the orchestrator or a team member can use any OpenRouter model (for example anthropic/claude-sonnet-4.5 or openai/gpt-5). Create a key at openrouter.ai/keys; setting a credit limit on it is a good idea.",
+  },
+  {
+    title: "OmniRoute (free models)",
+    icon: "key",
+    kinds: ["omniroute-key"],
+    readOnly: true,
+    intro:
+      "The OmniRoute gateway installed beside Commander on this server. It only routes to free models from providers you connect with an official API key (for example Google AI Studio, Groq, Cerebras, Mistral, NVIDIA or OpenRouter's free models); subscription sign-ins, web-cookie and keyless providers are blocked, paid models are hidden, and Commander's key stops at $0.01 a day. Add free provider keys below. Then pick \"Free models through OmniRoute\" for an agent, the orchestrator or a team member.",
   },
 ];
 
@@ -295,11 +389,12 @@ export function Accounts() {
             <Card key={sec.title} className="p-gutter-lg flex flex-col gap-gutter-sm">
               <h2 className="font-title text-title-md flex items-center gap-gutter-xs"><Icon name={sec.icon} /> {sec.title}</h2>
               <p className="font-body text-body-sm text-on-surface-variant">{sec.intro}</p>
-              {list.length === 0 && <p className="font-body text-body-sm text-on-surface-variant">None yet.</p>}
+              {list.length === 0 && <p className="font-body text-body-sm text-on-surface-variant">{sec.readOnly ? "Not installed on this server yet: the next update.sh installs it." : "None yet."}</p>}
               <div className="grid gap-gutter-md md:grid-cols-2">
                 {list.map((a) => <AccountRow key={`${a.id}:${a.updatedAt}`} a={a} onChanged={reload} />)}
               </div>
-              <AddAccount kinds={sec.kinds} disabled={!view.storeConfigured} onAdded={reload} />
+              {sec.kinds.includes("omniroute-key") && list.length > 0 && <OmniRouteKeys onChanged={reload} />}
+              {!sec.readOnly && <AddAccount kinds={sec.kinds} disabled={!view.storeConfigured} onAdded={reload} />}
             </Card>
           );
         })}

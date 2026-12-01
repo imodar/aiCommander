@@ -4,7 +4,9 @@ import { Timestamp } from "./common";
 /**
  * Accounts the owner manages from the UI: GitHub tokens, Claude and Codex
  * (ChatGPT) command-line sign-ins, and provider API keys (Anthropic, OpenAI,
- * Z.ai, OpenRouter; keys are separately billed API usage). Secret values go
+ * Z.ai, OpenRouter; keys are separately billed API usage). "system-omniroute" is
+ * the OmniRoute gateway installed beside Commander (free models only): it appears
+ * by itself once the server holds its key file, and cannot be added or edited here. Secret values go
  * one way only: the browser sends them once, the server verifies them,
  * encrypts them into its secret store and never returns them. CLI accounts
  * hold no secret here at all: the CLI's own official login writes its own
@@ -12,10 +14,10 @@ import { Timestamp } from "./common";
  * Commander only asks the CLI whether it is signed in.
  */
 
-export const AccountId = z.string().regex(/^(acc_[0-9a-f]{16}|system-claude|system-codex)$/);
+export const AccountId = z.string().regex(/^(acc_[0-9a-f]{16}|system-claude|system-codex|system-omniroute)$/);
 export type AccountId = z.infer<typeof AccountId>;
 
-export const AccountKind = z.enum(["github-token", "claude-cli", "codex-cli", "anthropic-api-key", "openai-api-key", "zai-api-key", "openrouter-api-key"]);
+export const AccountKind = z.enum(["github-token", "claude-cli", "codex-cli", "anthropic-api-key", "openai-api-key", "zai-api-key", "openrouter-api-key", "omniroute-key"]);
 export type AccountKind = z.infer<typeof AccountKind>;
 export const SECRET_KINDS = ["github-token", "anthropic-api-key", "openai-api-key", "zai-api-key", "openrouter-api-key"] as const satisfies readonly AccountKind[];
 export const CLI_KINDS = ["claude-cli", "codex-cli"] as const satisfies readonly AccountKind[];
@@ -82,3 +84,33 @@ export const AccountsView = z.strictObject({
   accounts: z.array(Account),
 });
 export type AccountsView = z.infer<typeof AccountsView>;
+
+/**
+ * Free provider keys for the OmniRoute gateway on this server (docs/OMNIROUTE.md). Only
+ * official API-key providers with a free tier can be added; the key goes to OmniRoute once
+ * and is never returned (OmniRoute keeps it, Commander does not).
+ */
+export const OMNIROUTE_FREE_PROVIDERS = ["gemini", "groq", "cerebras", "mistral", "nvidia", "openrouter"] as const;
+export const OmniRouteFreeProvider = z.enum(OMNIROUTE_FREE_PROVIDERS);
+export type OmniRouteFreeProvider = z.infer<typeof OmniRouteFreeProvider>;
+
+export const AddOmniRouteKeyRequest = z.strictObject({ provider: OmniRouteFreeProvider, apiKey: SecretValue });
+export type AddOmniRouteKeyRequest = z.infer<typeof AddOmniRouteKeyRequest>;
+
+export const OmniRouteConnection = z.strictObject({
+  id: z.string().regex(/^[A-Za-z0-9-]{1,80}$/),
+  provider: z.string().max(80),
+  name: z.string().max(120),
+  active: z.boolean(),
+  /** OmniRoute's own last test result ("ok", "error", "unknown"...). */
+  test: z.string().max(40),
+  detail: z.string().max(300).optional(),
+});
+export type OmniRouteConnection = z.infer<typeof OmniRouteConnection>;
+
+export const OmniRouteProvidersView = z.strictObject({
+  /** false when OmniRoute is not installed on this server (no settings file). */
+  installed: z.boolean(),
+  connections: z.array(OmniRouteConnection).max(200),
+});
+export type OmniRouteProvidersView = z.infer<typeof OmniRouteProvidersView>;

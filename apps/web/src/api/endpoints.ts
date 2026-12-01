@@ -1,4 +1,7 @@
 import type {
+  AddOmniRouteKeyRequest,
+  OmniRouteConnection,
+  OmniRouteProvidersView,
   AddSshServerRequest,
   BrowseRequest,
   BrowseResult,
@@ -187,6 +190,10 @@ export const api = {
   sendLoginCode: (id: string, code: string) => post<LoginFlow>(`/api/accounts/${seg(id)}/login/code`, { code }).then((r) => r.data),
   cancelLogin: (id: string) => del<{ flow: LoginFlow | null }>(`/api/accounts/${seg(id)}/login`).then((r) => r.data),
   logoutAccount: (id: string) => post<Account>(`/api/accounts/${seg(id)}/logout`).then((r) => r.data),
+  /** Free provider keys for this server's OmniRoute (sent once, never shown again). */
+  omniProviders: () => get<OmniRouteProvidersView>("/api/omniroute/providers"),
+  addOmniKey: (body: AddOmniRouteKeyRequest) => post<OmniRouteConnection>("/api/omniroute/providers", body).then((r) => r.data),
+  removeOmniKey: (id: string) => del<void>(`/api/omniroute/providers/${seg(id)}`),
 
   /** MCP servers for Commander's own agents (owner only). */
   mcpServers: (signal?: AbortSignal) => getObserved<McpServersView>("/api/mcp-servers", signal),

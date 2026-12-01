@@ -58,11 +58,12 @@ export const DEFAULT_MAX_RUNNING = 8;
 const RESULT_CHARS = 24_000;
 const BRIEF_RESULT_CHARS = 600;
 /** Accounts a member can run on: a Claude Code sign-in, or a Z.ai or OpenRouter key (Claude Code against their Anthropic-compatible endpoints). */
-const MEMBER_KINDS: readonly string[] = ["claude-cli", "zai-api-key", "openrouter-api-key"];
+const MEMBER_KINDS: readonly string[] = ["claude-cli", "zai-api-key", "openrouter-api-key", "omniroute-key"];
 /** Which runtime env an account gives a member. */
-const providerOf = (kind: string) => (kind === "zai-api-key" ? ("glm" as const) : kind === "openrouter-api-key" ? ("openrouter" as const) : ("claude-code" as const));
+const providerOf = (kind: string) =>
+  kind === "zai-api-key" ? ("glm" as const) : kind === "openrouter-api-key" ? ("openrouter" as const) : kind === "omniroute-key" ? ("omniroute" as const) : ("claude-code" as const);
 /** Account kinds that carry a provider key, which Commander never sends to another machine. */
-const KEY_KINDS: Record<string, string> = { "zai-api-key": "a Z.ai key", "openrouter-api-key": "an OpenRouter key" };
+const KEY_KINDS: Record<string, string> = { "zai-api-key": "a Z.ai key", "openrouter-api-key": "an OpenRouter key", "omniroute-key": "this server's OmniRoute (it answers on this server only)" };
 const plain = (s: string, max: number) => s.replace(/[\x00-\x08\x0b-\x1f\x7f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, max);
 
 export interface TeamDeps {
@@ -121,7 +122,7 @@ export class TeamService {
       names.add(m.name);
       const a = await this.d.accounts.get(m.accountId).catch(() => null);
       if (!a) throw new HttpError(400, "invalid_input", `account for "${m.name}" not found`);
-      if (!MEMBER_KINDS.includes(a.kind)) throw new HttpError(400, "invalid_input", `"${m.name}": a member is a Claude Code sign-in, a Z.ai (GLM) key or an OpenRouter key; others cannot work on tasks yet`);
+      if (!MEMBER_KINDS.includes(a.kind)) throw new HttpError(400, "invalid_input", `"${m.name}": a member is a Claude Code sign-in, a Z.ai (GLM) key, an OpenRouter key or this server's OmniRoute; others cannot work on tasks yet`);
     }
     return this.write(projectId, by, (s) => ({ ...s, members }));
   }

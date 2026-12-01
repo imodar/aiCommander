@@ -9,7 +9,7 @@ import { Timestamp } from "./common";
  * returned; `auth` says only how the runtime authenticates.
  */
 
-export const ProviderId = z.enum(["claude-code", "codex", "glm", "anthropic-api", "openai-api", "zai-api", "openrouter"]);
+export const ProviderId = z.enum(["claude-code", "codex", "glm", "anthropic-api", "openai-api", "zai-api", "openrouter", "omniroute"]);
 export type ProviderId = z.infer<typeof ProviderId>;
 
 /** Free-form role key shared with Agent Studio: "advisor", "orchestrator", "worker" or an agent id. */
@@ -36,7 +36,7 @@ export const RuntimeProvider = z.strictObject({
   id: ProviderId,
   kind: z.enum(["cli", "api"]),
   label: z.string().max(120),
-  vendor: z.enum(["anthropic", "openai", "zhipu", "openrouter"]),
+  vendor: z.enum(["anthropic", "openai", "zhipu", "openrouter", "omniroute"]),
   /** Usage is paid per request on the provider's own bill, not on a Claude or ChatGPT subscription. */
   billedSeparately: z.boolean().optional(),
   auth: z.enum(["native-login", "api-key-ref"]),

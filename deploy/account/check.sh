@@ -68,7 +68,7 @@ case "$fs" in tmpfs|overlayfs|overlay|nfs*|cifs|fuse*) fail "$APP_ROOT is on $fs
 [ "$(timedatectl show -p NTPSynchronized --value 2>/dev/null)" = "yes" ] && ok "clock is synchronised" || warn "clock sync not confirmed" "timedatectl set-ntp true (as root)"
 
 section "Tools"
-for t in curl git tar xz sha256sum ss; do command -v "$t" >/dev/null && ok "$t" || fail "$t is missing" "as root: dnf install -y curl git tar xz coreutils iproute"; done
+for t in curl git tar xz sha256sum ss openssl; do command -v "$t" >/dev/null && ok "$t" || fail "$t is missing" "as root: dnf install -y curl git tar xz coreutils iproute openssl"; done
 if [ -x "$NODE" ]; then
   nv="$("$NODE" -p 'process.versions.node')"
   version_ge "$NODE_MIN" "$nv" && ok "Node.js $nv in $TOOLS/node" || fail "Node.js $nv is older than $NODE_MIN" "$INSTALL"
@@ -178,6 +178,28 @@ if ! installed; then ok "skipped before install"; else
     code="$(curl -sS $k --noproxy '*' -o /dev/null -w '%{http_code}' --max-time 20 "https://$DOMAIN/api/health" 2>/dev/null || true)"
     [ "$code" = "200" ] && ok "https://$DOMAIN answers with a valid certificate" || fail "https://$DOMAIN does not answer (${code:-no answer})" "check the A record and that cPanel > SSL/TLS Status shows a valid AutoSSL certificate for $DOMAIN; Apache log: /etc/apache2/logs/error_log"
   fi
+fi
+
+section "OmniRoute (free models, optional)"
+if [ ! -x "$OMNI_BIN" ]; then
+  if [ "${free_mb:-0}" -ge $((MIN_FREE_MB + 4000)) ]; then ok "not installed yet: the next install.sh or update.sh adds OmniRoute $OMNIROUTE_VERSION (~3 GB)"
+  else warn "not installed, and it needs ~4 GB more disk than is free (${free_mb} MB)" "free space or raise the account's quota; Commander works without OmniRoute"; fi
+else
+  ov="$(readlink "$OMNI_LINK" 2>/dev/null | sed 's/.*omniroute-//')"
+  [ "$ov" = "$OMNIROUTE_VERSION" ] && ok "OmniRoute $ov in $OMNI_LINK" || warn "OmniRoute ${ov:-?} is installed, this version wants $OMNIROUTE_VERSION" "bash $SRC_DIR/deploy/account/update.sh --force"
+  if ! systemctl cat "$UNIT_OMNI" >/dev/null 2>&1; then warn "$UNIT_OMNI is not set up yet" "once, as root: $INSTALL"
+  elif systemctl is-active --quiet "$UNIT_OMNI"; then ok "$UNIT_OMNI is running"
+  else warn "$UNIT_OMNI is not running" "as root: journalctl -u $UNIT_OMNI -n 50 --no-pager"; fi
+  ol="$(ss -Hltn 2>/dev/null | awk '{print $4}' | grep -E ":(${OMNIROUTE_PORT}|20131|20132)\$" || true)"
+  if [ -z "$ol" ]; then [ "$STAGE" = "post" ] && systemctl cat "$UNIT_OMNI" >/dev/null 2>&1 && warn "OmniRoute does not listen on 127.0.0.1:$OMNIROUTE_PORT"
+  elif echo "$ol" | grep -qvE '^(127\.0\.0\.1|\[::1\]):'; then fail "OmniRoute listens beyond loopback: $(echo "$ol" | tr '\n' ' ')" "HOST/API_HOST must stay 127.0.0.1 in $OMNI_ENV (update.sh writes them)"
+  else ok "OmniRoute listens on 127.0.0.1 only"; fi
+  if [ -x /usr/sbin/csf ] && grep -qE "^TCP_IN *= *\"([^\"]*,)?$OMNIROUTE_PORT(,|\")" /etc/csf/csf.conf 2>/dev/null; then fail "CSF opens $OMNIROUTE_PORT to the outside" "remove $OMNIROUTE_PORT from TCP_IN in WHM > ConfigServer Security & Firewall"; fi
+  [ "$(env_get REQUIRE_API_KEY "$OMNI_ENV")" = "true" ] && ok "OmniRoute requires an API key" || fail "REQUIRE_API_KEY is not true in $OMNI_ENV" "bash $SRC_DIR/deploy/account/update.sh --force"
+  if [ -s "$OMNI_KEY" ]; then
+    code="$(curl -s --noproxy '*' -o /dev/null -w '%{http_code}' --max-time 10 -H "authorization: Bearer $(cat "$OMNI_KEY" 2>/dev/null)" "http://127.0.0.1:$OMNIROUTE_PORT/v1/models" 2>/dev/null || true)"
+    [ "$code" = "200" ] && ok "Commander's OmniRoute key works" || warn "Commander's OmniRoute key answered ${code:-nothing}" "bash $SRC_DIR/deploy/account/update.sh --force (it renews the key)"
+  else warn "Commander has no OmniRoute key yet" "the next install.sh or update.sh creates it"; fi
 fi
 
 section "Sign-ins"

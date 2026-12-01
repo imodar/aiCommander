@@ -22,10 +22,10 @@ import { readSecretFile } from "../secrets";
 import type { AccountsService } from "../accounts/service";
 
 /** Which managed account kind can back each runtime (Accounts page). */
-const ACCOUNT_KIND = { "claude-code": "claude-cli", codex: "codex-cli", glm: "zai-api-key", "anthropic-api": "anthropic-api-key", "openai-api": "openai-api-key", "zai-api": "zai-api-key", openrouter: "openrouter-api-key" } as const;
+const ACCOUNT_KIND = { "claude-code": "claude-cli", codex: "codex-cli", glm: "zai-api-key", "anthropic-api": "anthropic-api-key", "openai-api": "openai-api-key", "zai-api": "zai-api-key", openrouter: "openrouter-api-key", omniroute: "omniroute-key" } as const;
 
 /** CLI runtimes that run Claude Code against another provider's Anthropic-compatible endpoint, so they need its key. */
-export const KEYED_CLI: readonly ProviderId[] = ["glm", "openrouter"];
+export const KEYED_CLI: readonly ProviderId[] = ["glm", "openrouter", "omniroute"];
 
 /*
  * Which runtimes this host can use. CLIs (Claude Code, Codex) run on the
@@ -138,7 +138,36 @@ export const PROVIDERS: ProviderDef[] = [
       models: (base, o) => openRouterModels(base, o),
     },
   },
+  {
+    // Claude Code itself, pointed at the OmniRoute gateway installed beside Commander
+    // (deploy/account, 127.0.0.1:20128). OmniRoute is locked to free models from official
+    // API-key providers (deploy/account/omniroute-setup.mjs); its key is a file on this server.
+    id: "omniroute",
+    kind: "cli",
+    label: "Free models through OmniRoute (Claude Code)",
+    vendor: "omniroute",
+    roles: ["advisor", "orchestrator", "worker"],
+    command: "claude",
+    models: [DEFAULT, { id: "auto/coding:free", label: "Auto: best free coding model" }, { id: "auto/reasoning:free", label: "Auto: best free reasoning model" }, { id: "auto/chat:free", label: "Auto: best free chat model" }],
+    api: { baseUrl: "http://127.0.0.1:20128", path: "/v1/models", headers: (k) => ({ authorization: `Bearer ${k}` }) },
+  },
 ];
+
+/** The model OmniRoute runs when none is chosen: its best free coding route, never a paid one. */
+export const OMNIROUTE_DEFAULT_MODEL = "auto/coding:free";
+
+/** Where OmniRoute answers: a runtimes-file baseUrl, else OMNIROUTE_URL (paths.env), else its default port. Loopback only. */
+export function omniRouteUrl(file: RuntimesFile, env: NodeJS.ProcessEnv = process.env): string {
+  const u = safeBaseUrl(file.providers.omniroute?.baseUrl ?? env.OMNIROUTE_URL ?? "http://127.0.0.1:20128");
+  if (!/^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/.test(u)) throw new Error("OmniRoute must be on this server (http://127.0.0.1:<port>)");
+  return u;
+}
+
+/** The file holding Commander's OmniRoute key (written by deploy/account), or null when unset. */
+export function omniRouteKeyFile(env: NodeJS.ProcessEnv = process.env): string | null {
+  const f = env.OMNIROUTE_KEY_FILE;
+  return f && path.isAbsolute(f) ? f : null;
+}
 
 /** "key works, $1.20 used of $20.00 limit" from OpenRouter's /api/v1/key answer. No key material is in it. */
 export function describeOpenRouterKey(body: unknown): string | undefined {
@@ -267,7 +296,7 @@ function run(cmd: string, args: string[], timeoutMs: number): Promise<{ ok: bool
  * runtimes file first, then CLAUDE_PATH / CODEX_PATH, then PATH (skipping
  * node_modules/.bin), so the health check and the real runtime agree.
  */
-export function cliCommand(id: "claude-code" | "codex" | "glm" | "openrouter", file: RuntimesFile): Promise<string | null> {
+export function cliCommand(id: "claude-code" | "codex" | "glm" | "openrouter" | "omniroute", file: RuntimesFile): Promise<string | null> {
   const env = id === "codex" ? process.env.CODEX_PATH : process.env.CLAUDE_PATH;
   return which(file.providers[id]?.command ?? env ?? (id === "codex" ? "codex" : "claude"));
 }
@@ -341,7 +370,7 @@ export class RuntimeRegistryService {
     const c = this.conf(def.id);
     if (c.disabled) return { configured: false };
     if (def.kind === "cli") {
-      const bin = await cliCommand(def.id as "claude-code" | "codex" | "glm" | "openrouter", this.file);
+      const bin = await cliCommand(def.id as "claude-code" | "codex" | "glm" | "openrouter" | "omniroute", this.file);
       // GLM and OpenRouter run Claude Code against another endpoint, so they also need its key
       // (OpenRouter only as an account on the Accounts page).
       if (KEYED_CLI.includes(def.id) && !(def.id === "glm" && c.keyFile) && (await this.accountsFor(def.id)).length === 0) return { configured: false, ...(bin ? { command: bin } : {}) };
@@ -367,7 +396,8 @@ export class RuntimeRegistryService {
         label: def.label,
         vendor: def.vendor,
         auth: def.kind === "cli" && !KEYED_CLI.includes(def.id) ? "native-login" : "api-key-ref",
-        ...(def.billedSeparately || def.kind === "api" || KEYED_CLI.includes(def.id) ? { billedSeparately: true } : {}),
+        // OmniRoute is locked to free models (deploy/account/omniroute-setup.mjs), so it is not flagged.
+        ...(def.billedSeparately || def.kind === "api" || (KEYED_CLI.includes(def.id) && def.id !== "omniroute") ? { billedSeparately: true } : {}),
         configured: r.configured,
         ...(r.command ? { command: r.command } : {}),
         ...(h?.version ? { version: h.version } : {}),
@@ -390,7 +420,7 @@ export class RuntimeRegistryService {
       this.health.set(id, h);
       return { state: h.state, ...(h.checkedAt ? { checkedAt: h.checkedAt } : {}), ...(h.detail ? { detail: h.detail } : {}) };
     };
-    if (!r.configured) return set({ state: "unknown", checkedAt: at, detail: def.kind === "cli" && !r.command ? `${def.command} not found on PATH` : id === "openrouter" ? "add an OpenRouter key under Accounts & Keys" : "no key file configured (AICOMMANDER_RUNTIMES_FILE)" });
+    if (!r.configured) return set({ state: "unknown", checkedAt: at, detail: def.kind === "cli" && !r.command ? `${def.command} not found on PATH` : id === "openrouter" ? "add an OpenRouter key under Accounts & Keys" : id === "omniroute" ? "OmniRoute is not installed on this server yet (deploy/account/update.sh installs it)" : "no key file configured (AICOMMANDER_RUNTIMES_FILE)" });
     const conf = this.conf(id);
     if (def.kind === "cli") {
       const v = await run(r.command!, ["--version"], this.opts.timeoutMs ?? 10_000);
@@ -402,13 +432,12 @@ export class RuntimeRegistryService {
           return set({ state: "failing", checkedAt: at, detail: (e as Error).message, version: v.out });
         }
       }
-      // OpenRouter: the CLI starting proves little, so ask OpenRouter whether the key works too.
-      const acc = id === "openrouter" && this.accounts ? (await this.accountsFor(id))[0] : undefined;
+      // OpenRouter and OmniRoute: the CLI starting proves little, so ask the endpoint whether the key works too.
+      const acc = (id === "openrouter" || id === "omniroute") && this.accounts ? (await this.accountsFor(id))[0] : undefined;
       if (acc) {
-        const probe = await this.accounts!.secretOf(acc.id).then(
-          (key) => probeApi(def, key, conf.baseUrl, this.opts),
-          (e: Error) => ({ state: "failing" as const, detail: e.message }),
-        );
+        const probe = await this.accounts!.secretOf(acc.id)
+          .then((key) => probeApi(def, key, id === "omniroute" ? omniRouteUrl(this.file) : conf.baseUrl, this.opts))
+          .catch((e: Error) => ({ state: "failing" as const, detail: e.message }));
         return set({ ...probe, checkedAt: at, version: v.out, detail: `Claude Code starts; ${probe.detail ?? probe.state}` });
       }
       return set({ state: "ok", checkedAt: at, version: v.out, detail: "the CLI starts (version check only). Sign-in and credits are not tested here; see Accounts & Keys" });
@@ -440,8 +469,8 @@ export class RuntimeRegistryService {
     if (!def.roles.includes(cls)) throw new HttpError(409, "conflict", `${def.label} cannot fill the ${cls} role`);
     if (!(await this.resolve(def)).configured) throw new HttpError(409, "conflict", `${def.label} is not configured on this server`);
     if (input.accountId && !(await this.accountsFor(def.id)).some((a) => a.id === input.accountId)) throw new HttpError(409, "conflict", `that account cannot run ${def.label}`);
-    // OpenRouter runs only on an OpenRouter key: with none chosen, use the first one (never the machine's Claude sign-in).
-    const accountId = input.accountId ?? (def.id === "openrouter" ? (await this.accountsFor(def.id))[0]?.id : undefined);
+    // OpenRouter and OmniRoute run only on their own key: with none chosen, use the first one (never the machine's Claude sign-in).
+    const accountId = input.accountId ?? (def.id === "openrouter" || def.id === "omniroute" ? (await this.accountsFor(def.id))[0]?.id : undefined);
     const model = input.model === "default" ? null : input.model;
     return this.store.files.mutex.run("settings:runtimes", async () => {
       const all = await this.assignments();
