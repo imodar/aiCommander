@@ -208,6 +208,24 @@ const DOCKER_CLIENT = fileURLToPath(new URL("./docker-client.py", import.meta.ur
 /** The root script that installs the docker helper for a container (shown to the owner). */
 const HELPER_SETUP = fileURLToPath(new URL("../../../../deploy/account/docker-access.sh", import.meta.url));
 const MAX_BUFFER = 1024 * 1024;
+
+/**
+ * The one shell line that turns Claude Code's own auto-memory off for a session's folder (its
+ * .claude/settings.local.json, which is the folder's and not the sign-in account's, so it stays when
+ * the account changes). The project's memory then lives in Commander, reached through the agent
+ * channel (read_memory / save_memory). Other settings in that file are kept; the file is kept out of
+ * git through .git/info/exclude when nothing ignores it yet. Exactly the same line is in
+ * deploy/account/docker-helper.py (MEMORY_COMMAND): change both together.
+ */
+export const MEMORY_COMMAND = String.raw`f=.claude/settings.local.json; m=1; if [ ! -L .claude ] && [ ! -L "$f" ] && mkdir -p .claude; then if [ ! -s "$f" ]; then printf '{\n  "autoMemoryEnabled": false\n}\n' > "$f" && m=0; elif grep -q '"autoMemoryEnabled": *false' "$f"; then m=0; elif command -v python3 >/dev/null 2>&1; then python3 -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d["autoMemoryEnabled"]=False; open(p,"w").write(json.dumps(d,indent=2)+"\n")' "$f" && m=0; fi; if [ $m = 0 ] && x=$(git rev-parse --git-path info/exclude 2>/dev/null); then git check-ignore -q "$f" || echo /.claude/settings.local.json >> "$x"; fi; fi; tmux set-option -g @achan-mem $m`;
+/**
+ * The one shell line that copies a native session's existing Claude Code memory into a tmux buffer
+ * for Commander to read (no model call): the auto-memory of its folder (and its worktrees) under
+ * every ~/.claude* config folder of that user, plus that user's own CLAUDE.md and agents, at most
+ * 120 KB. Exactly IMPORT_COMMAND in deploy/account/docker-helper.py: change both together.
+ */
+export const IMPORT_COMMAND = "s=$(pwd -P | sed 's/[^A-Za-z0-9]/-/g'); o=$(mktemp) || exit 1; for f in \"$HOME\"/.claude*/projects/\"$s\"*/memory/*.md \"$HOME\"/.claude*/CLAUDE.md \"$HOME\"/.claude*/agents/*.md; do if [ -f \"$f\" ] && [ ! -L \"$f\" ]; then printf '\\n=== %s ===\\n' \"${f#\"$HOME\"/}\" >> \"$o\"; head -c 65536 \"$f\" >> \"$o\"; fi; done; if [ -s \"$o\" ]; then head -c 120000 \"$o\" > \"$o.c\" && tmux load-buffer -b achan-00000000cafe \"$o.c\"; r=$?; else r=2; fi; rm -f \"$o\" \"$o.c\"; tmux set-option -g @achan-imp $r";
+export const IMPORT_BUFFER = "achan-00000000cafe";
 const STREAM_WAIT_MS = 20_000;
 
 export class DirectService {
@@ -627,6 +645,86 @@ export class DirectService {
     }
   }
 
+  /**
+   * Reads what a native session's Claude Code remembered so far (IMPORT_COMMAND), so it can be kept
+   * in Commander before its own auto-memory is turned off. null text: nothing was found.
+   */
+  async readAutoMemory(source: string, session: string, folder: string): Promise<{ ok: true; text: string | null } | { ok: false; reason: string }> {
+    const src = this.sourceById(source);
+    if (!src || source === COMMANDER_SOURCE_ID) return { ok: false, reason: "not a session source" };
+    if (!NAME.test(session)) return { ok: false, reason: "invalid session name" };
+    if (!/^\/[A-Za-z0-9._\/@+-]{0,500}$/.test(folder)) return { ok: false, reason: "the session's folder name has characters Commander does not pass on" };
+    const key = `install:${source}`;
+    const prev = this.delivering.get(key) ?? Promise.resolve();
+    const run = prev.catch(() => {}).then(async (): Promise<string | null> => {
+      await this.run(tmuxArgv(src, this.bin, ["set-option", "-gu", "@achan-imp"]));
+      const r = await this.run(tmuxArgv(src, this.bin, ["new-window", "-d", "-n", "achan-import", "-c", folder, "-t", `=${session}:`, IMPORT_COMMAND]));
+      if (r.code !== 0) throw new Error(r.stderr.trim().split("\n").slice(-1)[0]?.slice(0, 200) || `exit ${r.code}`);
+      for (let i = 0; i < 30; i++) {
+        await new Promise((res) => setTimeout(res, 500));
+        const o = await this.run(tmuxArgv(src, this.bin, ["show-options", "-gv", "@achan-imp"]));
+        const v = o.code === 0 ? o.stdout.trim() : "";
+        if (v === "2") return null;
+        if (v === "0") {
+          const b = await this.run(tmuxArgv(src, this.bin, ["show-buffer", "-b", IMPORT_BUFFER]));
+          await this.run(tmuxArgv(src, this.bin, ["delete-buffer", "-b", IMPORT_BUFFER]));
+          if (b.code !== 0) throw new Error("could not read the copied memory");
+          return b.stdout;
+        }
+        if (v) throw new Error("could not copy the session's existing memory");
+      }
+      throw new Error("copying the session's existing memory did not finish within 15 seconds");
+    });
+    const done = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.delivering.set(key, done);
+    try {
+      return { ok: true, text: await run };
+    } catch (e) {
+      return { ok: false, reason: e instanceof Error ? e.message : String(e) };
+    } finally {
+      if (this.delivering.get(key) === done) this.delivering.delete(key);
+    }
+  }
+
+  /**
+   * Turns Claude Code's auto-memory off in a native session's folder (MEMORY_COMMAND), from a
+   * background window of its own tmux server, as the session's own user. Nothing is typed into the
+   * session. A running session follows it once it reloads its settings or restarts.
+   */
+  async disableAutoMemory(source: string, session: string, folder: string): Promise<{ ok: true } | { ok: false; reason: string }> {
+    const src = this.sourceById(source);
+    if (!src || source === COMMANDER_SOURCE_ID) return { ok: false, reason: "not a session source" };
+    if (!NAME.test(session)) return { ok: false, reason: "invalid session name" };
+    if (!/^\/[A-Za-z0-9._\/@+-]{0,500}$/.test(folder)) return { ok: false, reason: "the session's folder name has characters Commander does not pass on" };
+    const key = `install:${source}`;
+    const prev = this.delivering.get(key) ?? Promise.resolve();
+    const run = prev.catch(() => {}).then(async () => {
+      await this.run(tmuxArgv(src, this.bin, ["set-option", "-gu", "@achan-mem"]));
+      const r = await this.run(tmuxArgv(src, this.bin, ["new-window", "-d", "-n", "achan-memory", "-c", folder, "-t", `=${session}:`, MEMORY_COMMAND]));
+      if (r.code !== 0) throw new Error(r.stderr.trim().split("\n").slice(-1)[0]?.slice(0, 200) || `exit ${r.code}`);
+      for (let i = 0; i < 20; i++) {
+        await new Promise((res) => setTimeout(res, 500));
+        const o = await this.run(tmuxArgv(src, this.bin, ["show-options", "-gv", "@achan-mem"]));
+        const v = o.code === 0 ? o.stdout.trim() : "";
+        if (v === "0") return;
+        if (v) throw new Error("could not write .claude/settings.local.json in the session's folder");
+      }
+      throw new Error("turning auto-memory off did not finish within 10 seconds");
+    });
+    this.delivering.set(key, run);
+    try {
+      await run;
+      return { ok: true };
+    } catch (e) {
+      return { ok: false, reason: e instanceof Error ? e.message : String(e) };
+    } finally {
+      if (this.delivering.get(key) === run) this.delivering.delete(key);
+    }
+  }
+
   /** Local branches of the project's work folder, newest first (read-only git). */
   private readonly lanes = new Map<string, { at: number; view: Promise<LaneView | null> }>();
 
@@ -692,7 +790,8 @@ export class DirectService {
     const claude = await this.deps.claudePath();
     if (!claude) throw new HttpError(409, "conflict", "Claude Code CLI not found on this server (CLAUDE_PATH or PATH)");
     const acc = rec.accountId ? await this.deps.accountEnv(rec.accountId) : { configDir: null };
-    const envArgs = ["-u", "ANTHROPIC_API_KEY", "-u", "ANTHROPIC_AUTH_TOKEN", "-u", "CLAUDE_CONFIG_DIR", ...(acc.configDir ? [`CLAUDE_CONFIG_DIR=${acc.configDir}`] : [])];
+    // Memory stays in Commander (the agent channel's read_memory/save_memory), not in the account's ~/.claude.
+    const envArgs = ["-u", "ANTHROPIC_API_KEY", "-u", "ANTHROPIC_AUTH_TOKEN", "-u", "CLAUDE_CONFIG_DIR", ...(acc.configDir ? [`CLAUDE_CONFIG_DIR=${acc.configDir}`] : []), "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1"];
     // The agent channel is an extra: if its config cannot be written, the session still starts, without it.
     const mcpConfig = this.deps.channelConfig ? await this.deps.channelConfig(rec).catch(() => null) : null;
     const claudeArgs = [...(resume ? ["--resume", rec.nativeSessionId] : ["--session-id", rec.nativeSessionId]), ...(mcpConfig ? ["--mcp-config", mcpConfig] : [])];

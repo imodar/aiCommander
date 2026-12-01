@@ -7,6 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { LIST_FORMAT, tmuxArgv } from "../src/direct/tmux";
+import { IMPORT_COMMAND, MEMORY_COMMAND } from "../src/direct/service";
 import { createProject, login, startServer, type TestServer } from "./helpers";
 
 /*
@@ -164,6 +165,18 @@ describe.skipIf(!canRun)("docker helper: reaches tmux in an allowed container, r
     expect(await run(["lane1", "tmux", "new-window", "-d", "-n", "achan-connect", "-c", "/tmp", "-t", "=orch:", connect("https://evil.example/agent-channel/mcp")])).toMatchObject({ code: 126 });
     expect(await run(["lane1", "tmux", "new-window", "-d", "-n", "achan-connect", "-c", "/tmp", "-t", "=orch:", connect("https://ai.example/agent-channel/mcp")])).toMatchObject({ code: 0 });
     expect(await run(["lane1", "tmux", "new-window", "-d", "-n", "achan-connect", "-c", "/tmp", "-t", "=orch:", connect("https://ai.example/agent-channel/mcp").replace(/^PATH=\S+ /, "")])).toMatchObject({ code: 126 });
+    // Auto-memory off in the session's folder: only Commander's exact line (the same in TS and Python).
+    expect(await run(["lane1", "tmux", "new-window", "-d", "-n", "achan-memory", "-c", "/tmp", "-t", "=orch:", MEMORY_COMMAND])).toMatchObject({ code: 0 });
+    expect(await run(["lane1", "tmux", "new-window", "-d", "-n", "achan-memory", "-c", "/tmp", "-t", "=orch:", `${MEMORY_COMMAND}; id`])).toMatchObject({ code: 126 });
+    expect(await run(["lane1", "tmux", "new-window", "-d", "-n", "achan-memory", "-c", "/tmp", "-t", "=orch:", "id"])).toMatchObject({ code: 126 });
+    expect(await run(["lane1", "tmux", "new-window", "-d", "-n", "achan-import", "-c", "/tmp", "-t", "=orch:", IMPORT_COMMAND])).toMatchObject({ code: 0 });
+    expect(await run(["lane1", "tmux", "new-window", "-d", "-n", "achan-import", "-c", "/tmp", "-t", "=orch:", MEMORY_COMMAND])).toMatchObject({ code: 126 });
+    expect(await run(["lane1", "tmux", "show-buffer", "-b", "achan-00000000cafe"])).not.toMatchObject({ code: 126 });
+    expect(await run(["lane1", "tmux", "show-buffer", "-b", "achan-0123456789ab"])).toMatchObject({ code: 126 });
+    expect(await run(["lane1", "tmux", "show-options", "-gv", "@achan-imp"])).toMatchObject({ code: 0 });
+    expect(await run(["lane1", "tmux", "show-options", "-gv", "@achan-mem"])).toMatchObject({ code: 0 });
+    expect(await run(["lane1", "tmux", "set-option", "-gu", "@achan-mem"])).toMatchObject({ code: 0 });
+    expect(await run(["lane1", "tmux", "set-option", "-g", "@achan-mem", "0"])).toMatchObject({ code: 126 });
     expect((await run(["lane1", "tmux", "capture-pane", "-p", "-J", "-t", "=orch:", "-S", "-20"])).out).toContain("orch-got[through the helper]");
 
     // A source saved with sudo (before the helper existed) goes through the helper by itself, and

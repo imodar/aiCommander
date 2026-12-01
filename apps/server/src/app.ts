@@ -57,7 +57,7 @@ import { ChannelService, type RosterEntry } from "./channel/service";
 import { listProjectAgents } from "./agents/project-agents";
 import { mkdir, writeFile } from "node:fs/promises";
 import { cliCommand } from "./runtimes/registry";
-import type { AccountId, ProjectId as ProjectIdT } from "@aicommander/contracts";
+import type { AccountId, ActorRef, BrainIndex, Project, ProjectId as ProjectIdT } from "@aicommander/contracts";
 
 declare module "fastify" {
   interface FastifyRequest {
@@ -102,6 +102,8 @@ export interface AppContext {
   bus: ChangeBus;
   feed: ProjectFeed;
   brain: BrainService;
+  /** Re-reads the project's steering files from its work location (projects without an import source). */
+  brainFromWorkspace?: (project: Project, actor: ActorRef) => Promise<BrainIndex | null | undefined>;
   sessions: SessionStore;
   sseHeartbeatMs: number;
   /** Advisor relay, or null when no advisor runtimes are configured. */
@@ -587,7 +589,22 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
     await writeFile(file, JSON.stringify(body, null, 2), { mode: 0o600 });
     return file;
   };
-  ctx.mountRaw((p) => p === CHANNEL_PATH, channelHandler(channel, store));
+  // The project's memory for its native sessions: kept in Commander, so it stays when an account changes.
+  const channelMemory = {
+    // An agent asking for its memory gets more than the short block put in front of a relayed turn.
+    read: async (pid: ProjectIdT) => (await steering.agentContext(pid, { docChars: 40_000, totalChars: 100_000 })).text,
+    save: async (pid: ProjectIdT, note: string, by: string) => {
+      const kept = await steering.remember(pid, note, by);
+      if (kept) await audit({ type: "steering.changed", outcome: "succeeded", actor: { kind: "agent", id: by.slice(0, 60) }, projectId: pid, detail: `agent note saved: ${note.replace(/\s+/g, " ").slice(0, 300)}` }).catch(() => undefined);
+      return kept;
+    },
+    forget: async (pid: ProjectIdT, note: string, by: string) => {
+      const removed = await steering.forget(pid, note, by);
+      if (removed) await audit({ type: "steering.changed", outcome: "succeeded", actor: { kind: "agent", id: by.slice(0, 60) }, projectId: pid, detail: `agent note removed: ${note.replace(/\s+/g, " ").slice(0, 300)}` }).catch(() => undefined);
+      return removed;
+    },
+  };
+  ctx.mountRaw((p) => p === CHANNEL_PATH, channelHandler(channel, store, undefined, channelMemory));
 
   // Direct mode: the owner types into native Claude Code sessions; Commander is only the terminal.
   direct = await DirectService.load({
@@ -635,6 +652,13 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
   registerDirect(app, ctx, direct, { channel, channelUrls, autoConnect: process.env.AICOMMANDER_DIRECT_AUTOCONNECT !== "0" });
   registerSteering(app, ctx);
   registerWorkspace(app, ctx);
+  const discovery = new ProjectDiscovery(workspace, ctx.brain);
+  // A project set up from its work folder has no import source of its own: Re-import reads that folder.
+  ctx.brainFromWorkspace = async (project, actor) => {
+    const w = await workspace.get(project.id);
+    if (!w || w.location.kind === "none") return undefined;
+    return (await discovery.sync(project, actor, true)) ? ctx.brain.getIndex(project.id) : null;
+  };
   registerServers(app, ctx, {
     ssh: sshServers,
     browser: new FolderBrowser(workspace, sshServers, config.remoteBrowseRoots ?? ["~", "/srv", "/var/www", "/opt"]),
@@ -643,8 +667,34 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
       return project ? repoOfProject(project) : null;
     }),
     containers: projectContainers,
-    discovery: new ProjectDiscovery(workspace, ctx.brain),
+    discovery,
   });
+
+  // Agent and steering files the owner edits in the project's folder (.claude/agents, CLAUDE.md, ...)
+  // reach Commander by themselves: a light check every minute, a new snapshot only when one changed.
+  const syncSeconds = Number(process.env.AICOMMANDER_STEERING_SYNC_SECONDS ?? 60);
+  if (syncSeconds > 0) {
+    let busy = false;
+    const sync = async () => {
+      if (busy) return;
+      busy = true;
+      try {
+        for (const project of await store.listProjects()) {
+          if (project.status === "archived") continue;
+          const r = await discovery.sync(project, { kind: "service", id: "steering-sync", displayName: "Commander (automatic)" }).catch(() => null);
+          if (!r) continue;
+          const what = [r.added.length ? `added ${r.added.join(", ")}` : "", r.changed.length ? `changed ${r.changed.join(", ")}` : "", r.removed.length ? `removed ${r.removed.join(", ")}` : ""].filter(Boolean).join("; ");
+          await audit({ type: "brain.imported", outcome: "succeeded", actor: { kind: "service", id: "steering-sync" }, projectId: project.id, detail: `automatic, from the work folder: ${what}`.slice(0, 500) });
+          bus.notify(project.id);
+        }
+      } finally {
+        busy = false;
+      }
+    };
+    const timer = setInterval(() => void sync().catch(() => undefined), Math.max(15, syncSeconds) * 1000);
+    timer.unref();
+    app.addHook("onClose", async () => clearInterval(timer));
+  }
   return { app, ctx };
 }
 

@@ -1,4 +1,4 @@
-import type { ActorRef, ImportFromWorkspaceResult, Project, ProjectId, WorkspaceDiscovery } from "@aicommander/contracts";
+import type { ActorRef, ImportFromWorkspaceResult, Project, ProjectId, WorkspaceDiscovery, WorkspaceLocation } from "@aicommander/contracts";
 import { shellQuote } from "@aicommander/relay";
 import { type BrainService, classify, IMPORT_LIMITS, type ScannedDoc } from "../brain/importer";
 import { HttpError } from "../http/errors";
@@ -42,6 +42,9 @@ const STAY_FILES: Array<[string, string]> = [
   [".claude/launch.json", "Launch settings."],
   [".plan/config.yaml", "Limits for parallel agents."],
 ];
+
+/** How an import from a work location names its source (kept in the brain manifest). */
+const locationUri = (l: Exclude<WorkspaceLocation, { kind: "none" }>) => (l.kind === "ssh" ? `ssh://${l.destination}${l.port ? `:${l.port}` : ""}${l.path.startsWith("/") ? "" : "/"}${l.path}` : l.path);
 
 const plain = (s: string, max = 300) => s.replace(/\r/g, "").replace(/[\x00-\x08\x0b-\x1f\x7f]+/g, " ").trim().slice(0, max);
 const CTRL = /[\x00-\x1f\x7f]/;
@@ -165,6 +168,46 @@ export class ProjectDiscovery {
     return { state: "ok", detail, found, stays, worktrees, git, truncated, lastImport };
   }
 
+  /**
+   * Keeps Commander's copy of the project's steering files in step with its folder: files the owner
+   * imported before are read again when their content changed (by SHA-256), new steering files
+   * (a new agent in .claude/agents, a new skill) are added, and deleted ones are dropped. Only for a
+   * project whose last import came from its current work location; nothing is written in the folder.
+   * Returns null when nothing changed or the folder could not be read completely.
+   */
+  async sync(project: Project, actor: ActorRef, force = false): Promise<(ImportFromWorkspaceResult & { added: string[]; changed: string[]; removed: string[] }) | null> {
+    const last = await this.brain.getIndex(project.id).catch(() => null);
+    const w = await this.workspace.get(project.id);
+    if (!w || w.location.kind === "none") return null;
+    // Automatic runs only follow an import made from this same folder; the owner's Re-import always reads it.
+    const same = !!last && last.source.uri === locationUri(w.location);
+    if (!force && !same) return null;
+    const found = await this.scan(project.id);
+    if (found.state !== "ok" || found.truncated) return null;
+    const before = new Map(same ? last!.documents.map((d) => [d.path, d.sourceSha256]) : []);
+    const seen = new Set([...before.keys(), ...(same ? last!.skipped.map((x) => x.path) : [])]);
+    const present = new Set(found.found.map((f) => f.path));
+    // What was imported and is still there, plus steering files that are new since the last import.
+    const wanted = found.found.filter((f) => before.has(f.path) || (f.suggested && !seen.has(f.path))).map((f) => f.path);
+    if (wanted.length === 0) return null;
+    const removed = [...before.keys()].filter((p) => !present.has(p));
+    const added = wanted.filter((p) => !before.has(p));
+    const known = wanted.filter((p) => before.has(p));
+    const changed: string[] = [];
+    if (known.length) {
+      const script = [`cd -- ${shellQuote(w.location.path)} || exit 3`, `for p in ${known.map(shellQuote).join(" ")}; do if [ -f "$p" ] && [ ! -L "$p" ]; then printf 'AIC_SUM %s\\n' "$(sha256sum < "$p" | cut -c1-64)"; else echo AIC_SUM -; fi; done`, `echo AIC_END`].join("\n");
+      const r = await this.workspace.locationShell(project.id, script, 60_000, 256 * 1024);
+      const sums = r.stdout.split("\n").filter((l) => l.startsWith("AIC_SUM ")).map((l) => l.slice(8).trim());
+      if (!r.stdout.includes("AIC_END") || sums.length !== known.length) return null;
+      known.forEach((p, i) => {
+        if (sums[i] !== before.get(p)) changed.push(p);
+      });
+    }
+    if (!force && !added.length && !changed.length && !removed.length) return null;
+    const result = await this.import(project, wanted, actor);
+    return { ...result, added, changed, removed };
+  }
+
   async import(project: Project, rawPaths: string[], actor: ActorRef): Promise<ImportFromWorkspaceResult> {
     const w = await this.workspace.get(project.id);
     if (!w || w.location.kind === "none") throw new HttpError(409, "conflict", "Choose where this project's code lives first.");
@@ -225,8 +268,7 @@ export class ProjectDiscovery {
       }
     }
     for (; i < paths.length; i++) skipped.push({ path: paths[i]!, reason: "unreadable" });
-    const l = w.location;
-    const uri = l.kind === "ssh" ? `ssh://${l.destination}${l.port ? `:${l.port}` : ""}${l.path.startsWith("/") ? "" : "/"}${l.path}` : l.path;
+    const uri = locationUri(w.location);
     const { index } = await this.brain.importDocs(project, { kind: "workspace", uri }, { commit: head && SHA.test(head) ? head : null, branch }, docs, skipped, actor);
     return {
       documents: index.documents.length,

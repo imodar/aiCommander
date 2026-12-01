@@ -37,7 +37,8 @@ export function mcpAddCommand(url: string, token: string, folder?: string): stri
 
 /** How a session on the project screen is connected to the agent channel. */
 export type ChannelState =
-  | { state: "connected"; name: string; restartNeeded: boolean }
+  /** memory: where the session's memory lives ("commander" once its own auto-memory is off in its folder). */
+  | { state: "connected"; name: string; restartNeeded: boolean; memory: "commander" | "pending" | "failed"; memoryReason?: string }
   | { state: "connecting" }
   | { state: "at-next-start" }
   /** button: one Connect button can fix it (it shows the command); false: it cannot be connected from here. */
@@ -92,7 +93,43 @@ export function registerDirect(
       const key = `${pid}|${s.source}|${s.name}`;
       const m = members.find((x) => x.source === s.source && x.session === s.name);
       let channel: ChannelState;
-      if (m) channel = { state: "connected", name: m.name, restartNeeded: s.sourceKind !== "commander" && !!s.createdAt && m.createdAt > s.createdAt };
+      if (m) {
+        // Its folder stops using Claude Code's own auto-memory once: the project memory is in Commander.
+        let memory: "commander" | "pending" | "failed" = m.memoryOffAt || s.sourceKind === "commander" ? "commander" : "pending";
+        let memoryReason: string | undefined;
+        const mk = `${key}|memory`;
+        const mc = connecting.get(mk);
+        if (memory === "pending" && mc?.reason) {
+          memory = "failed";
+          memoryReason = mc.reason;
+        }
+        if (memory !== "commander" && s.claude && s.path && !direct.paused() && !(mc && (!mc.reason || Date.now() - mc.at < RETRY_MS))) {
+          connecting.set(mk, { at: Date.now() });
+          void (async () => {
+            // First keep what it remembered so far in Commander, then turn its own auto-memory off.
+            const got = await direct.readAutoMemory(s.source, s.name, s.path);
+            if (!got.ok) return { ok: false as const, reason: got.reason };
+            if (got.text?.trim()) {
+              const doc = await ctx.steering.importAgentMemory(pid, m.name, got.text, "Commander (automatic)");
+              await ctx.security
+                .record({ type: "steering.changed", outcome: "succeeded", actor: p.actor, ip: req.ip, projectId: pid, detail: `${m.name}: its Claude Code memory (${got.text.length} chars) copied into steering document ${doc}` })
+                .catch(() => {});
+            }
+            return direct.disableAutoMemory(s.source, s.name, s.path);
+          })()
+            .then(async (done) => {
+              if (!done.ok) return void connecting.set(mk, { at: Date.now(), reason: done.reason });
+              await ch.channel.markMemoryOff(m.id);
+              connecting.delete(mk);
+              await ctx.security
+                .record({ type: "direct.channel_connected", outcome: "succeeded", actor: p.actor, ip: req.ip, projectId: pid, detail: `${m.name}: Claude Code auto-memory off in ${s.path}/.claude/settings.local.json (memory lives in Commander)`.slice(0, 500) })
+                .catch(() => {});
+            })
+            .catch((e: unknown) => connecting.set(mk, { at: Date.now(), reason: e instanceof Error ? e.message : String(e) }));
+        }
+        const changedAt = [m.createdAt, m.memoryOffAt ?? ""].sort().at(-1)!;
+        channel = { state: "connected", name: m.name, restartNeeded: s.sourceKind !== "commander" && !!s.createdAt && changedAt > s.createdAt, memory, ...(memoryReason ? { memoryReason } : {}) };
+      }
       else if (s.sourceKind === "commander") channel = { state: "at-next-start" };
       else if (!s.claude) channel = { state: "manual", reason: "Not a Claude Code session.", button: false };
       else {

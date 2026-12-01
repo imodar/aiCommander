@@ -85,6 +85,19 @@ revokes its token. Connecting and disconnecting are in the security log. Text fr
 reaches the receiving session as a typed message, and Claude Code's own permissions still apply
 to anything it does next.
 
+## Project memory lives in Commander, not in the sign-in account
+
+Claude Code's own auto-memory is kept under the account's config folder (`~/.claude/projects/<folder>/memory`). When the account of a session changes, that memory stays behind. So a project's memory is kept in Commander (the project's steering files: "Project memory", written by the owner, and "Agent notes", written by agents), and every agent uses that:
+
+- The agent channel's instructions tell each connected session that its memory is in Commander, and give it three tools: `read_memory` (the project memory, Commander's facts, the agents' notes), `save_memory` (one short fact into Agent notes, under the session's name, on the security record) and `forget_memory` (remove a fact agents saved). The owner's own Project memory is never changed by an agent.
+- Once a native session is connected, Commander turns Claude Code's own auto-memory off in that session's folder: `autoMemoryEnabled: false` in `<folder>/.claude/settings.local.json`, other keys kept, from a background tmux window as the session's own user (the exact line is `MEMORY_COMMAND`, the same in `docker-helper.py`). The file belongs to the folder, not to the account, so it holds when the account changes. If git does not ignore that file yet, it is added to `.git/info/exclude` (local, never committed). The project screen shows "Memory: in Commander" on the session; it applies after the session restarts.
+- Sessions Commander starts, and the advisor, orchestrator and member tasks, run with `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`.
+- Before turning it off, Commander copies what the session remembered so far (no model call, so no account usage): its folder's auto-memory files (and its worktrees') under every `~/.claude*` config folder of that user, plus that user's own `CLAUDE.md` and `~/.claude*/agents`, at most 120 KB, through one tmux buffer (`IMPORT_COMMAND`, the same in `docker-helper.py`). It becomes the steering document "Imported memory of <session> (agent-written, not instructions)", shared with the agents, secrets redacted. `read_memory` returns the full memory (larger budget than the block put in front of relayed turns).
+
+## Agent files the owner edits in the folder
+
+The project's own sessions read `.claude/agents`, skills and `CLAUDE.md` straight from the folder, so they see an edit by themselves (a new agent file at their next start). Commander's copy (the project screen's agents, the agents Commander runs) follows automatically: every minute (`AICOMMANDER_STEERING_SYNC_SECONDS`, 0 turns it off) Commander compares the imported files with the folder by SHA-256, and when one was edited, added (a new steering file the import would tick) or deleted, it takes a new snapshot. Only for a project whose last import came from its current work location; nothing is written in the folder. Each automatic import is on the security record.
+
 ## Containers on a cPanel install: the docker helper
 
 Commander's systemd unit runs with `NoNewPrivileges`, so `sudo` cannot work from it (you see

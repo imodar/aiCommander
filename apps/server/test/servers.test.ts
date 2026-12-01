@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { hintsFor } from "../src/servers/containers";
 import { fingerprintOf, parseDockerPs } from "../src/servers/ssh-servers";
 import { isRepoRemote } from "../src/workspace/code";
-import { cleanRelPath } from "../src/workspace/discover";
+import { cleanRelPath, ProjectDiscovery } from "../src/workspace/discover";
 import { readAgentFile } from "../src/agents/project-agents";
 import { defaultExec, type Exec } from "../src/workspace/service";
 import { createProject, login, startServer, type TestServer } from "./helpers";
@@ -344,6 +344,29 @@ describe("what is already in the project's folder", () => {
     expect((await s.ctx.steering.agentContext(p.id as never)).text).toContain("The project's own instructions are in CLAUDE.md at the root of the work folder");
     // Nothing in the folder changed.
     expect((await git("status", "--porcelain", "--ignored")).stdout).toBe(before);
+
+    // The owner edits an agent, adds one and deletes another in the folder: Commander's copy follows by itself.
+    const discovery = new ProjectDiscovery(s.ctx.workspace, s.ctx.brain);
+    const project = (await s.ctx.store.getProject(p.id as never))!;
+    const actor = { kind: "service" as const, id: "steering-sync" };
+    expect(await discovery.sync(project, actor)).toBeNull();
+    await put(".claude/agents/orchestrator.md", "---\nname: orchestrator\ntools: Agent(architect, reviewer), Read\nskills:\n  - work-loop\n---\nYou PLAN.\n");
+    await put(".claude/agents/architect.md", "---\nname: architect\n---\nYou design.\n");
+    await rm(path.join(folder, ".claude/agents/team/reviewer.md"));
+    const synced = await discovery.sync(project, actor);
+    expect(synced).toMatchObject({ added: [".claude/agents/architect.md"], changed: [".claude/agents/orchestrator.md"], removed: [".claude/agents/team/reviewer.md"], agents: 2 });
+    const names = (await s.app.inject({ method: "GET", url: `/api/projects/${p.id}/agents`, headers: b.headers() })).json().data.agents.map((a: { name: string }) => a.name).sort();
+    expect(names).toEqual(["architect", "orchestrator"]);
+    const index = await s.ctx.brain.getIndex(p.id as never);
+    const orchDoc = index!.documents.find((d) => d.path === ".claude/agents/orchestrator.md")!;
+    expect((await s.ctx.brain.getDocument(p.id as never, orchDoc.id))!.markdown).toContain("You PLAN.");
+    // An archived copy the owner never ticked is not added; with nothing new, nothing is imported again.
+    expect(index!.documents.some((d) => d.path === "archive/old/CLAUDE.md")).toBe(false);
+    expect(await discovery.sync(project, actor)).toBeNull();
+    // The Brain page's Re-import works for a project that has a work folder and no import source.
+    const re = await s.app.inject({ method: "POST", url: `/api/projects/${p.id}/brain/import`, headers: b.headers(), payload: {} });
+    expect(re.statusCode).toBe(201);
+    expect(re.json().documents.map((d: { path: string }) => d.path)).toContain(".claude/agents/architect.md");
   });
 
   it.runIf(process.getuid?.() === 0)("reads a checkout owned by another user without running its filters, and offers no pull", async () => {

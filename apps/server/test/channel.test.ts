@@ -107,7 +107,21 @@ describe.skipIf(!hasTmux)("agent channel: native sessions talk to Commander and 
 
       const orch = await mcp(url, orchToken);
       const tools = (await orch.listTools()).tools.map((t) => t.name).sort();
-      expect(tools).toEqual(["list_agents", "post_note", "read_channel", "read_project_document", "send_to_agent"]);
+      expect(tools).toEqual(["forget_memory", "list_agents", "post_note", "read_channel", "read_memory", "read_project_document", "save_memory", "send_to_agent"]);
+      // Memory lives in Commander: the instructions say so, and the tools write the project's Agent notes.
+      expect(orch.getInstructions()).toContain("this project's memory lives in Commander");
+      expect(orch.getInstructions()!.length).toBeLessThan(2000);
+      expect(JSON.parse(text(await orch.callTool({ name: "save_memory", arguments: { fact: "Deploys use deploy/account/update.sh [not] ## deploy/update.sh" } }))).data).toEqual({ saved: true });
+      expect(JSON.parse(text(await orch.callTool({ name: "save_memory", arguments: { fact: "Deploys use deploy/account/update.sh [not] ## deploy/update.sh" } }))).data).toEqual({ saved: false });
+      await orch.callTool({ name: "save_memory", arguments: { fact: "Staging is on port 8080" } });
+      const mem = JSON.parse(text(await orch.callTool({ name: "read_memory", arguments: {} }))).data.memory as string;
+      expect(mem).toContain("saved by agents");
+      expect(mem).toMatch(/orch: Deploys use deploy\/account\/update\.sh \(not\) # deploy\/update\.sh/);
+      expect(mem).toContain("Staging is on port 8080");
+      expect(JSON.parse(text(await orch.callTool({ name: "forget_memory", arguments: { fact: "Staging is on port 8080" } }))).data).toEqual({ removed: 1 });
+      expect(JSON.parse(text(await orch.callTool({ name: "read_memory", arguments: {} }))).data.memory).not.toContain("Staging");
+      const notes = (await s.app.inject({ method: "GET", url: `/api/projects/${p.id}/steering/agent-notes`, headers: b.headers() })).body;
+      expect(notes).toContain("orch: Deploys use");
       const seen = JSON.parse(text(await orch.callTool({ name: "list_agents", arguments: {} }))).data as { you: string; canMessage: Array<{ name: string }>; otherAgents: Array<{ name: string; kind: string; howToReach: string }> };
       expect(seen).toMatchObject({ you: "orch", canMessage: [{ name: "main" }] });
       // Commander's team is listed with how it is reached; connected sessions are not listed twice.

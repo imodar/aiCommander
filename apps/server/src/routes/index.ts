@@ -216,7 +216,12 @@ export function registerApiRoutes(app: FastifyInstance, ctx: AppContext): void {
     const { sourceIndex } = ImportBrainRequest.parse(req.body ?? {});
     let result: Awaited<ReturnType<typeof ctx.brain.import>>;
     try {
-      result = await ctx.brain.import(project, sourceIndex, p.actor);
+      // No import source: the project's own work folder (when it has one) is where its steering files are.
+      const index = !project.sourceRefs[sourceIndex] && ctx.brainFromWorkspace ? await ctx.brainFromWorkspace(project, p.actor) : undefined;
+      if (index !== undefined) {
+        if (!index) throw new HttpError(409, "conflict", "This project has no import source and its work folder could not be read (or has no CLAUDE.md or .claude files). Check Project setup.");
+        result = { index, prunedSnapshots: 0 };
+      } else result = await ctx.brain.import(project, sourceIndex, p.actor);
     } catch (e) {
       const why = e instanceof HttpError ? e.message : e instanceof Error ? e.message : "unknown error";
       await ctx.security.record({ type: "brain.imported", outcome: "failed", actor: p.actor, ip: req.ip, projectId: pid, detail: `source ${sourceIndex}: ${why}`.slice(0, 500) }).catch(() => {});
