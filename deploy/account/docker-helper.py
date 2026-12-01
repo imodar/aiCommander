@@ -22,7 +22,9 @@ Wire format, both ways: 1 byte type, 4 bytes big-endian length, payload.
 Allowed tmux commands: list-sessions -F, attach-session [-r] -t =NAME, set-buffer/paste-buffer/
 send-keys Enter/delete-buffer (achan-* buffers), capture-pane -p -J (last 1-200 lines),
 new-window -c DIR with the exact agent-channel connect line or the exact auto-memory-off line,
-show-options -gv / set-option -gu @achan-ok and @achan-mem.
+show-options -gv / set-option -gu @achan-ok and @achan-mem; for the owner's Start and Restart
+buttons: a hidden achan-sid window with the exact session-id line, show-options -v / set-option -u
+@achan-sid on that session, and respawn-pane -k / new-session -d with the exact Claude Code start line.
   helper -> client: O stdout, E stderr, X exit code (ASCII), F refusal message
 """
 import errno
@@ -74,6 +76,44 @@ MEMORY_COMMAND = r"""f=.claude/settings.local.json; m=1; if [ ! -L .claude ] && 
 # Exactly IMPORT_COMMAND in apps/server/src/direct/service.ts.
 IMPORT_COMMAND = r'''s=$(pwd -P | sed 's/[^A-Za-z0-9]/-/g'); o=$(mktemp) || exit 1; for f in "$HOME"/.claude*/projects/"$s"*/memory/*.md "$HOME"/.claude*/CLAUDE.md "$HOME"/.claude*/agents/*.md; do if [ -f "$f" ] && [ ! -L "$f" ]; then printf '\n=== %s ===\n' "${f#"$HOME"/}" >> "$o"; head -c 65536 "$f" >> "$o"; fi; done; if [ -s "$o" ]; then head -c 120000 "$o" > "$o.c" && tmux load-buffer -b achan-00000000cafe "$o.c"; r=$?; else r=2; fi; rm -f "$o" "$o.c"; tmux set-option -g @achan-imp $r'''
 IMPORT_BUFFER = "achan-00000000cafe"
+NATIVE_ID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+CONFIG_SUFFIX = r"\.claude[A-Za-z0-9._-]{0,40}"
+
+
+def sid_command(name):
+    """Finds which Claude Code conversation runs in a session (reads ~/.claude*/sessions/<pid>.json only).
+    Exactly sidCommand in apps/server/src/direct/tmux.ts."""
+    return "; ".join([
+        "t=$(tmux display-message -p -t '=%s:' '#{pane_pid}'); r=none" % name,
+        """for f in "$HOME"/.claude*/sessions/[0-9]*.json; do [ -f "$f" ] || continue; q=${f##*/}; q=${q%.json}; n=0; while [ -n "$q" ] && [ "$q" != 0 ] && [ $n -lt 8 ]; do if [ "$q" = "$t" ]; then s=$(sed -n 's/.*"sessionId": *"\\([0-9a-f-]\\{36\\}\\)".*/\\1/p' "$f" | head -n 1); c=${f%/sessions/*}; [ -n "$s" ] && r="$s ${c##*/}"; break 2; fi; q=$(sed 's/.*) //' /proc/$q/stat 2>/dev/null | cut -d' ' -f2); n=$((n+1)); done; done""",
+        "tmux set-option -t '=%s:' @achan-sid \"$r\"" % name,
+    ])
+
+
+def run_command(resume_id=None, config=".claude", mode="new"):
+    """Claude Code continuing a conversation, then a shell. Exactly runCommand in apps/server/src/direct/tmux.ts."""
+    if resume_id:
+        claude = "%sclaude --resume %s" % ("" if config == ".claude" else 'CLAUDE_CONFIG_DIR="$HOME/%s" ' % config, resume_id)
+    else:
+        claude = "claude --continue" if mode == "continue" else "claude"
+    return 'PATH="$HOME/.local/bin:$PATH"; %s; exec "${SHELL:-/bin/sh}"' % claude
+
+
+RUN = re.compile(
+    r'^PATH="\$HOME/\.local/bin:\$PATH"; (?:CLAUDE_CONFIG_DIR="\$HOME/(%s)" )?claude(?: --resume (%s)| (--continue))?; exec "\$\{SHELL:-/bin/sh\}"$' % (CONFIG_SUFFIX, NATIVE_ID)
+)
+
+
+def run_ok(cmd):
+    """Only the exact start line Commander builds for a native session (start or restart on the owner's request)."""
+    m = RUN.match(cmd)
+    if not m:
+        return False
+    if m.group(2):
+        return cmd == run_command(m.group(2), m.group(1) or ".claude")
+    return not m.group(1) and cmd == run_command(mode="continue" if m.group(3) else "new")
+
+
 TERM = "xterm-256color"
 ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LANG": "C.UTF-8"}
 
@@ -149,6 +189,15 @@ def tmux_command(args, channels=frozenset()):
     elif cmd == "new-window" and rest[:3] == ["-d", "-n", "achan-memory"]:
         # Auto-memory off in the session's folder: only this exact, fixed line, never free text.
         ok = len(rest) == 8 and rest[3] == "-c" and bool(WORKDIR.match(rest[4])) and rest[5] == "-t" and target(rest[6], True) and rest[7] == MEMORY_COMMAND
+    elif cmd == "new-window" and rest[:3] == ["-d", "-n", "achan-sid"]:
+        # Which conversation runs in the session: only this exact, fixed line for that same session.
+        ok = len(rest) == 6 and rest[3] == "-t" and target(rest[4], True) and rest[5] == sid_command(rest[4][1:-1])
+    elif cmd == "respawn-pane":
+        # Restart (owner's Restart button): the session's pane runs Claude Code again, continuing its conversation.
+        ok = len(rest) == 6 and rest[:2] == ["-k", "-t"] and target(rest[2], True) and rest[3] == "-c" and bool(WORKDIR.match(rest[4])) and run_ok(rest[5])
+    elif cmd == "new-session":
+        # Start a stopped session again (owner's Start button), under its own name and folder.
+        ok = len(rest) == 6 and rest[:2] == ["-d", "-s"] and bool(NAME.match(rest[2])) and rest[3] == "-c" and bool(WORKDIR.match(rest[4])) and run_ok(rest[5])
     elif cmd == "new-window":
         # Connect the session's Claude Code to the agent channel (local scope, in the session's own
         # folder): only this exact line, rebuilt from the validated URL and token, never free text.
@@ -161,6 +210,10 @@ def tmux_command(args, channels=frozenset()):
             and m.group(1) in channels  # only Commander's own address, from the root-owned config
             and rest[7] == connect_command(m.group(1), m.group(2))
         )
+    elif cmd == "show-options" and rest[:2] == ["-v", "-t"]:
+        ok = len(rest) == 4 and target(rest[2], True) and rest[3] == "@achan-sid"
+    elif cmd == "set-option" and rest[:2] == ["-u", "-t"]:
+        ok = len(rest) == 4 and target(rest[2], True) and rest[3] == "@achan-sid"
     elif cmd == "show-options":
         ok = rest in (["-gv", "@achan-ok"], ["-gv", "@achan-mem"], ["-gv", "@achan-imp"])
     elif cmd == "set-option":

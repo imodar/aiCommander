@@ -157,15 +157,11 @@ when there is no `python3`). `deploy/account/check.sh` reports both. Optional ov
 
 ### The `orch` and `tl` sessions in `lane1`
 
-1. Find the user that owns the tmux server in the container: `docker exec lane1 tmux ls`, or with
-   `-u <user>` until it lists `orch` and `tl`.
-2. In Commander: Command Room → Direct → server icon → *In a container*, id `lane1`, container
-   `lane1`, user as found, tick *Use sudo*. Add it.
-3. Install the two sudoers lines the panel shows, as root: `visudo -f /etc/sudoers.d/aicommander-direct`.
-   These lines let Commander's user type into tmux in that container, which is the
-   whole point. They allow nothing else.
-4. Open `orch`. Your other terminals stay attached. tmux sizes the window to the most recently
-   active client.
+1. As root, once: `bash ~modarai/aicommander/src/deploy/account/docker-access.sh lane1` (after each
+   update: `--refresh`).
+2. Open the project: `orch` and `tl` are found by themselves. Open one to type into it. Your other
+   terminals stay attached; tmux sizes the window to the most recently active client.
+3. Stopped? Its card says so, with **Start**. Running but needs a fresh start? **Restart**.
 
 ## API
 
@@ -174,6 +170,8 @@ when there is no `python3`). `deploy/account/check.sh` reports both. Optional ov
 | `GET /api/direct/projects/:pid` | sources and their sessions (Commander's own first) |
 | `POST /api/direct/projects/:pid/sessions` | `{accountId, title}` start Claude Code in the project's folder |
 | `DELETE /api/direct/sessions/:id` | end a Commander-started session (its process stops) |
+| `POST /api/direct/projects/:pid/native/start` | `{source, session}` start a remembered Claude Code session again, or restart it → `{restarted, resumes}` |
+| `POST /api/direct/projects/:pid/native/forget` | `{source, session}` stop listing a remembered session |
 | `GET/PUT /api/direct/sources` | session sources (owner settings) |
 | `POST /api/direct/attach` | `{source, session, cols, rows, readOnly, projectId}` → `{id, readOnly}` |
 | `GET /api/direct/attach/:id/stream` | SSE: `ready`, base64 output chunks, `exit` |
@@ -245,6 +243,29 @@ account is added once on the project screen ("+ Agent on another computer": a na
 account). Commander searches the project's repository for the issues that account takes part in
 (`involves:`), shows a card with its last message, and opens the latest issue's conversation
 read-only in the big area. Replies go on GitHub. It uses the project's GitHub account (Accounts).
+
+## Start and Restart for orch, tl and other existing sessions
+
+Commander remembers every Claude Code session it has seen in a project's sources
+(`settings/direct-native.json`: source, tmux name, folder), so a session that stopped stays on the
+project screen as **Stopped** with a **Start** button, and a running one has **Restart** (asked once
+more before it acts). Only on the owner's press; Commander never starts or restarts one by itself.
+
+- Start: `tmux new-session -d -s NAME -c FOLDER <line>` in the same tmux server (same container and
+  user). Restart: `tmux respawn-pane -k -t =NAME: -c FOLDER <line>`, so the tmux session and the
+  terminals attached to it stay.
+- The line is fixed: `PATH="$HOME/.local/bin:$PATH"; claude --resume <id>; exec "${SHELL:-/bin/sh}"`,
+  with `CLAUDE_CONFIG_DIR="$HOME/.claude-x"` before `claude` when the conversation lives in another
+  config folder. A shell follows, so the session stays open after Claude Code exits.
+- `<id>` is the session's own conversation: a hidden window (`achan-sid`) finds the Claude Code
+  process of the pane and reads its `~/.claude*/sessions/<pid>.json` (Claude Code's own file), every
+  15 minutes and right before a restart. Without an id, `claude --continue` (the folder's latest
+  conversation), or a new conversation when another remembered session shares the folder, since
+  `--continue` could pick that one's conversation. The screen says which.
+- The folder's own settings (`.claude/settings.json`, hooks, sandbox, agents) load as before. A
+  wrapper the session was started with before (`pi-claude`, ...) is not used: Commander runs `claude`.
+- Through the docker helper only these exact lines are accepted (`docker-access.sh --refresh` after
+  the update).
 
 ## The conversation view (chat and screen tabs)
 

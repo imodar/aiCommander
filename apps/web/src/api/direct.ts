@@ -82,6 +82,9 @@ export const directApi = {
   connect: (projectId: string, body: { source: string; session: string; name: string }) =>
     request<ChannelConnect>(`/api/direct/projects/${seg(projectId)}/channel`, { method: "POST", body }).then((r) => r.data),
   disconnect: (id: string) => request<void>(`/api/direct/channel/${seg(id)}`, { method: "DELETE" }),
+  startNative: (projectId: string, body: { source: string; session: string }) =>
+    request<{ restarted: boolean; resumes: "own" | "latest" | "new" }>(`/api/direct/projects/${seg(projectId)}/native/start`, { method: "POST", body }).then((r) => r.data),
+  forgetNative: (projectId: string, body: { source: string; session: string }) => request<void>(`/api/direct/projects/${seg(projectId)}/native/forget`, { method: "POST", body }),
   streamUrl: (id: string) => `/api/direct/attach/${seg(id)}/stream`,
 };
 
@@ -107,6 +110,8 @@ export interface LiveSession {
   createdAt: string | null;
   preview: string[] | null;
   direct?: TmuxSessionView["direct"];
+  /** A Claude Code session Commander remembers but did not start (orch, tl): Start or Restart it from here. */
+  native?: { resumes: "own" | "latest" | "new"; startedAt?: string };
   channel: ChannelState;
 }
 

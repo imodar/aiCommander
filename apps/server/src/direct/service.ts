@@ -16,8 +16,13 @@ import {
   attachArgv,
   COMMANDER_SOCKET,
   COMMANDER_SOURCE_ID,
+  CONFIG_SUFFIX,
   listArgv,
   NAME,
+  NATIVE_ID,
+  runCommand,
+  SID_OPTION,
+  sidCommand,
   noServer,
   parseList,
   sq,
@@ -40,6 +45,7 @@ import {
 const SOURCES_FILE = ["settings", "direct-sources.json"];
 const SESSIONS_FILE = ["settings", "direct-sessions.json"];
 const LOG_FILE = ["system", "direct", "input.jsonl"];
+const NATIVE_FILE = ["settings", "direct-native.json"];
 
 const SourcesFile = z.strictObject({ schemaVersion: z.literal(1), sources: z.array(TmuxSource).max(20) });
 
@@ -58,6 +64,27 @@ export const DirectSession = z.strictObject({
 });
 export type DirectSession = z.infer<typeof DirectSession>;
 const SessionsFile = z.strictObject({ schemaVersion: z.literal(1), sessions: z.array(DirectSession).max(200) });
+
+/**
+ * A Claude Code session Commander did not start (orch, tl, ...), remembered once seen, so the owner
+ * can start it again from the project screen after it stopped, in its folder, continuing its own
+ * conversation (Claude Code's session id, read from its ~/.claude*\/sessions/<pid>.json).
+ */
+export const NativeRecord = z.strictObject({
+  projectId: z.string().max(80),
+  source: z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/),
+  name: z.string().regex(NAME),
+  path: z.string().regex(/^\/[A-Za-z0-9._\/@+-]{0,500}$/),
+  resumeId: z.string().regex(NATIVE_ID).nullable(),
+  config: z.string().regex(CONFIG_SUFFIX).nullable(),
+  idAt: z.string().nullable(),
+  seenAt: z.string(),
+  /** Last started or restarted from Commander. */
+  startedAt: z.string().optional(),
+});
+export type NativeRecord = z.infer<typeof NativeRecord>;
+const NativeFile = z.strictObject({ schemaVersion: z.literal(1), sessions: z.array(NativeRecord).max(100) });
+const SID_TTL_MS = 15 * 60_000;
 
 const InputRecord = z.strictObject({
   schemaVersion: z.literal(1),
@@ -141,6 +168,8 @@ export interface LiveSession {
   /** Last lines of the pane, plain text (null = could not be read). */
   preview: string[] | null;
   direct?: DirectSessionView;
+  /** A Claude Code session Commander remembers (not one it started): it can be started or restarted from the project screen. */
+  native?: { resumes: "own" | "latest" | "new"; startedAt?: string };
 }
 
 /** What a Claude Code pane shows right now, from its last lines. Pure, for tests. */
@@ -231,6 +260,8 @@ const STREAM_WAIT_MS = 20_000;
 export class DirectService {
   private sources: TmuxSource[] = [];
   private sessions: DirectSession[] = [];
+  private natives: NativeRecord[] = [];
+  private readonly sidLookups = new Set<string>();
   private readonly bridges = new Map<string, Bridge>();
   private readonly starting = new Map<string, Promise<void>>();
   private readonly delivering = new Map<string, Promise<void>>();
@@ -262,6 +293,7 @@ export class DirectService {
     const s = new DirectService(deps);
     s.sources = (await deps.store.files.readJson(SOURCES_FILE, SourcesFile))?.sources ?? [];
     s.sessions = (await deps.store.files.readJson(SESSIONS_FILE, SessionsFile))?.sessions ?? [];
+    s.natives = (await deps.store.files.readJson(NATIVE_FILE, NativeFile).catch(() => null))?.sessions ?? [];
     return s;
   }
 
@@ -598,6 +630,7 @@ export class DirectService {
       }
     };
     await Promise.all(Array.from({ length: Math.min(6, rows.length) }, worker));
+    await this.rememberNatives(projectId, rows, v.sources);
     // One root command for everything Commander cannot reach yet (each container once).
     const fixes = [...new Set(v.sources.filter((x) => x.state === "error" && x.setup).map((x) => x.setup!))];
     const fix = fixes.length ? { command: fixes.join(" && "), sources: v.sources.filter((x) => x.state === "error" && x.setup).map((x) => x.label) } : null;
@@ -723,6 +756,143 @@ export class DirectService {
     } finally {
       if (this.delivering.get(key) === run) this.delivering.delete(key);
     }
+  }
+
+  // ---- native sessions: start and restart on the owner's request -----------------
+
+  private nativeResumes(rec: NativeRecord): "own" | "latest" | "new" {
+    if (rec.resumeId) return "own";
+    // --continue takes the folder's latest conversation, which may belong to another session there.
+    const shared = this.natives.some((o) => o !== rec && o.projectId === rec.projectId && o.path === rec.path);
+    return shared ? "new" : "latest";
+  }
+
+  /**
+   * Remembers every Claude Code session seen in the project's sources (Commander's own are kept
+   * elsewhere), looks up its conversation id now and then, and lists the remembered ones that are
+   * not running as stopped, so they can be started again.
+   */
+  private async rememberNatives(projectId: ProjectId, rows: LiveSession[], sources: SourceView[]): Promise<void> {
+    let changed = false;
+    const now = nowTimestamp();
+    for (const row of rows) {
+      if (row.direct || !row.claude || !row.running || row.source === COMMANDER_SOURCE_ID) continue;
+      if (!/^\/[A-Za-z0-9._\/@+-]{0,500}$/.test(row.path)) continue;
+      let rec = this.natives.find((r) => r.projectId === projectId && r.source === row.source && r.name === row.name);
+      if (!rec) {
+        if (this.natives.length >= 100) continue;
+        rec = { projectId, source: row.source, name: row.name, path: row.path, resumeId: null, config: null, idAt: null, seenAt: now };
+        this.natives.push(rec);
+        changed = true;
+      } else if (rec.path !== row.path) {
+        rec.path = row.path;
+        changed = true;
+      }
+      rec.seenAt = now;
+      row.native = { resumes: this.nativeResumes(rec), ...(rec.startedAt ? { startedAt: rec.startedAt } : {}) };
+      if (!rec.idAt || Date.now() - Date.parse(rec.idAt) > SID_TTL_MS) void this.lookupSid(rec).catch(() => {});
+    }
+    const ok = new Map(sources.filter((x) => x.state === "ok").map((x) => [x.id, x]));
+    for (const rec of this.natives) {
+      if (rec.projectId !== projectId || !ok.has(rec.source)) continue;
+      if (rows.some((r) => r.source === rec.source && r.name === rec.name)) continue;
+      const src = ok.get(rec.source)!;
+      rows.push({
+        source: rec.source,
+        sourceLabel: src.label,
+        sourceKind: src.kind,
+        name: rec.name,
+        title: rec.name,
+        claude: true,
+        command: "",
+        path: rec.path,
+        running: false,
+        state: "stopped",
+        attachedClients: 0,
+        createdAt: null,
+        preview: null,
+        native: { resumes: this.nativeResumes(rec), ...(rec.startedAt ? { startedAt: rec.startedAt } : {}) },
+      });
+    }
+    if (changed) await this.saveNatives().catch(() => {});
+  }
+
+  private async saveNatives(): Promise<void> {
+    const v = NativeFile.parse({ schemaVersion: 1, sessions: this.natives });
+    await this.deps.store.files.mutex.run("settings:direct-native", () => this.deps.store.files.writeJson(NATIVE_FILE, NativeFile, v));
+  }
+
+  /**
+   * Which Claude Code conversation runs in the session now (sidCommand, in a hidden window of its
+   * own tmux server). Keeps the last one found when Claude Code is not running there.
+   */
+  private async lookupSid(rec: NativeRecord): Promise<void> {
+    const src = this.sourceById(rec.source);
+    const key = `${rec.projectId}|${rec.source}|${rec.name}`;
+    if (!src || this.sidLookups.has(key)) return;
+    this.sidLookups.add(key);
+    // A session option of its own, so no lock with the other hidden windows is needed.
+    try {
+      const t = `=${rec.name}:`;
+      await this.run(tmuxArgv(src, this.bin, ["set-option", "-u", "-t", t, SID_OPTION]));
+      const r = await this.run(tmuxArgv(src, this.bin, ["new-window", "-d", "-n", "achan-sid", "-t", t, sidCommand(rec.name)]));
+      if (r.code !== 0) return;
+      for (let i = 0; i < 20; i++) {
+        await new Promise((res) => setTimeout(res, 250));
+        const o = await this.run(tmuxArgv(src, this.bin, ["show-options", "-v", "-t", t, SID_OPTION]));
+        const v = o.code === 0 ? o.stdout.trim() : "";
+        if (!v) continue;
+        const [id = "", config = ""] = v.split(" ");
+        if (NATIVE_ID.test(id) && CONFIG_SUFFIX.test(config)) {
+          rec.resumeId = id;
+          rec.config = config;
+        }
+        rec.idAt = nowTimestamp();
+        await this.saveNatives().catch(() => {});
+        return;
+      }
+    } finally {
+      this.sidLookups.delete(key);
+    }
+  }
+
+  /**
+   * Starts a remembered Claude Code session again (the owner pressed Start or Restart): in its tmux
+   * server, under its name, in its folder, continuing its own conversation where Commander knows it.
+   * A running one is restarted in place (tmux respawn-pane: attached terminals stay attached).
+   */
+  async startNative(projectId: ProjectId, source: string, name: string): Promise<{ restarted: boolean; resumes: "own" | "latest" | "new" }> {
+    if (this.deps.paused()) throw new HttpError(423, "unavailable", "AI actions are paused (Backup & Recovery). Resume them to start a session.", true);
+    const rec = this.natives.find((r) => r.projectId === projectId && r.source === source && r.name === name);
+    if (!rec) throw new HttpError(404, "not_found", "Commander has not seen a Claude Code session by that name in this project");
+    const src = this.hasSource(source, projectId) ? this.sourceById(source) : null;
+    if (!src) throw new HttpError(409, "conflict", "that session's source is not reachable now; open the project screen again");
+    const list = await this.tmuxSessions(src);
+    if ("error" in list) throw new HttpError(502, "unavailable", `could not reach that session's tmux: ${list.error}`);
+    const running = list.sessions.some((t) => t.name === name);
+    if (running) {
+      // The conversation may have changed since the last look (/clear starts a new one).
+      this.sidLookups.delete(`${projectId}|${source}|${name}`);
+      await this.lookupSid(rec).catch(() => {});
+    }
+    const resumes = this.nativeResumes(rec);
+    const cmd = runCommand(resumes === "own" ? { id: rec.resumeId!, config: rec.config ?? ".claude" } : resumes === "latest" ? "continue" : "new");
+    const r = await this.run(
+      tmuxArgv(src, this.bin, running ? ["respawn-pane", "-k", "-t", `=${name}:`, "-c", rec.path, cmd] : ["new-session", "-d", "-s", name, "-c", rec.path, cmd]),
+    );
+    if (r.code !== 0) throw new HttpError(502, "unavailable", `tmux could not start ${name}: ${r.stderr.trim().split("\n").slice(-1)[0]?.slice(0, 300) || `exit ${r.code}`}`);
+    rec.seenAt = nowTimestamp();
+    rec.startedAt = rec.seenAt;
+    rec.idAt = null; // look again once it runs
+    await this.saveNatives().catch(() => {});
+    return { restarted: running, resumes };
+  }
+
+  /** Forgets a remembered session (it no longer shows as stopped). */
+  async forgetNative(projectId: ProjectId, source: string, name: string): Promise<void> {
+    const before = this.natives.length;
+    this.natives = this.natives.filter((r) => !(r.projectId === projectId && r.source === source && r.name === name));
+    if (this.natives.length !== before) await this.saveNatives();
   }
 
   /** Local branches of the project's work folder, newest first (read-only git). */
