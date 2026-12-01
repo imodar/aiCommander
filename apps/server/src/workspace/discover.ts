@@ -175,14 +175,17 @@ export class ProjectDiscovery {
    * project whose last import came from its current work location; nothing is written in the folder.
    * Returns null when nothing changed or the folder could not be read completely.
    */
-  async sync(project: Project, actor: ActorRef): Promise<(ImportFromWorkspaceResult & { added: string[]; changed: string[]; removed: string[] }) | null> {
+  async sync(project: Project, actor: ActorRef, force = false): Promise<(ImportFromWorkspaceResult & { added: string[]; changed: string[]; removed: string[] }) | null> {
     const last = await this.brain.getIndex(project.id).catch(() => null);
     const w = await this.workspace.get(project.id);
-    if (!last || !w || w.location.kind === "none" || last.source.uri !== locationUri(w.location)) return null;
+    if (!w || w.location.kind === "none") return null;
+    // Automatic runs only follow an import made from this same folder; the owner's Re-import always reads it.
+    const same = !!last && last.source.uri === locationUri(w.location);
+    if (!force && !same) return null;
     const found = await this.scan(project.id);
     if (found.state !== "ok" || found.truncated) return null;
-    const before = new Map(last.documents.map((d) => [d.path, d.sourceSha256]));
-    const seen = new Set([...before.keys(), ...last.skipped.map((x) => x.path)]);
+    const before = new Map(same ? last!.documents.map((d) => [d.path, d.sourceSha256]) : []);
+    const seen = new Set([...before.keys(), ...(same ? last!.skipped.map((x) => x.path) : [])]);
     const present = new Set(found.found.map((f) => f.path));
     // What was imported and is still there, plus steering files that are new since the last import.
     const wanted = found.found.filter((f) => before.has(f.path) || (f.suggested && !seen.has(f.path))).map((f) => f.path);
@@ -200,7 +203,7 @@ export class ProjectDiscovery {
         if (sums[i] !== before.get(p)) changed.push(p);
       });
     }
-    if (!added.length && !changed.length && !removed.length) return null;
+    if (!force && !added.length && !changed.length && !removed.length) return null;
     const result = await this.import(project, wanted, actor);
     return { ...result, added, changed, removed };
   }

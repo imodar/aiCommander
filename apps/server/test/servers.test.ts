@@ -363,6 +363,10 @@ describe("what is already in the project's folder", () => {
     // An archived copy the owner never ticked is not added; with nothing new, nothing is imported again.
     expect(index!.documents.some((d) => d.path === "archive/old/CLAUDE.md")).toBe(false);
     expect(await discovery.sync(project, actor)).toBeNull();
+    // The Brain page's Re-import works for a project that has a work folder and no import source.
+    const re = await s.app.inject({ method: "POST", url: `/api/projects/${p.id}/brain/import`, headers: b.headers(), payload: {} });
+    expect(re.statusCode).toBe(201);
+    expect(re.json().documents.map((d: { path: string }) => d.path)).toContain(".claude/agents/architect.md");
   });
 
   it.runIf(process.getuid?.() === 0)("reads a checkout owned by another user without running its filters, and offers no pull", async () => {

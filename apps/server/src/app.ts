@@ -57,7 +57,7 @@ import { ChannelService, type RosterEntry } from "./channel/service";
 import { listProjectAgents } from "./agents/project-agents";
 import { mkdir, writeFile } from "node:fs/promises";
 import { cliCommand } from "./runtimes/registry";
-import type { AccountId, ProjectId as ProjectIdT } from "@aicommander/contracts";
+import type { AccountId, ActorRef, BrainIndex, Project, ProjectId as ProjectIdT } from "@aicommander/contracts";
 
 declare module "fastify" {
   interface FastifyRequest {
@@ -102,6 +102,8 @@ export interface AppContext {
   bus: ChangeBus;
   feed: ProjectFeed;
   brain: BrainService;
+  /** Re-reads the project's steering files from its work location (projects without an import source). */
+  brainFromWorkspace?: (project: Project, actor: ActorRef) => Promise<BrainIndex | null | undefined>;
   sessions: SessionStore;
   sseHeartbeatMs: number;
   /** Advisor relay, or null when no advisor runtimes are configured. */
@@ -651,6 +653,12 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
   registerSteering(app, ctx);
   registerWorkspace(app, ctx);
   const discovery = new ProjectDiscovery(workspace, ctx.brain);
+  // A project set up from its work folder has no import source of its own: Re-import reads that folder.
+  ctx.brainFromWorkspace = async (project, actor) => {
+    const w = await workspace.get(project.id);
+    if (!w || w.location.kind === "none") return undefined;
+    return (await discovery.sync(project, actor, true)) ? ctx.brain.getIndex(project.id) : null;
+  };
   registerServers(app, ctx, {
     ssh: sshServers,
     browser: new FolderBrowser(workspace, sshServers, config.remoteBrowseRoots ?? ["~", "/srv", "/var/www", "/opt"]),
