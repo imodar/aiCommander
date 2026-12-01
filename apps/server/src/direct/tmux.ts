@@ -159,3 +159,44 @@ export function helperSetupFor(src: Source, script: string): string | null {
 export function sq(s: string): string {
   return `'${s.replace(/'/g, `'\\''`)}'`;
 }
+
+/*
+ * Start or restart a native Claude Code session (one Commander did not start, such as orch or tl
+ * in a container) on the owner's request. Two fixed shell lines, identical in
+ * deploy/account/docker-helper.py, which accepts nothing else for these commands.
+ */
+
+/** A Claude Code session id, and the config folder under $HOME where it was found (".claude" or ".claude-x"). */
+export const NATIVE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+export const CONFIG_SUFFIX = /^\.claude[A-Za-z0-9._-]{0,40}$/;
+export const SID_OPTION = "@achan-sid";
+
+/**
+ * Run in a hidden window of the session's own tmux server: finds the Claude Code process in the
+ * session's active pane (the pane's process or one of its children) through Claude Code's own
+ * ~/.claude*\/sessions/<pid>.json, and stores "<session id> <config folder>" (or "none") in the
+ * session's @achan-sid option. Reads only those small files; never types into the session.
+ */
+export function sidCommand(name: string): string {
+  if (!NAME.test(name)) throw new Error("invalid session name");
+  return [
+    `t=$(tmux display-message -p -t '=${name}:' '#{pane_pid}'); r=none`,
+    `for f in "$HOME"/.claude*/sessions/[0-9]*.json; do [ -f "$f" ] || continue; q=\${f##*/}; q=\${q%.json}; n=0; while [ -n "$q" ] && [ "$q" != 0 ] && [ $n -lt 8 ]; do if [ "$q" = "$t" ]; then s=$(sed -n 's/.*"sessionId": *"\\([0-9a-f-]\\{36\\}\\)".*/\\1/p' "$f" | head -n 1); c=\${f%/sessions/*}; [ -n "$s" ] && r="$s \${c##*/}"; break 2; fi; q=$(sed 's/.*) //' /proc/$q/stat 2>/dev/null | cut -d' ' -f2); n=$((n+1)); done; done`,
+    `tmux set-option -t '=${name}:' ${SID_OPTION} "$r"`,
+  ].join("; ");
+}
+
+/**
+ * What runs in the session's pane: Claude Code continuing that conversation (--resume ID, under the
+ * config folder it was found in), or the folder's latest one (--continue), or a new one. A shell
+ * follows, so the session stays open after Claude Code exits.
+ */
+export function runCommand(resume: { id: string; config: string } | "continue" | "new"): string {
+  let claude = "claude";
+  if (typeof resume === "object") {
+    if (!NATIVE_ID.test(resume.id) || !CONFIG_SUFFIX.test(resume.config)) throw new Error("invalid session id");
+    claude = `${resume.config === ".claude" ? "" : `CLAUDE_CONFIG_DIR="$HOME/${resume.config}" `}claude --resume ${resume.id}`;
+  } else if (resume === "continue") claude = "claude --continue";
+  // A window started from docker exec gets docker's default PATH: Claude Code's native installer uses ~/.local/bin.
+  return `PATH="$HOME/.local/bin:$PATH"; ${claude}; exec "\${SHELL:-/bin/sh}"`;
+}

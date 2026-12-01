@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { LIST_FORMAT, tmuxArgv } from "../src/direct/tmux";
+import { LIST_FORMAT, runCommand, sidCommand, tmuxArgv } from "../src/direct/tmux";
 import { IMPORT_COMMAND, MEMORY_COMMAND } from "../src/direct/service";
 import { createProject, login, startServer, type TestServer } from "./helpers";
 
@@ -178,6 +178,16 @@ describe.skipIf(!canRun)("docker helper: reaches tmux in an allowed container, r
     expect(await run(["lane1", "tmux", "set-option", "-gu", "@achan-mem"])).toMatchObject({ code: 0 });
     expect(await run(["lane1", "tmux", "set-option", "-g", "@achan-mem", "0"])).toMatchObject({ code: 126 });
     expect((await run(["lane1", "tmux", "capture-pane", "-p", "-J", "-t", "=orch:", "-S", "-20"])).out).toContain("orch-got[through the helper]");
+    // Start/Restart (owner's buttons): only the exact session-id line for that session, and the exact Claude Code start line.
+    expect(await run(["lane1", "tmux", "new-window", "-d", "-n", "achan-sid", "-t", "=orch:", sidCommand("orch")])).toMatchObject({ code: 0 });
+    expect(await run(["lane1", "tmux", "new-window", "-d", "-n", "achan-sid", "-t", "=orch:", sidCommand("tl")])).toMatchObject({ code: 126 });
+    expect(await run(["lane1", "tmux", "show-options", "-v", "-t", "=orch:", "@achan-sid"])).toMatchObject({ code: 0 });
+    expect(await run(["lane1", "tmux", "set-option", "-u", "-t", "=orch:", "@other"])).toMatchObject({ code: 126 });
+    const start = runCommand({ id: "0f0f0f0f-1111-2222-3333-444444444444", config: ".claude" });
+    expect(await run(["lane1", "tmux", "new-session", "-d", "-s", "tl", "-c", "/tmp", `${start}; id`])).toMatchObject({ code: 126 });
+    expect(await run(["lane1", "tmux", "respawn-pane", "-k", "-t", "=orch:", "-c", "/tmp", "sh"])).toMatchObject({ code: 126 });
+    expect(await run(["lane1", "tmux", "new-session", "-d", "-s", "tl", "-c", "/tmp", start])).toMatchObject({ code: 0 });
+    execFileSync("tmux", ["-L", lab, "kill-session", "-t", "=tl"]);
 
     // A source saved with sudo (before the helper existed) goes through the helper by itself, and
     // everything the helper refuses is fixed by one root command.

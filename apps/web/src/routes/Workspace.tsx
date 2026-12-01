@@ -734,8 +734,80 @@ function AgentCard({ s, selected, onPick, projectId, onChanged }: { s: LiveSessi
           </pre>
         )}
       </button>
+      {s.native && <NativeLine s={s} projectId={projectId} onChanged={onChanged} />}
       <ChannelLine s={s} projectId={projectId} onChanged={onChanged} />
     </li>
+  );
+}
+
+const resumesText = { own: "continuing its own conversation", latest: "continuing the latest conversation in its folder", new: "with a new conversation (another session shares its folder)" } as const;
+
+/** Start or Restart a Claude Code session Commander did not start (orch, tl): same name, same folder. */
+function NativeLine({ s, projectId, onChanged }: { s: LiveSession; projectId: string; onChanged: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [confirm, setConfirm] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const how = resumesText[s.native!.resumes];
+  const target = { source: s.source, session: s.name };
+  const start = () => {
+    setBusy(true);
+    setError(null);
+    setConfirm(false);
+    directApi.startNative(projectId, target).then(
+      (r) => {
+        setBusy(false);
+        setNote(`${r.restarted ? "Restarted" : "Started"} ${resumesText[r.resumes]}.`);
+        onChanged();
+      },
+      (e: unknown) => {
+        setBusy(false);
+        setError(e instanceof ApiRequestError ? e.message : String(e));
+      },
+    );
+  };
+  return (
+    <div className="px-gutter-sm pb-gutter-xs font-body text-body-sm text-on-surface-variant flex flex-col gap-1">
+      {!s.running ? (
+        <>
+          <span>Stopped. Start runs Claude Code again in {s.path}, {how}.</span>
+          <span className="flex flex-wrap gap-gutter-xs">
+            <Button variant="primary" className="py-0.5" disabled={busy} onClick={start}>
+              <Icon name="play_arrow" size={16} /> {busy ? "Starting…" : `Start ${s.name}`}
+            </Button>
+            <Button
+              className="py-0.5"
+              disabled={busy}
+              onClick={() => void directApi.forgetNative(projectId, target).then(onChanged, (e: unknown) => setError(e instanceof ApiRequestError ? e.message : String(e)))}
+            >
+              Remove from list
+            </Button>
+          </span>
+        </>
+      ) : confirm ? (
+        <>
+          <span>Restart {s.name}? What it is doing now stops, then Claude Code starts again {how}.</span>
+          <span className="flex flex-wrap gap-gutter-xs">
+            <Button variant="primary" className="py-0.5" disabled={busy} onClick={start}>
+              Yes, restart
+            </Button>
+            <Button className="py-0.5" disabled={busy} onClick={() => setConfirm(false)}>
+              Cancel
+            </Button>
+          </span>
+        </>
+      ) : (
+        <Button className="self-start py-0.5" disabled={busy} onClick={() => setConfirm(true)} title={`Stop ${s.name} and start Claude Code again, ${how}`}>
+          <Icon name="sync" size={16} /> {busy ? "Restarting…" : "Restart"}
+        </Button>
+      )}
+      {note && <span role="status">{note}</span>}
+      {error && (
+        <span role="alert" className="text-error">
+          {error}
+        </span>
+      )}
+    </div>
   );
 }
 

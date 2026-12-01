@@ -22,6 +22,7 @@ const Input = z.strictObject({
   message: z.string().max(64 * 1024).optional(),
 });
 const Resize = z.strictObject({ cols: z.number().int().min(10).max(1000), rows: z.number().int().min(2).max(500) });
+const NativeTarget = z.strictObject({ source: z.string().min(1).max(40), session: z.string().min(1).max(64) });
 const Start = z.strictObject({ accountId: z.string().max(80).nullable().default(null), title: z.string().max(120).optional() });
 const Sources = z.strictObject({ sources: z.array(TmuxSource).max(20) });
 const Connect = z.strictObject({ source: z.string().min(1).max(40), session: z.string().min(1).max(64), name: z.string().min(1).max(40) });
@@ -103,7 +104,7 @@ export function registerDirect(
           memory = "failed";
           memoryReason = mc.reason;
         }
-        if (memory !== "commander" && s.claude && s.path && !direct.paused() && !(mc && (!mc.reason || Date.now() - mc.at < RETRY_MS))) {
+        if (memory !== "commander" && s.running && s.claude && s.path && !direct.paused() && !(mc && (!mc.reason || Date.now() - mc.at < RETRY_MS))) {
           connecting.set(mk, { at: Date.now() });
           void (async () => {
             // First keep what it remembered so far in Commander, then turn its own auto-memory off.
@@ -128,9 +129,12 @@ export function registerDirect(
             .catch((e: unknown) => connecting.set(mk, { at: Date.now(), reason: e instanceof Error ? e.message : String(e) }));
         }
         const changedAt = [m.createdAt, m.memoryOffAt ?? ""].sort().at(-1)!;
-        channel = { state: "connected", name: m.name, restartNeeded: s.sourceKind !== "commander" && !!s.createdAt && changedAt > s.createdAt, memory, ...(memoryReason ? { memoryReason } : {}) };
+        // Started again from Commander (respawn keeps the tmux session's own creation time).
+        const startedAt = [s.createdAt ?? "", s.native?.startedAt ?? ""].sort().at(-1)!;
+        channel = { state: "connected", name: m.name, restartNeeded: s.running && s.sourceKind !== "commander" && !!startedAt && changedAt > startedAt, memory, ...(memoryReason ? { memoryReason } : {}) };
       }
       else if (s.sourceKind === "commander") channel = { state: "at-next-start" };
+      else if (!s.running) channel = { state: "manual", reason: "It is not running. Start it and it connects by itself.", button: false };
       else if (!s.claude) channel = { state: "manual", reason: "Not a Claude Code session.", button: false };
       else {
         const c = connecting.get(key);
@@ -199,6 +203,29 @@ export function registerDirect(
     const rec = await direct.start(pid, body);
     await audit(req, "direct.session_started", `${rec.title} (${rec.name}) in ${rec.workdir}`, pid);
     return reply.status(201).send(rec);
+  });
+
+  /**
+   * Starts a Claude Code session Commander remembers but did not start (orch, tl, ...) again, or
+   * restarts it when it runs: same name, same folder, continuing its own conversation.
+   */
+  app.post("/api/direct/projects/:pid/native/start", async (req) => {
+    owner(req);
+    const pid = await project(req);
+    const body = NativeTarget.parse(req.body ?? {});
+    const r = await direct.startNative(pid, body.source, body.session);
+    const how = r.resumes === "own" ? "continuing its own conversation" : r.resumes === "latest" ? "continuing the folder's latest conversation" : "with a new conversation";
+    await audit(req, "direct.session_started", `${body.source}/${body.session} ${r.restarted ? "restarted" : "started"} ${how}`, pid);
+    return r;
+  });
+
+  /** Stops listing a remembered session that is not running. */
+  app.post("/api/direct/projects/:pid/native/forget", async (req, reply) => {
+    owner(req);
+    const pid = await project(req);
+    const body = NativeTarget.parse(req.body ?? {});
+    await direct.forgetNative(pid, body.source, body.session);
+    return reply.status(204).send();
   });
 
   app.delete("/api/direct/sessions/:id", async (req, reply) => {
