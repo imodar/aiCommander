@@ -135,6 +135,7 @@ export function registerDirect(
       }
       else if (s.sourceKind === "commander") channel = { state: "at-next-start" };
       else if (!s.running) channel = { state: "manual", reason: "It is not running. Start it and it connects by itself.", button: false };
+      else if (s.name.startsWith("signin-")) channel = { state: "manual", reason: "Signs a Claude account in. When it shows Claude Code's prompt, the account is ready: type /exit.", button: false };
       else if (!s.claude) channel = { state: "manual", reason: "Not a Claude Code session.", button: false };
       else {
         const c = connecting.get(key);
@@ -157,7 +158,7 @@ export function registerDirect(
             const taken = new Set(ch.channel.list(pid).map((x) => x.name));
             const name = !taken.has(s.name) ? s.name : `${s.name}-${s.source}`.slice(0, 40);
             const r = await ch.channel.connect({ projectId: pid, name, source: s.source, session: s.name });
-            const done = await direct.installChannel(s.source, s.name, s.path, url, r.token);
+            const done = await direct.installChannel(s.source, s.name, s.path, url, r.token, direct.nativeConfig(pid, s.source, s.name));
             if (!done.ok) {
               await ch.channel.disconnect(r.member.id).catch(() => {});
               connecting.set(key, { at: Date.now(), reason: `Could not connect it by itself: ${done.reason}` });
@@ -217,6 +218,47 @@ export function registerDirect(
     const how = r.resumes === "own" ? "continuing its own conversation" : r.resumes === "latest" ? "continuing the folder's latest conversation" : "with a new conversation";
     await audit(req, "direct.session_started", `${body.source}/${body.session} ${r.restarted ? "restarted" : "started"} ${how}`, pid);
     return r;
+  });
+
+  /** The Claude accounts signed in where a source's sessions run (config folders in that user's $HOME). */
+  app.get("/api/direct/projects/:pid/native/accounts", async (req) => {
+    owner(req);
+    const pid = await project(req);
+    const q = req.query as { source?: unknown; fresh?: unknown };
+    if (typeof q.source !== "string") throw new HttpError(400, "invalid_input", "source is required");
+    return { accounts: await direct.accounts(pid, q.source, q.fresh === "1") };
+  });
+
+  /** Opens a session there in which the owner signs another Claude account in, once. */
+  app.post("/api/direct/projects/:pid/native/signin", async (req, reply) => {
+    owner(req);
+    const pid = await project(req);
+    const body = z.strictObject({ source: z.string().min(1).max(40), account: z.string().min(1).max(20) }).parse(req.body ?? {});
+    const r = await direct.signin(pid, body.source, body.account);
+    await audit(req, "direct.session_started", `${body.source}/${r.session}: sign-in for account folder ${r.config}`, pid);
+    return reply.status(201).send(r);
+  });
+
+  /**
+   * Moves orch, tl, ... to another signed-in account, continuing the same conversation. Its agent
+   * channel moves with it (a new token, added to that account's settings before it restarts).
+   */
+  app.post("/api/direct/projects/:pid/native/switch", async (req) => {
+    owner(req);
+    const pid = await project(req);
+    const body = z.strictObject({ source: z.string().min(1).max(40), session: z.string().min(1).max(64), account: z.string().min(1).max(60) }).parse(req.body ?? {});
+    let channel: string | null = null;
+    const r = await direct.switchAccount(pid, body.source, body.session, body.account, async (rec) => {
+      const m = ch.channel.list(pid).find((x) => x.source === body.source && x.session === body.session);
+      const info = direct.sourceInfo(body.source);
+      const url = info?.kind === "docker" ? publicUrl : localUrl;
+      if (!m || !url) return;
+      const c = await ch.channel.connect({ projectId: pid, name: m.name, source: body.source, session: body.session });
+      const done = await direct.installChannel(body.source, body.session, rec.path, url, c.token, rec.config ?? ".claude");
+      channel = done.ok ? null : done.reason;
+    });
+    await audit(req, "direct.session_started", `${body.source}/${body.session} moved from account folder ${r.from} to ${r.to}, same conversation`, pid);
+    return { ...r, ...(channel ? { channelProblem: channel } : {}) };
   });
 
   /** Stops listing a remembered session that is not running. */

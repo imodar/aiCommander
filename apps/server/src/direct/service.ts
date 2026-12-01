@@ -15,8 +15,13 @@ import { HttpError } from "../http/errors";
 import {
   attachArgv,
   COMMANDER_SOCKET,
+  ACCOUNT_SLUG,
+  ACCOUNTS_BUFFER,
+  ACCOUNTS_COMMAND,
   COMMANDER_SOURCE_ID,
   CONFIG_SUFFIX,
+  parseAccounts,
+  SIGNIN_PREFIX,
   listArgv,
   NAME,
   NATIVE_ID,
@@ -169,7 +174,7 @@ export interface LiveSession {
   preview: string[] | null;
   direct?: DirectSessionView;
   /** A Claude Code session Commander remembers (not one it started): it can be started or restarted from the project screen. */
-  native?: { resumes: "own" | "latest" | "new"; startedAt?: string };
+  native?: { resumes: "own" | "latest" | "new"; startedAt?: string; account: string | null };
 }
 
 /** What a Claude Code pane shows right now, from its last lines. Pure, for tests. */
@@ -642,7 +647,8 @@ export class DirectService {
    * a background window runs `claude mcp add` (local scope, the session's folder) as the session's
    * own user, then closes. Nothing is typed into the session itself. Tools load at its next start.
    */
-  async installChannel(source: string, session: string, folder: string, url: string, token: string): Promise<{ ok: true } | { ok: false; reason: string }> {
+  async installChannel(source: string, session: string, folder: string, url: string, token: string, config = ".claude"): Promise<{ ok: true } | { ok: false; reason: string }> {
+    if (!CONFIG_SUFFIX.test(config)) return { ok: false, reason: "invalid account folder" };
     const src = this.sourceById(source);
     if (!src || source === COMMANDER_SOURCE_ID) return { ok: false, reason: "not a session source" };
     if (!NAME.test(session)) return { ok: false, reason: "invalid session name" };
@@ -655,7 +661,9 @@ export class DirectService {
       await this.run(tmuxArgv(src, this.bin, ["set-option", "-gu", "@achan-ok"]));
       const claude = this.deps.binaries?.sessionClaude ?? "claude";
       // A window started from docker exec gets docker's default PATH: Claude Code's native installer uses ~/.local/bin.
-      const cmd = `PATH="$HOME/.local/bin:$PATH"; ${claude} mcp remove --scope local commander >/dev/null 2>&1; ${claude} mcp add --scope local --transport http commander ${url} --header 'Authorization: Bearer ${token}' >/dev/null 2>&1; tmux set-option -g @achan-ok $?`;
+      // The session's account (config folder): local scope lives in that folder's .claude.json.
+      const env = config === ".claude" ? "" : `export CLAUDE_CONFIG_DIR="$HOME/${config}"; `;
+      const cmd = `PATH="$HOME/.local/bin:$PATH"; ${env}${claude} mcp remove --scope local commander >/dev/null 2>&1; ${claude} mcp add --scope local --transport http commander ${url} --header 'Authorization: Bearer ${token}' >/dev/null 2>&1; tmux set-option -g @achan-ok $?`;
       const r = await this.run(tmuxArgv(src, this.bin, ["new-window", "-d", "-n", "achan-connect", "-c", folder, "-t", `=${session}:`, cmd]));
       if (r.code !== 0) throw new Error(r.stderr.trim().split("\n").slice(-1)[0]?.slice(0, 200) || `exit ${r.code}`);
       for (let i = 0; i < 40; i++) {
@@ -776,7 +784,7 @@ export class DirectService {
     let changed = false;
     const now = nowTimestamp();
     for (const row of rows) {
-      if (row.direct || !row.claude || !row.running || row.source === COMMANDER_SOURCE_ID) continue;
+      if (row.direct || !row.claude || !row.running || row.source === COMMANDER_SOURCE_ID || row.name.startsWith(SIGNIN_PREFIX)) continue;
       if (!/^\/[A-Za-z0-9._\/@+-]{0,500}$/.test(row.path)) continue;
       let rec = this.natives.find((r) => r.projectId === projectId && r.source === row.source && r.name === row.name);
       if (!rec) {
@@ -789,7 +797,7 @@ export class DirectService {
         changed = true;
       }
       rec.seenAt = now;
-      row.native = { resumes: this.nativeResumes(rec), ...(rec.startedAt ? { startedAt: rec.startedAt } : {}) };
+      row.native = { resumes: this.nativeResumes(rec), account: rec.resumeId ? (rec.config ?? ".claude") : null, ...(rec.startedAt ? { startedAt: rec.startedAt } : {}) };
       if (!rec.idAt || Date.now() - Date.parse(rec.idAt) > SID_TTL_MS) void this.lookupSid(rec).catch(() => {});
     }
     const ok = new Map(sources.filter((x) => x.state === "ok").map((x) => [x.id, x]));
@@ -811,7 +819,7 @@ export class DirectService {
         attachedClients: 0,
         createdAt: null,
         preview: null,
-        native: { resumes: this.nativeResumes(rec), ...(rec.startedAt ? { startedAt: rec.startedAt } : {}) },
+        native: { resumes: this.nativeResumes(rec), account: rec.resumeId ? (rec.config ?? ".claude") : null, ...(rec.startedAt ? { startedAt: rec.startedAt } : {}) },
       });
     }
     if (changed) await this.saveNatives().catch(() => {});
@@ -876,7 +884,7 @@ export class DirectService {
       await this.lookupSid(rec).catch(() => {});
     }
     const resumes = this.nativeResumes(rec);
-    const cmd = runCommand(resumes === "own" ? { id: rec.resumeId!, config: rec.config ?? ".claude" } : resumes === "latest" ? "continue" : "new");
+    const cmd = runCommand(resumes === "own" ? { id: rec.resumeId!, config: rec.config ?? ".claude" } : resumes === "latest" ? "continue" : "new", rec.config ?? ".claude");
     const r = await this.run(
       tmuxArgv(src, this.bin, running ? ["respawn-pane", "-k", "-t", `=${name}:`, "-c", rec.path, cmd] : ["new-session", "-d", "-s", name, "-c", rec.path, cmd]),
     );
@@ -886,6 +894,127 @@ export class DirectService {
     rec.idAt = null; // look again once it runs
     await this.saveNatives().catch(() => {});
     return { restarted: running, resumes };
+  }
+
+  /** The remembered session's account folder (".claude" when not known), for the agent channel's connect line. */
+  nativeConfig(projectId: string, source: string, name: string): string {
+    return this.natives.find((r) => r.projectId === projectId && r.source === source && r.name === name)?.config ?? ".claude";
+  }
+
+  private readonly accountLists = new Map<string, { at: number; list: Array<{ config: string; signedIn: boolean; email: string | null }> }>();
+
+  /**
+   * The Claude accounts signed in for the user of a source's tmux server (a config folder each in its
+   * $HOME), read by a hidden window: folder names, whether a sign-in is there, and the account's email.
+   * Never reads the sign-in itself.
+   */
+  async accounts(projectId: ProjectId, source: string, fresh = false): Promise<Array<{ config: string; signedIn: boolean; email: string | null }>> {
+    if (source === COMMANDER_SOURCE_ID || !this.hasSource(source, projectId)) throw new HttpError(404, "not_found", "no such session source in this project");
+    const hit = this.accountLists.get(source);
+    if (hit && !fresh && Date.now() - hit.at < 30_000) return hit.list;
+    const src = this.sourceById(source)!;
+    const host = this.natives.find((r) => r.projectId === projectId && r.source === source);
+    const list = await this.tmuxSessions(src);
+    const anchor = "sessions" in list ? (list.sessions.find((t) => t.name === host?.name) ?? list.sessions[0]) : undefined;
+    if (!anchor) throw new HttpError(409, "conflict", "no tmux session runs there now to read the accounts from; start one first");
+    const key = `install:${source}`;
+    const prev = this.delivering.get(key) ?? Promise.resolve();
+    const run = prev.catch(() => {}).then(async () => {
+      await this.run(tmuxArgv(src, this.bin, ["set-option", "-gu", "@achan-acc"]));
+      const r = await this.run(tmuxArgv(src, this.bin, ["new-window", "-d", "-n", "achan-accounts", "-t", `=${anchor.name}:`, ACCOUNTS_COMMAND]));
+      if (r.code !== 0) throw new Error(r.stderr.trim().split("\n").slice(-1)[0]?.slice(0, 200) || `exit ${r.code}`);
+      for (let i = 0; i < 20; i++) {
+        await new Promise((res) => setTimeout(res, 250));
+        const o = await this.run(tmuxArgv(src, this.bin, ["show-options", "-gv", "@achan-acc"]));
+        const v = o.code === 0 ? o.stdout.trim() : "";
+        if (!v) continue;
+        if (v !== "0") throw new Error("could not list the accounts");
+        const b = await this.run(tmuxArgv(src, this.bin, ["show-buffer", "-b", ACCOUNTS_BUFFER]));
+        await this.run(tmuxArgv(src, this.bin, ["delete-buffer", "-b", ACCOUNTS_BUFFER]));
+        if (b.code !== 0) throw new Error("could not read the account list");
+        return parseAccounts(b.stdout);
+      }
+      throw new Error("listing the accounts did not finish within 5 seconds");
+    });
+    const done = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.delivering.set(key, done);
+    try {
+      const got = await run;
+      this.accountLists.set(source, { at: Date.now(), list: got });
+      return got;
+    } catch (e) {
+      throw new HttpError(502, "unavailable", e instanceof Error ? e.message : String(e));
+    } finally {
+      if (this.delivering.get(key) === done) this.delivering.delete(key);
+    }
+  }
+
+  /**
+   * Opens a session that signs another Claude account in, once, in its own config folder
+   * (~/.claude-<slug>): Claude Code's own sign-in, which the owner completes in that session's screen.
+   */
+  async signin(projectId: ProjectId, source: string, slug: string): Promise<{ session: string; config: string }> {
+    if (this.deps.paused()) throw new HttpError(423, "unavailable", "AI actions are paused (Backup & Recovery).", true);
+    if (!ACCOUNT_SLUG.test(slug)) throw new HttpError(400, "invalid_input", "account name: lowercase letters and digits (up to 20)");
+    if (source === COMMANDER_SOURCE_ID || !this.hasSource(source, projectId)) throw new HttpError(404, "not_found", "no such session source in this project");
+    const src = this.sourceById(source)!;
+    const folder = this.natives.find((r) => r.projectId === projectId && r.source === source)?.path;
+    if (!folder) throw new HttpError(409, "conflict", "Commander has not seen a Claude Code session there yet");
+    const session = `${SIGNIN_PREFIX}${slug}`;
+    const config = `.claude-${slug}`;
+    const list = await this.tmuxSessions(src);
+    if ("sessions" in list && list.sessions.some((t) => t.name === session)) return { session, config };
+    const r = await this.run(tmuxArgv(src, this.bin, ["new-session", "-d", "-s", session, "-c", folder, runCommand("signin", config)]));
+    if (r.code !== 0) throw new HttpError(502, "unavailable", `tmux could not open the sign-in: ${r.stderr.trim().split("\n").slice(-1)[0]?.slice(0, 300) || `exit ${r.code}`}`);
+    this.accountLists.delete(source);
+    return { session, config };
+  }
+
+  /**
+   * Moves a remembered session to another signed-in account: its conversation file is copied into that
+   * account's config folder, then Claude Code runs again there with --resume (restart in place, or
+   * start when stopped). `beforeRestart` runs first (the agent channel is added to that account).
+   */
+  async switchAccount(
+    projectId: ProjectId,
+    source: string,
+    name: string,
+    to: string,
+    beforeRestart?: (rec: NativeRecord) => Promise<void>,
+  ): Promise<{ restarted: boolean; from: string; to: string }> {
+    if (this.deps.paused()) throw new HttpError(423, "unavailable", "AI actions are paused (Backup & Recovery). Resume them to switch accounts.", true);
+    if (!CONFIG_SUFFIX.test(to)) throw new HttpError(400, "invalid_input", "invalid account");
+    const rec = this.natives.find((r) => r.projectId === projectId && r.source === source && r.name === name);
+    if (!rec) throw new HttpError(404, "not_found", "Commander has not seen a Claude Code session by that name in this project");
+    const src = this.hasSource(source, projectId) ? this.sourceById(source) : null;
+    if (!src) throw new HttpError(409, "conflict", "that session's source is not reachable now; open the project screen again");
+    const accounts = await this.accounts(projectId, source, true);
+    if (!accounts.some((a) => a.config === to && a.signedIn)) throw new HttpError(409, "conflict", "that account is not signed in there yet");
+    const list = await this.tmuxSessions(src);
+    if ("error" in list) throw new HttpError(502, "unavailable", `could not reach that session's tmux: ${list.error}`);
+    const running = list.sessions.some((t) => t.name === name);
+    if (running) {
+      this.sidLookups.delete(`${projectId}|${source}|${name}`);
+      await this.lookupSid(rec).catch(() => {});
+    }
+    if (!rec.resumeId) throw new HttpError(409, "conflict", "Commander does not know this session's conversation yet (it is found while the session runs); try again in a minute");
+    const from = rec.config ?? ".claude";
+    if (from === to) return { restarted: false, from, to };
+    if (running && beforeRestart) await beforeRestart({ ...rec, config: to });
+    const cmd = runCommand({ id: rec.resumeId, config: to, moveFrom: from });
+    const r = await this.run(
+      tmuxArgv(src, this.bin, running ? ["respawn-pane", "-k", "-t", `=${name}:`, "-c", rec.path, cmd] : ["new-session", "-d", "-s", name, "-c", rec.path, cmd]),
+    );
+    if (r.code !== 0) throw new HttpError(502, "unavailable", `tmux could not restart ${name}: ${r.stderr.trim().split("\n").slice(-1)[0]?.slice(0, 300) || `exit ${r.code}`}`);
+    rec.config = to;
+    rec.seenAt = nowTimestamp();
+    rec.startedAt = rec.seenAt;
+    rec.idAt = null;
+    await this.saveNatives().catch(() => {});
+    return { restarted: running, from, to };
   }
 
   /** Forgets a remembered session (it no longer shows as stopped). */

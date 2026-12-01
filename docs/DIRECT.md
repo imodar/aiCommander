@@ -267,6 +267,23 @@ more before it acts). Only on the owner's press; Commander never starts or resta
 - Through the docker helper only these exact lines are accepted (`docker-access.sh --refresh` after
   the update).
 
+### Switching orch or tl to another Claude account
+
+Each Claude account is a config folder in the container user's home (`~/.claude` is the default
+sign-in, `~/.claude-<name>` another). Under a remembered session, the card says which account it
+uses, and **Switch account** lists the accounts signed in there (folder, signed in or not, the
+account's email from its `.claude.json`; the sign-in itself is never read).
+
+- **Add an account**: give it a name; Commander opens a session `signin-<name>` that runs Claude Code
+  with `CLAUDE_CONFIG_DIR="$HOME/.claude-<name>"`. Open it and sign in with Claude Code's own steps
+  (official sign-in, nothing copied). Type `/exit` when it shows its prompt.
+- **Move a session**: its conversation file (`projects/<folder>/<id>.jsonl`, and its subagent folder)
+  is copied into the other account's folder, the agent channel is added to that account first (a new
+  token, local scope in its `.claude.json`), then Claude Code restarts there with `--resume <id>`.
+  Sign-in data is never copied between accounts.
+- API: `GET /api/direct/projects/:pid/native/accounts?source=`, `POST …/native/signin`
+  `{source, account}`, `POST …/native/switch` `{source, session, account}`.
+
 ## The conversation view (chat and screen tabs)
 
 On the project screen, an open Claude Code session shows two tabs: **Chat** (the default) and

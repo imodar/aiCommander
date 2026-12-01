@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { LIST_FORMAT, runCommand, sidCommand, tmuxArgv } from "../src/direct/tmux";
+import { ACCOUNTS_COMMAND, LIST_FORMAT, runCommand, sidCommand, tmuxArgv } from "../src/direct/tmux";
 import { IMPORT_COMMAND, MEMORY_COMMAND } from "../src/direct/service";
 import { createProject, login, startServer, type TestServer } from "./helpers";
 
@@ -188,6 +188,19 @@ describe.skipIf(!canRun)("docker helper: reaches tmux in an allowed container, r
     expect(await run(["lane1", "tmux", "respawn-pane", "-k", "-t", "=orch:", "-c", "/tmp", "sh"])).toMatchObject({ code: 126 });
     expect(await run(["lane1", "tmux", "new-session", "-d", "-s", "tl", "-c", "/tmp", start])).toMatchObject({ code: 0 });
     execFileSync("tmux", ["-L", lab, "kill-session", "-t", "=tl"]);
+    // Accounts: the fixed list line; a sign-in session only for its own account folder; switching copies only the conversation.
+    expect(await run(["lane1", "tmux", "new-window", "-d", "-n", "achan-accounts", "-t", "=orch:", ACCOUNTS_COMMAND])).toMatchObject({ code: 0 });
+    expect(await run(["lane1", "tmux", "new-window", "-d", "-n", "achan-accounts", "-t", "=orch:", `${ACCOUNTS_COMMAND}; id`])).toMatchObject({ code: 126 });
+    expect(await run(["lane1", "tmux", "new-session", "-d", "-s", "signin-c", "-c", "/tmp", runCommand("signin", ".claude-d")])).toMatchObject({ code: 126 });
+    expect(await run(["lane1", "tmux", "new-session", "-d", "-s", "signin-c", "-c", "/tmp", runCommand("signin", ".claude-c")])).toMatchObject({ code: 0 });
+    try {
+      execFileSync("tmux", ["-L", lab, "kill-session", "-t", "=signin-c"], { stdio: "ignore" });
+    } catch {
+      /* it may have ended by itself: this stand-in has no claude */
+    }
+    const moved = runCommand({ id: "0f0f0f0f-1111-2222-3333-444444444444", config: ".claude-b", moveFrom: ".claude" });
+    expect(await run(["lane1", "tmux", "respawn-pane", "-k", "-t", "=orch:", "-c", "/tmp", moved.replace("cp -p", "cp -pr")])).toMatchObject({ code: 126 });
+    expect(await run(["lane1", "tmux", "new-window", "-d", "-n", "achan-connect", "-c", "/tmp", "-t", "=orch:", connect("https://ai.example/agent-channel/mcp").replace("; claude mcp remove", '; export CLAUDE_CONFIG_DIR="$HOME/.claude-b"; claude mcp remove')])).toMatchObject({ code: 0 });
 
     // A source saved with sudo (before the helper existed) goes through the helper by itself, and
     // everything the helper refuses is fixed by one root command.
