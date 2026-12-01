@@ -55,18 +55,20 @@ MAX_FRAME = 1024 * 1024
 LIST_FORMAT = "\t".join(["#{session_name}", "#{session_attached}", "#{session_created}", "#{pane_current_command}", "#{pane_current_path}"])
 
 
-def connect_command(url, token):
-    """The one shell line Commander may run in a session's container: connect it to the agent channel."""
+def connect_command(url, token, config=".claude"):
+    """The one shell line Commander may run in a session's container: connect it to the agent channel
+    (in the session's account folder, where local scope is kept)."""
     return (
         'PATH="$HOME/.local/bin:$PATH"; '  # docker exec has docker's default PATH; the native installer puts claude in ~/.local/bin
-        "claude mcp remove --scope local commander >/dev/null 2>&1; "
+        + ("" if config == ".claude" else 'export CLAUDE_CONFIG_DIR="$HOME/%s"; ' % config)
+        + "claude mcp remove --scope local commander >/dev/null 2>&1; "
         "claude mcp add --scope local --transport http commander %s --header 'Authorization: Bearer %s' >/dev/null 2>&1; "
         "tmux set-option -g @achan-ok $?" % (url, token)
     )
 
 
 CONNECT = re.compile(
-    r"^PATH=\"\$HOME/\.local/bin:\$PATH\"; claude mcp remove --scope local commander >/dev/null 2>&1; claude mcp add --scope local --transport http commander (%s) --header 'Authorization: Bearer (%s)' >/dev/null 2>&1; tmux set-option -g @achan-ok \$\?$"
+    r"^PATH=\"\$HOME/\.local/bin:\$PATH\"; (?:export CLAUDE_CONFIG_DIR=\"\$HOME/(\.claude[A-Za-z0-9._-]{0,40})\"; )?claude mcp remove --scope local commander >/dev/null 2>&1; claude mcp add --scope local --transport http commander (%s) --header 'Authorization: Bearer (%s)' >/dev/null 2>&1; tmux set-option -g @achan-ok \$\?$"
     % (CHANNEL_URL, CHANNEL_TOKEN)
 )
 # Turns Claude Code's own auto-memory off in the session's folder (.claude/settings.local.json), so the
@@ -90,28 +92,56 @@ def sid_command(name):
     ])
 
 
-def run_command(resume_id=None, config=".claude", mode="new"):
-    """Claude Code continuing a conversation, then a shell. Exactly runCommand in apps/server/src/direct/tmux.ts."""
+def run_command(resume_id=None, config=".claude", mode="new", move_from=None):
+    """Claude Code continuing a conversation (optionally first copying its file from another account
+    folder), then a shell; "signin" ends with Claude Code. Exactly runCommand in apps/server/src/direct/tmux.ts."""
+    move = ""
     if resume_id:
-        claude = "%sclaude --resume %s" % ("" if config == ".claude" else 'CLAUDE_CONFIG_DIR="$HOME/%s" ' % config, resume_id)
+        claude = "claude --resume %s" % resume_id
+        if move_from is not None:
+            move = (
+                'for f in "$HOME/%(f)s"/projects/*/%(i)s.jsonl; do [ -f "$f" ] || continue; p=${f%%/*}; p=${p##*/}; '
+                'mkdir -p "$HOME/%(t)s/projects/$p" && cp -p "$f" "$HOME/%(t)s/projects/$p/"; '
+                '[ ! -d "${f%%.jsonl}" ] || cp -Rp "${f%%.jsonl}" "$HOME/%(t)s/projects/$p/"; done; '
+            ) % {"f": move_from, "i": resume_id, "t": config}
     else:
         claude = "claude --continue" if mode == "continue" else "claude"
-    return 'PATH="$HOME/.local/bin:$PATH"; %s; exec "${SHELL:-/bin/sh}"' % claude
+    env = "" if config == ".claude" else 'CLAUDE_CONFIG_DIR="$HOME/%s" ' % config
+    tail = "" if mode == "signin" else '; exec "${SHELL:-/bin/sh}"'
+    return 'PATH="$HOME/.local/bin:$PATH"; %s%s%s%s' % (move, env, claude, tail)
 
 
 RUN = re.compile(
-    r'^PATH="\$HOME/\.local/bin:\$PATH"; (?:CLAUDE_CONFIG_DIR="\$HOME/(%s)" )?claude(?: --resume (%s)| (--continue))?; exec "\$\{SHELL:-/bin/sh\}"$' % (CONFIG_SUFFIX, NATIVE_ID)
+    r'^PATH="\$HOME/\.local/bin:\$PATH"; '
+    r'(?:for f in "\$HOME/(%(c)s)"/projects/\*/(%(i)s)\.jsonl; do .*? done; )?'
+    r'(?:CLAUDE_CONFIG_DIR="\$HOME/(%(c)s)" )?claude(?: --resume (%(i)s)| (--continue))?(; exec "\$\{SHELL:-/bin/sh\}")?$'
+    % {"c": CONFIG_SUFFIX, "i": NATIVE_ID}
 )
 
 
-def run_ok(cmd):
-    """Only the exact start line Commander builds for a native session (start or restart on the owner's request)."""
+def run_ok(cmd, signin=None):
+    """Only the exact start line Commander builds for a native session. signin: the account folder a
+    sign-in session may use (its line ends with Claude Code, no shell)."""
     m = RUN.match(cmd)
     if not m:
         return False
-    if m.group(2):
-        return cmd == run_command(m.group(2), m.group(1) or ".claude")
-    return not m.group(1) and cmd == run_command(mode="continue" if m.group(3) else "new")
+    move_from, move_id, config, resume_id, cont, tail = m.groups()
+    config = config or ".claude"
+    if signin is not None:
+        return config == signin and not resume_id and not cont and not move_from and cmd == run_command(config=config, mode="signin")
+    if not tail:
+        return False
+    if resume_id:
+        if move_from is not None and (move_id != resume_id or move_from == config):
+            return False
+        return cmd == run_command(resume_id, config, move_from=move_from)
+    return not move_from and cmd == run_command(config=config, mode="continue" if cont else "new")
+
+
+ACCOUNTS_BUFFER = "achan-00000000acc0"
+# Lists the Claude account folders of the container user (name, signed in or not, email). Never reads
+# the sign-in itself. Exactly ACCOUNTS_COMMAND in apps/server/src/direct/tmux.ts.
+ACCOUNTS_COMMAND = 'o=$(mktemp) || exit 1; echo accounts > "$o"; for d in "$HOME"/.claude "$HOME"/.claude-*; do if [ -d "$d" ] && [ ! -L "$d" ]; then s=${d##*/}; j="$d/.claude.json"; [ "$s" = .claude ] && j="$HOME/.claude.json"; e=$(sed -n \'s/.*"emailAddress": *"\\([^" ]*\\)".*/\\1/p\' "$j" 2>/dev/null | head -n 1); c=0; [ -f "$d/.credentials.json" ] && c=1; echo "$s $c ${e:--}" >> "$o"; fi; done; tmux load-buffer -b achan-00000000acc0 "$o"; r=$?; rm -f "$o"; tmux set-option -g @achan-acc $r'
 
 
 TERM = "xterm-256color"
@@ -185,7 +215,7 @@ def tmux_command(args, channels=frozenset()):
         # Copy the session's existing memory into Commander's buffer: only this exact, fixed line.
         ok = len(rest) == 8 and rest[3] == "-c" and bool(WORKDIR.match(rest[4])) and rest[5] == "-t" and target(rest[6], True) and rest[7] == IMPORT_COMMAND
     elif cmd == "show-buffer":
-        ok = rest == ["-b", IMPORT_BUFFER]
+        ok = rest in (["-b", IMPORT_BUFFER], ["-b", ACCOUNTS_BUFFER])
     elif cmd == "new-window" and rest[:3] == ["-d", "-n", "achan-memory"]:
         # Auto-memory off in the session's folder: only this exact, fixed line, never free text.
         ok = len(rest) == 8 and rest[3] == "-c" and bool(WORKDIR.match(rest[4])) and rest[5] == "-t" and target(rest[6], True) and rest[7] == MEMORY_COMMAND
@@ -197,7 +227,16 @@ def tmux_command(args, channels=frozenset()):
         ok = len(rest) == 6 and rest[:2] == ["-k", "-t"] and target(rest[2], True) and rest[3] == "-c" and bool(WORKDIR.match(rest[4])) and run_ok(rest[5])
     elif cmd == "new-session":
         # Start a stopped session again (owner's Start button), under its own name and folder.
-        ok = len(rest) == 6 and rest[:2] == ["-d", "-s"] and bool(NAME.match(rest[2])) and rest[3] == "-c" and bool(WORKDIR.match(rest[4])) and run_ok(rest[5])
+        signin = rest[2][len("signin-"):] if len(rest) == 6 and rest[2].startswith("signin-") else None
+        if signin is not None and not re.match(r"^[a-z0-9]{1,20}$", signin):
+            return None
+        ok = (
+            len(rest) == 6 and rest[:2] == ["-d", "-s"] and bool(NAME.match(rest[2])) and rest[3] == "-c" and bool(WORKDIR.match(rest[4]))
+            and run_ok(rest[5], None if signin is None else ".claude-" + signin)
+        )
+    elif cmd == "new-window" and rest[:3] == ["-d", "-n", "achan-accounts"]:
+        # Which Claude accounts are signed in there: only this exact, fixed line.
+        ok = len(rest) == 6 and rest[3] == "-t" and target(rest[4], True) and rest[5] == ACCOUNTS_COMMAND
     elif cmd == "new-window":
         # Connect the session's Claude Code to the agent channel (local scope, in the session's own
         # folder): only this exact line, rebuilt from the validated URL and token, never free text.
@@ -207,17 +246,17 @@ def tmux_command(args, channels=frozenset()):
             and rest[:3] == ["-d", "-n", "achan-connect"]
             and rest[3] == "-c" and bool(WORKDIR.match(rest[4]))
             and rest[5] == "-t" and target(rest[6], True)
-            and m.group(1) in channels  # only Commander's own address, from the root-owned config
-            and rest[7] == connect_command(m.group(1), m.group(2))
+            and m.group(2) in channels  # only Commander's own address, from the root-owned config
+            and rest[7] == connect_command(m.group(2), m.group(3), m.group(1) or ".claude")
         )
     elif cmd == "show-options" and rest[:2] == ["-v", "-t"]:
         ok = len(rest) == 4 and target(rest[2], True) and rest[3] == "@achan-sid"
     elif cmd == "set-option" and rest[:2] == ["-u", "-t"]:
         ok = len(rest) == 4 and target(rest[2], True) and rest[3] == "@achan-sid"
     elif cmd == "show-options":
-        ok = rest in (["-gv", "@achan-ok"], ["-gv", "@achan-mem"], ["-gv", "@achan-imp"])
+        ok = rest in (["-gv", "@achan-ok"], ["-gv", "@achan-mem"], ["-gv", "@achan-imp"], ["-gv", "@achan-acc"])
     elif cmd == "set-option":
-        ok = rest in (["-gu", "@achan-ok"], ["-gu", "@achan-mem"], ["-gu", "@achan-imp"])
+        ok = rest in (["-gu", "@achan-ok"], ["-gu", "@achan-mem"], ["-gu", "@achan-imp"], ["-gu", "@achan-acc"])
     return cmd if ok else None
 
 

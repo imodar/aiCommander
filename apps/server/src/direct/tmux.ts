@@ -187,16 +187,46 @@ export function sidCommand(name: string): string {
 }
 
 /**
- * What runs in the session's pane: Claude Code continuing that conversation (--resume ID, under the
- * config folder it was found in), or the folder's latest one (--continue), or a new one. A shell
- * follows, so the session stays open after Claude Code exits.
+ * What runs in the session's pane: Claude Code continuing that conversation (--resume ID), or the
+ * folder's latest one (--continue), or a new one, under a config folder in $HOME (one per Claude
+ * account: ".claude" is the default sign-in, ".claude-x" another). `moveFrom`: the conversation's file
+ * is first copied from that config folder (switching the session to another account; only the
+ * conversation, never sign-in data). A shell follows, so the session stays open after Claude Code
+ * exits; "signin" (a session to sign an account in once) ends with Claude Code.
  */
-export function runCommand(resume: { id: string; config: string } | "continue" | "new"): string {
-  let claude = "claude";
+export function runCommand(resume: { id: string; config: string; moveFrom?: string } | "continue" | "new" | "signin", config = ".claude"): string {
+  let claude: string;
+  let move = "";
   if (typeof resume === "object") {
     if (!NATIVE_ID.test(resume.id) || !CONFIG_SUFFIX.test(resume.config)) throw new Error("invalid session id");
-    claude = `${resume.config === ".claude" ? "" : `CLAUDE_CONFIG_DIR="$HOME/${resume.config}" `}claude --resume ${resume.id}`;
-  } else if (resume === "continue") claude = "claude --continue";
+    config = resume.config;
+    claude = `claude --resume ${resume.id}`;
+    if (resume.moveFrom !== undefined) {
+      if (!CONFIG_SUFFIX.test(resume.moveFrom) || resume.moveFrom === config) throw new Error("invalid account folder");
+      move = `for f in "$HOME/${resume.moveFrom}"/projects/*/${resume.id}.jsonl; do [ -f "$f" ] || continue; p=\${f%/*}; p=\${p##*/}; mkdir -p "$HOME/${config}/projects/$p" && cp -p "$f" "$HOME/${config}/projects/$p/"; [ ! -d "\${f%.jsonl}" ] || cp -Rp "\${f%.jsonl}" "$HOME/${config}/projects/$p/"; done; `;
+    }
+  } else claude = resume === "continue" ? "claude --continue" : "claude";
+  if (!CONFIG_SUFFIX.test(config)) throw new Error("invalid account folder");
+  const env = config === ".claude" ? "" : `CLAUDE_CONFIG_DIR="$HOME/${config}" `;
   // A window started from docker exec gets docker's default PATH: Claude Code's native installer uses ~/.local/bin.
-  return `PATH="$HOME/.local/bin:$PATH"; ${claude}; exec "\${SHELL:-/bin/sh}"`;
+  return `PATH="$HOME/.local/bin:$PATH"; ${move}${env}${claude}${resume === "signin" ? "" : `; exec "\${SHELL:-/bin/sh}"`}`;
+}
+
+/** The Claude accounts signed in for the container user: a config folder each (".claude", ".claude-x"). */
+export const ACCOUNTS_BUFFER = "achan-00000000acc0";
+export const ACCOUNTS_COMMAND = "o=$(mktemp) || exit 1; echo accounts > \"$o\"; for d in \"$HOME\"/.claude \"$HOME\"/.claude-*; do if [ -d \"$d\" ] && [ ! -L \"$d\" ]; then s=${d##*/}; j=\"$d/.claude.json\"; [ \"$s\" = .claude ] && j=\"$HOME/.claude.json\"; e=$(sed -n 's/.*\"emailAddress\": *\"\\([^\" ]*\\)\".*/\\1/p' \"$j\" 2>/dev/null | head -n 1); c=0; [ -f \"$d/.credentials.json\" ] && c=1; echo \"$s $c ${e:--}\" >> \"$o\"; fi; done; tmux load-buffer -b achan-00000000acc0 \"$o\"; r=$?; rm -f \"$o\"; tmux set-option -g @achan-acc $r";
+
+/** A sign-in session's tmux name for the account folder ".claude-<slug>". */
+export const SIGNIN_PREFIX = "signin-";
+export const ACCOUNT_SLUG = /^[a-z0-9]{1,20}$/;
+
+/** Parses ACCOUNTS_COMMAND's buffer. */
+export function parseAccounts(text: string): Array<{ config: string; signedIn: boolean; email: string | null }> {
+  const out: Array<{ config: string; signedIn: boolean; email: string | null }> = [];
+  for (const line of text.split("\n").slice(1)) {
+    const [config = "", c = "", e = ""] = line.trim().split(" ");
+    if (!CONFIG_SUFFIX.test(config) || out.some((x) => x.config === config)) continue;
+    out.push({ config, signedIn: c === "1", email: e && e !== "-" && /^[^\s@]{1,80}@[^\s@]{1,120}$/.test(e) ? e : null });
+  }
+  return out;
 }

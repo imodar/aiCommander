@@ -2,7 +2,7 @@ import type { GitHubPull, ProjectGitHub, Task } from "@aicommander/contracts";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { ApiRequestError } from "../api/client";
-import { directApi, type LaneRound, type LaneScreen as LaneScreenData, type LaneView, type LiveSession, type LiveView, liveApi } from "../api/direct";
+import { directApi, type LaneRound, type LaneScreen as LaneScreenData, type LaneView, type LiveSession, type LiveView, liveApi, type NativeAccount } from "../api/direct";
 import { api } from "../api/endpoints";
 import { type IssueThread, type RemoteAgentView, remoteApi } from "../api/remote";
 import { DirectTerminal } from "../components/DirectTerminal";
@@ -800,6 +800,136 @@ function NativeLine({ s, projectId, onChanged }: { s: LiveSession; projectId: st
         <Button className="self-start py-0.5" disabled={busy} onClick={() => setConfirm(true)} title={`Stop ${s.name} and start Claude Code again, ${how}`}>
           <Icon name="sync" size={16} /> {busy ? "Restarting…" : "Restart"}
         </Button>
+      )}
+      {note && <span role="status">{note}</span>}
+      {error && (
+        <span role="alert" className="text-error">
+          {error}
+        </span>
+      )}
+      <AccountLine s={s} projectId={projectId} onChanged={onChanged} />
+    </div>
+  );
+}
+
+const accountName = (config: string | null, list: NativeAccount[] | null) => {
+  if (!config) return "not known yet";
+  const email = list?.find((a) => a.config === config)?.email;
+  const folder = config === ".claude" ? "default sign-in" : config.replace(/^\.claude-?/, "") || config;
+  return email ? `${email} (${folder})` : folder;
+};
+
+/** Which Claude account the session uses, and moving it to another one (same conversation). */
+function AccountLine({ s, projectId, onChanged }: { s: LiveSession; projectId: string; onChanged: () => void }) {
+  const [open, setOpen] = useState(false);
+  const [list, setList] = useState<NativeAccount[] | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [pick, setPick] = useState<NativeAccount | null>(null);
+  const [slug, setSlug] = useState("");
+  const [note, setNote] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const current = s.native!.account;
+  const fail = (e: unknown) => {
+    setBusy(false);
+    setError(e instanceof ApiRequestError ? e.message : String(e));
+  };
+  const load = (fresh: boolean) => {
+    setError(null);
+    directApi.nativeAccounts(projectId, s.source, fresh).then(setList, fail);
+  };
+  const others = (list ?? []).filter((a) => a.signedIn && a.config !== current);
+  return (
+    <div className="flex flex-col gap-1">
+      <span>
+        Account: {accountName(current, list)}
+        {!open && (
+          <button
+            type="button"
+            className="ms-gutter-xs text-primary hover:underline"
+            onClick={() => {
+              setOpen(true);
+              load(false);
+            }}
+          >
+            Switch account
+          </button>
+        )}
+      </span>
+      {open && (
+        <div className="flex flex-col gap-1 p-gutter-xs rounded bg-surface-container">
+          {!list && !error && <span>Reading the accounts signed in there…</span>}
+          {list && !pick && (
+            <>
+              {others.length ? <span>Move {s.name} to:</span> : <span>No other account is signed in there yet. Add one below.</span>}
+              {others.map((a) => (
+                <Button key={a.config} className="self-start py-0.5" disabled={busy || !current} onClick={() => setPick(a)}>
+                  {accountName(a.config, list)}
+                </Button>
+              ))}
+              <span className="mt-1">Add an account (sign it in once, here):</span>
+              <span className="flex flex-wrap gap-gutter-xs items-center">
+                <input
+                  className="px-gutter-xs py-0.5 rounded border border-outline-variant bg-surface font-mono text-mono-sm w-32"
+                  placeholder="name, e.g. second"
+                  aria-label="Account name"
+                  value={slug}
+                  onChange={(e) => setSlug(e.target.value.toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 20))}
+                />
+                <Button
+                  className="py-0.5"
+                  disabled={busy || !slug}
+                  onClick={() => {
+                    setBusy(true);
+                    setError(null);
+                    directApi.nativeSignin(projectId, { source: s.source, account: slug }).then((r) => {
+                      setBusy(false);
+                      setNote(`Open "${r.session}" in the list (it appears in a few seconds) and sign in with Claude Code's own steps there. When it shows its prompt, type /exit, then press Refresh.`);
+                      onChanged();
+                    }, fail);
+                  }}
+                >
+                  Sign in
+                </Button>
+                <Button className="py-0.5" disabled={busy} onClick={() => load(true)}>
+                  Refresh
+                </Button>
+              </span>
+            </>
+          )}
+          {pick && (
+            <>
+              <span>
+                Move {s.name} to {accountName(pick.config, list)}? {s.running ? "It stops what it is doing, " : ""}Claude Code {s.running ? "starts again" : "starts"} there with the same conversation.
+              </span>
+              <span className="flex flex-wrap gap-gutter-xs">
+                <Button
+                  variant="primary"
+                  className="py-0.5"
+                  disabled={busy}
+                  onClick={() => {
+                    setBusy(true);
+                    setError(null);
+                    directApi.switchAccount(projectId, { source: s.source, session: s.name, account: pick.config }).then((r) => {
+                      setBusy(false);
+                      setPick(null);
+                      setOpen(false);
+                      setNote(`${s.name} now runs on ${accountName(r.to, list)}, same conversation.${r.channelProblem ? ` Agent channel: ${r.channelProblem}` : ""}`);
+                      onChanged();
+                    }, fail);
+                  }}
+                >
+                  {busy ? "Moving…" : "Yes, move it"}
+                </Button>
+                <Button className="py-0.5" disabled={busy} onClick={() => setPick(null)}>
+                  Cancel
+                </Button>
+              </span>
+            </>
+          )}
+          <Button variant="ghost" className="self-start py-0.5" onClick={() => setOpen(false)}>
+            Close
+          </Button>
+        </div>
       )}
       {note && <span role="status">{note}</span>}
       {error && (
