@@ -70,6 +70,10 @@ CONNECT = re.compile(
 # Turns Claude Code's own auto-memory off in the session's folder (.claude/settings.local.json), so the
 # project memory lives in Commander. Exactly MEMORY_COMMAND in apps/server/src/direct/service.ts.
 MEMORY_COMMAND = r"""f=.claude/settings.local.json; m=1; if [ ! -L .claude ] && [ ! -L "$f" ] && mkdir -p .claude; then if [ ! -s "$f" ]; then printf '{\n  "autoMemoryEnabled": false\n}\n' > "$f" && m=0; elif grep -q '"autoMemoryEnabled": *false' "$f"; then m=0; elif command -v python3 >/dev/null 2>&1; then python3 -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d["autoMemoryEnabled"]=False; open(p,"w").write(json.dumps(d,indent=2)+"\n")' "$f" && m=0; fi; if [ $m = 0 ] && x=$(git rev-parse --git-path info/exclude 2>/dev/null); then git check-ignore -q "$f" || echo /.claude/settings.local.json >> "$x"; fi; fi; tmux set-option -g @achan-mem $m"""
+# Copies the session's existing Claude Code memory into one tmux buffer for Commander to read.
+# Exactly IMPORT_COMMAND in apps/server/src/direct/service.ts.
+IMPORT_COMMAND = r'''s=$(pwd -P | sed 's/[^A-Za-z0-9]/-/g'); o=$(mktemp) || exit 1; for f in "$HOME"/.claude*/projects/"$s"*/memory/*.md "$HOME"/.claude*/CLAUDE.md "$HOME"/.claude*/agents/*.md; do if [ -f "$f" ] && [ ! -L "$f" ]; then printf '\n=== %s ===\n' "${f#"$HOME"/}" >> "$o"; head -c 65536 "$f" >> "$o"; fi; done; if [ -s "$o" ]; then head -c 120000 "$o" > "$o.c" && tmux load-buffer -b achan-00000000cafe "$o.c"; r=$?; else r=2; fi; rm -f "$o" "$o.c"; tmux set-option -g @achan-imp $r'''
+IMPORT_BUFFER = "achan-00000000cafe"
 TERM = "xterm-256color"
 ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LANG": "C.UTF-8"}
 
@@ -137,6 +141,11 @@ def tmux_command(args, channels=frozenset()):
     elif cmd == "capture-pane":
         # Read-only preview of the last lines of a session.
         ok = len(rest) == 6 and rest[:3] == ["-p", "-J", "-t"] and target(rest[3], True) and rest[4] == "-S" and bool(re.match(r"^-([1-9][0-9]?|1[0-9][0-9]|200)$", rest[5]))
+    elif cmd == "new-window" and rest[:3] == ["-d", "-n", "achan-import"]:
+        # Copy the session's existing memory into Commander's buffer: only this exact, fixed line.
+        ok = len(rest) == 8 and rest[3] == "-c" and bool(WORKDIR.match(rest[4])) and rest[5] == "-t" and target(rest[6], True) and rest[7] == IMPORT_COMMAND
+    elif cmd == "show-buffer":
+        ok = rest == ["-b", IMPORT_BUFFER]
     elif cmd == "new-window" and rest[:3] == ["-d", "-n", "achan-memory"]:
         # Auto-memory off in the session's folder: only this exact, fixed line, never free text.
         ok = len(rest) == 8 and rest[3] == "-c" and bool(WORKDIR.match(rest[4])) and rest[5] == "-t" and target(rest[6], True) and rest[7] == MEMORY_COMMAND
@@ -153,9 +162,9 @@ def tmux_command(args, channels=frozenset()):
             and rest[7] == connect_command(m.group(1), m.group(2))
         )
     elif cmd == "show-options":
-        ok = rest in (["-gv", "@achan-ok"], ["-gv", "@achan-mem"])
+        ok = rest in (["-gv", "@achan-ok"], ["-gv", "@achan-mem"], ["-gv", "@achan-imp"])
     elif cmd == "set-option":
-        ok = rest in (["-gu", "@achan-ok"], ["-gu", "@achan-mem"])
+        ok = rest in (["-gu", "@achan-ok"], ["-gu", "@achan-mem"], ["-gu", "@achan-imp"])
     return cmd if ok else None
 
 

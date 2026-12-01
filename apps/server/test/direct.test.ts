@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -246,8 +246,15 @@ describe.skipIf(!hasTmux)("project screen: live sessions and automatic channel c
     // A process whose name says "claude", like the real TUI.
     await writeFile(path.join(bin, "claude-tui"), await import("node:fs/promises").then((f) => f.readFile("/bin/sleep")));
     await chmod(path.join(bin, "claude-tui"), 0o755);
+    // What its Claude Code remembered so far, in the sign-in account's own folder.
+    const home = path.join(dir, "home");
+    const memDir = path.join(home, ".claude", "projects", (await realpath(work)).replace(/[^A-Za-z0-9]/g, "-"), "memory");
+    await mkdir(memDir, { recursive: true });
+    await writeFile(path.join(memDir, "MEMORY.md"), "# Deploys\n- use deploy/account/update.sh [always]\n");
+    await mkdir(path.join(home, ".claude", "projects", "-elsewhere", "memory"), { recursive: true });
+    await writeFile(path.join(home, ".claude", "projects", "-elsewhere", "memory", "MEMORY.md"), "another project\n");
     execFileSync("tmux", ["-L", sock, "new-session", "-d", "-s", "orch", "-c", work, "-x", "100", "-y", "20", `sh -c 'echo ORCH-READY; exec ${bin}/claude-tui 600'`], {
-      env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, HOME: home },
     });
     execFileSync("tmux", ["-L", sock, "new-session", "-d", "-s", "glm", "-x", "100", "-y", "20", "sh -c 'echo GLM-LANE; sleep 600'"]);
     try {
@@ -288,6 +295,14 @@ describe.skipIf(!hasTmux)("project screen: live sessions and automatic channel c
         expect(v.sessions.find((x: { name: string }) => x.name === "orch").channel).toMatchObject({ state: "connected", memory: "commander", restartNeeded: true });
         const local = await import("node:fs/promises").then((f) => f.readFile(path.join(work, ".claude", "settings.local.json"), "utf8"));
         expect(JSON.parse(local)).toEqual({ autoMemoryEnabled: false });
+        // Before that, what it remembered was copied into the project's steering, as an agent's words.
+        const steer = (await s.app.inject({ method: "GET", url: `/api/projects/${p.id}/steering`, headers: b.headers() })).json().data as { documents: Array<{ id: string; title: string; shareWithAgents: boolean }> };
+        const imported = steer.documents.find((d) => d.title.startsWith("Imported memory of orch"));
+        expect(imported).toMatchObject({ shareWithAgents: true });
+        const doc = (await s.app.inject({ method: "GET", url: `/api/projects/${p.id}/steering/${imported!.id}`, headers: b.headers() })).body;
+        expect(doc).toContain("» Deploys");
+        expect(doc).toContain("use deploy/account/update.sh (always)");
+        expect(doc).not.toContain("another project");
       }
     } finally {
       await rm(dir, { recursive: true, force: true });

@@ -105,8 +105,18 @@ export function registerDirect(
         }
         if (memory !== "commander" && s.claude && s.path && !direct.paused() && !(mc && (!mc.reason || Date.now() - mc.at < RETRY_MS))) {
           connecting.set(mk, { at: Date.now() });
-          void direct
-            .disableAutoMemory(s.source, s.name, s.path)
+          void (async () => {
+            // First keep what it remembered so far in Commander, then turn its own auto-memory off.
+            const got = await direct.readAutoMemory(s.source, s.name, s.path);
+            if (!got.ok) return { ok: false as const, reason: got.reason };
+            if (got.text?.trim()) {
+              const doc = await ctx.steering.importAgentMemory(pid, m.name, got.text, "Commander (automatic)");
+              await ctx.security
+                .record({ type: "steering.changed", outcome: "succeeded", actor: p.actor, ip: req.ip, projectId: pid, detail: `${m.name}: its Claude Code memory (${got.text.length} chars) copied into steering document ${doc}` })
+                .catch(() => {});
+            }
+            return direct.disableAutoMemory(s.source, s.name, s.path);
+          })()
             .then(async (done) => {
               if (!done.ok) return void connecting.set(mk, { at: Date.now(), reason: done.reason });
               await ch.channel.markMemoryOff(m.id);

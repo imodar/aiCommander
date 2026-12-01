@@ -130,7 +130,7 @@ describe("OpenRouter provider", () => {
     expect(typeof o).not.toBe("string");
     const cfg = (o as unknown as { cfg: { env: Record<string, string>; model: string } }).cfg;
     expect(cfg.model).toBe("openai/gpt-5");
-    expect(cfg.env).toEqual({ PATH: "/bin", ANTHROPIC_AUTH_TOKEN: GOOD, ANTHROPIC_BASE_URL: "https://openrouter.ai/api" });
+    expect(cfg.env).toEqual({ PATH: "/bin", CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1", ANTHROPIC_AUTH_TOKEN: GOOD, ANTHROPIC_BASE_URL: "https://openrouter.ai/api" });
     expect(typeof advisorFor(a, {}, extras)).not.toBe("string");
   });
 

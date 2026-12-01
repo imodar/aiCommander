@@ -589,7 +589,8 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
   };
   // The project's memory for its native sessions: kept in Commander, so it stays when an account changes.
   const channelMemory = {
-    read: async (pid: ProjectIdT) => (await steering.agentContext(pid)).text,
+    // An agent asking for its memory gets more than the short block put in front of a relayed turn.
+    read: async (pid: ProjectIdT) => (await steering.agentContext(pid, { docChars: 40_000, totalChars: 100_000 })).text,
     save: async (pid: ProjectIdT, note: string, by: string) => {
       const kept = await steering.remember(pid, note, by);
       if (kept) await audit({ type: "steering.changed", outcome: "succeeded", actor: { kind: "agent", id: by.slice(0, 60) }, projectId: pid, detail: `agent note saved: ${note.replace(/\s+/g, " ").slice(0, 300)}` }).catch(() => undefined);

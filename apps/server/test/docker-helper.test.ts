@@ -7,7 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { LIST_FORMAT, tmuxArgv } from "../src/direct/tmux";
-import { MEMORY_COMMAND } from "../src/direct/service";
+import { IMPORT_COMMAND, MEMORY_COMMAND } from "../src/direct/service";
 import { createProject, login, startServer, type TestServer } from "./helpers";
 
 /*
@@ -169,6 +169,11 @@ describe.skipIf(!canRun)("docker helper: reaches tmux in an allowed container, r
     expect(await run(["lane1", "tmux", "new-window", "-d", "-n", "achan-memory", "-c", "/tmp", "-t", "=orch:", MEMORY_COMMAND])).toMatchObject({ code: 0 });
     expect(await run(["lane1", "tmux", "new-window", "-d", "-n", "achan-memory", "-c", "/tmp", "-t", "=orch:", `${MEMORY_COMMAND}; id`])).toMatchObject({ code: 126 });
     expect(await run(["lane1", "tmux", "new-window", "-d", "-n", "achan-memory", "-c", "/tmp", "-t", "=orch:", "id"])).toMatchObject({ code: 126 });
+    expect(await run(["lane1", "tmux", "new-window", "-d", "-n", "achan-import", "-c", "/tmp", "-t", "=orch:", IMPORT_COMMAND])).toMatchObject({ code: 0 });
+    expect(await run(["lane1", "tmux", "new-window", "-d", "-n", "achan-import", "-c", "/tmp", "-t", "=orch:", MEMORY_COMMAND])).toMatchObject({ code: 126 });
+    expect(await run(["lane1", "tmux", "show-buffer", "-b", "achan-00000000cafe"])).not.toMatchObject({ code: 126 });
+    expect(await run(["lane1", "tmux", "show-buffer", "-b", "achan-0123456789ab"])).toMatchObject({ code: 126 });
+    expect(await run(["lane1", "tmux", "show-options", "-gv", "@achan-imp"])).toMatchObject({ code: 0 });
     expect(await run(["lane1", "tmux", "show-options", "-gv", "@achan-mem"])).toMatchObject({ code: 0 });
     expect(await run(["lane1", "tmux", "set-option", "-gu", "@achan-mem"])).toMatchObject({ code: 0 });
     expect(await run(["lane1", "tmux", "set-option", "-g", "@achan-mem", "0"])).toMatchObject({ code: 126 });

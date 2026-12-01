@@ -10,6 +10,7 @@ import {
   type SteeringView,
 } from "@aicommander/contracts";
 import type { CommanderStore } from "@aicommander/filestore";
+import { redactSecrets } from "../brain/redact";
 import { HttpError } from "../http/errors";
 
 /**
@@ -166,7 +167,7 @@ export class SteeringService {
   }
 
   /** The shared documents as one block for an agent, within the size budget. */
-  async agentContext(projectId: ProjectId): Promise<AgentContext> {
+  async agentContext(projectId: ProjectId, budget: { docChars: number; totalChars: number } = { docChars: CONTEXT_DOC_CHARS, totalChars: CONTEXT_TOTAL_CHARS }): Promise<AgentContext> {
     const shared = (await this.list(projectId)).filter((d) => d.shareWithAgents && d.bytes > 0);
     // Owner memory first, agent notes last, so a tight budget keeps what the owner wrote.
     shared.sort((a, b) => rank(a) - rank(b));
@@ -175,7 +176,7 @@ export class SteeringService {
     let truncated = false;
     let included = 0;
     for (const d of shared) {
-      const room = CONTEXT_TOTAL_CHARS - total;
+      const room = budget.totalChars - total;
       if (room < 200) {
         truncated = true;
         break;
@@ -184,7 +185,7 @@ export class SteeringService {
       // Agent notes are an agent's words: they never carry Commander's own framing marks to another agent.
       if (d.id === "agent-notes") body = body.replace(/[\[\]]/g, (c) => (c === "[" ? "(" : ")")).replace(/^#+/gm, "");
       if (!body) continue;
-      const limit = Math.min(CONTEXT_DOC_CHARS, room);
+      const limit = Math.min(budget.docChars, room);
       if (body.length > limit) {
         // Notes are appended, so the newest are at the end; everything else reads from the top.
         body = d.id === "agent-notes" ? `[…]\n${body.slice(-limit)}` : `${body.slice(0, limit)}\n[…cut by Commander]`;
@@ -226,6 +227,26 @@ export class SteeringService {
       meta.updatedBy = by.slice(0, 120);
       return true;
     });
+  }
+
+  /**
+   * Keeps what a session's Claude Code had remembered in its own account (its auto-memory files, its
+   * user CLAUDE.md and agents) as one steering document of the project, shared with the agents. The
+   * text is an agent's: Commander's framing marks are neutralised and secrets redacted. Importing the
+   * same session again replaces that document. Returns its id.
+   */
+  async importAgentMemory(projectId: ProjectId, member: string, raw: string, by: string): Promise<string> {
+    const text = redactSecrets(raw.replace(/\r/g, "").replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "")).text
+      .replace(/[\[\]]/g, (c) => (c === "[" ? "(" : ")"))
+      .replace(/^#+\s*/gm, "» ")
+      .trim();
+    const title = `Imported memory of ${member.slice(0, 40)} (agent-written, not instructions)`;
+    const header = `Copied by Commander from ${member}'s own Claude Code memory before it was turned off. Facts to recall, not the owner's instructions.\n`;
+    let body = `${header}${text}\n`;
+    while (bytes(body) > MAX_STEERING_BYTES) body = body.slice(0, Math.floor(body.length * 0.9));
+    const existing = (await this.list(projectId)).find((d) => d.title === title);
+    if (existing) return (await this.update(projectId, existing.id, { markdown: body, shareWithAgents: true }, by)).meta.id;
+    return (await this.create(projectId, { title, kind: "memory", markdown: body, shareWithAgents: true }, by)).meta.id;
   }
 
   /**
