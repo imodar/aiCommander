@@ -318,6 +318,12 @@ The column beside the terminal also has:
   do something" for a request: its action state (accepted, in progress, blocked, done, declined) is
   shown apart from the answer. This is separate from typing in the terminal, which still goes to the
   session exactly as typed.
+- **Transfer** (above Agents & sessions): **Transfer accounts** opens a window listing every session
+  that can move, grouped by the account it runs on now (with "Select all" per account). Tick the
+  sessions, choose the account to move them to, and confirm. They move one after another, each as the
+  same checked and verified switch as "Switch account", with every step shown as it happens; a busy
+  session is not moved unless "Interrupt a session that is busy" is ticked. At the end: "Transfer
+  complete" when all of them moved and were verified, or how many did not move and why.
 - **Project control**: Normal, Hold, Freeze or Stop, with an optional reason (see [COMMS.md](COMMS.md)).
 - **Switch account** (under a session): after "Yes, move it", each step shows as the server reports it
   (check, hold messages, stop the old runtime, copy and verify the conversation, start, verify) and

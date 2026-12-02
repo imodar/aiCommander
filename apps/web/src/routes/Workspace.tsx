@@ -8,6 +8,7 @@ import { type IssueThread, type RemoteAgentView, remoteApi } from "../api/remote
 import { DirectTerminal } from "../components/DirectTerminal";
 import { commsApi, type SwitchOperation, switchApi } from "../api/comms";
 import { ControlBar, IncidentsPanel, MessagesPanel, OpenSwitches, SwitchProgress } from "../components/ProjectOps";
+import { TransferPanel } from "../components/Transfer";
 import { Badge, Button, Icon, Loading, StateBox, type Tone } from "../components/ui";
 import type { IconName } from "../icons";
 import { relativeTime } from "../lib/format";
@@ -235,6 +236,7 @@ export function Workspace() {
           className={`${mobileTab === "overview" ? "flex" : "hidden"} lg:flex w-full lg:w-[26rem] shrink-0 flex-col gap-gutter-md min-h-0 lg:overflow-y-auto`}
           aria-label="Everything in this project"
         >
+          <TransferPanel projectId={projectId} sessions={sessions} paused={live.data.paused} onChanged={live.refresh} />
           <Agents view={live.data} current={current} onPick={pick} projectId={projectId} onChanged={live.refresh} laneTarget={laneTarget} onOpenLane={openLane} remote={remote.data} remoteError={remote.error} remotePicked={remoteTarget ? remoteTarget.agent.name : null} onOpenRemote={openRemote} onRemoteChanged={remote.refresh} />
           <OpenSwitches projectId={projectId} accountName={(c) => accountName(c, null)} />
           <Problems view={live.data} />
