@@ -52,7 +52,10 @@ Tools a connected session gets (server name `commander`):
 | Tool | |
 |---|---|
 | `list_agents` | who this session is, the sessions it can message, and every other agent of the project with its state and how it is reached: Commander's team (advisor, orchestrator, workers: not live sessions, run by Commander on the owner's request), the project's agent files in `.claude/agents` (subagent definitions the session can start with its own Agent tool), and sessions not connected yet |
-| `send_to_agent` | types a message into another session (prefixed `[from <name> via Commander]`), as a paste plus Enter, and logs it |
+| `send_to_agent` | sends a message to another agent of the project through the shared dispatcher (`{to, message, idempotencyKey, action?}`): stored first, the receiver is told to read its inbox only when its terminal is Claude Code's empty input box (never typed into a prompt or a shell); see [COMMS.md](COMMS.md) |
+| `check_inbox` | the session's own unread messages; reading them is the receiver's acknowledgment. Each carries its `authority` (owner-instruction, advice, peer-request) |
+| `reply_to_message` / `update_action` | a correlated answer, and the state of a requested action (accepted, in_progress, blocked, done, declined), kept apart |
+| `get_message_status` | delivery state of the messages this session sent |
 | `post_note` | adds a note to the project's shared log without interrupting anyone |
 | `read_channel` | reads the shared log |
 | `read_project_document` | reads a steering document of the project (CLAUDE.md, MEMORY.md, ...) |
@@ -281,12 +284,27 @@ account's email from its `.claude.json`; the sign-in itself is never read).
 - **Add an account**: give it a name; Commander opens a session `signin-<name>` that runs Claude Code
   with `CLAUDE_CONFIG_DIR="$HOME/.claude-<name>"`. Open it and sign in with Claude Code's own steps
   (official sign-in, nothing copied). Type `/exit` when it shows its prompt.
-- **Move a session**: its conversation file (`projects/<folder>/<id>.jsonl`, and its subagent folder)
-  is copied into the other account's folder, the agent channel is added to that account first (a new
-  token, local scope in its `.claude.json`), then Claude Code restarts there with `--resume <id>`.
-  Sign-in data is never copied between accounts.
+- **Move a session** is one recoverable operation ([COMMS.md](COMMS.md#account-switch)): the target
+  account's own sign-in is checked with `claude auth status` (every inherited auth variable removed; a
+  sign-in that comes from the environment is refused), the launch flags of the running process are
+  read and kept (only allowlisted flags; anything else refuses the switch), the conversation is
+  checked, and the agent channel is installed in the target account. Only then is the old runtime
+  stopped and confirmed gone, its channel token revoked, the conversation copied and verified
+  (transcript, subagent folder, file-history, session-env), and Claude Code started again with
+  `--resume <id>` and the same flags. Success is reported only after the new process runs that
+  conversation under that account folder and has reached the channel. A failure after the stop stays
+  visible with **Retry** or **Roll back**; a Commander restart mid-way marks it interrupted.
+  Sign-in data is never copied between accounts. Quota is shown as unknown: no supported native
+  command reports it.
 - API: `GET /api/direct/projects/:pid/native/accounts?source=`, `POST …/native/signin`
-  `{source, account}`, `POST …/native/switch` `{source, session, account}`.
+  `{source, account}`, `POST …/native/switch` `{source, session, account, mode?: "idle"|"interrupt",
+  approvalId?}` → `202 {operation}`, `GET /api/direct/switch/:id`, `GET …/projects/:pid/switches`,
+  `POST /api/direct/switch/:id/recover` `{action: "retry"|"rollback"|"abandon"}`.
+- Start lines (Start, Restart, switch) run `exec env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN
+  -u CLAUDE_CODE_OAUTH_TOKEN -u ANTHROPIC_BASE_URL -u CLAUDE_CODE_USE_BEDROCK|VERTEX|FOUNDRY
+  [CLAUDE_CONFIG_DIR=…] claude …`: the account is chosen by its folder alone, and when Claude Code
+  exits the pane ends with it (no shell is left to type into). After updating, run
+  `docker-access.sh --refresh` as root: the helper accepts only the new lines.
 
 ## The conversation view (chat and screen tabs)
 

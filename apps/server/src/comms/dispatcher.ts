@@ -418,8 +418,8 @@ export class Dispatcher {
   }
 
   /** Text for a Stop hook: tells a session at the end of its turn that messages wait, without typing. */
-  turnEndNotice(agent: AgentIdentity): string | null {
-    const n = this.pendingCount(agent.agentId);
+  async turnEndNotice(agent: AgentIdentity): Promise<string | null> {
+    const n = (await this.eligible(agent)).length;
     if (!n || agent.binding.state === "switching") return null;
     return `${n === 1 ? "A new message is" : `${n} new messages are`} waiting in your Commander inbox. Call check_inbox (commander MCP server) to read, then reply_to_message.`;
   }

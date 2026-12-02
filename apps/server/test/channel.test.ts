@@ -39,7 +39,7 @@ async function mcp(url: string, token: string): Promise<Client> {
   return c;
 }
 const text = (r: unknown) => (r as { content: Array<{ text: string }> }).content[0]!.text;
-const pane = (sock: string, name: string) => execFileSync("tmux", ["-L", sock, "capture-pane", "-p", "-t", `=${name}:`]).toString();
+const pane = (sock: string, name: string) => execFileSync("tmux", ["-L", sock, "capture-pane", "-p", "-J", "-t", `=${name}:`]).toString();
 async function waitPane(sock: string, name: string, re: RegExp): Promise<string> {
   for (let i = 0; i < 40; i++) {
     const p = pane(sock, name);
@@ -80,7 +80,14 @@ describe.skipIf(!hasTmux)("agent channel: native sessions talk to Commander and 
       // A Commander-started session is connected on start, through --mcp-config (a 0600 file).
       const rec = (await s.app.inject({ method: "POST", url: `/api/direct/projects/${p.id}/sessions`, headers: b.headers(), payload: { title: "Main" } })).json() as { id: string; name: string };
       const args = await waitPane(own, rec.name, /ARGS\[/);
-      const cfgPath = /--mcp-config (\S+)\]/.exec(args)?.[1];
+      const cfgPath = /--mcp-config (\S+)/.exec(args)?.[1];
+      // Lifecycle hooks: a 0600 --settings file reporting to Commander with the same token.
+      const hooksPath = /--settings (\S+)\]/.exec(args)?.[1];
+      expect(hooksPath).toBeTruthy();
+      expect((await stat(hooksPath!)).mode & 0o077).toBe(0);
+      const hooksCfg = JSON.parse(await readFile(hooksPath!, "utf8")) as { hooks: Record<string, Array<{ hooks: Array<{ type: string; url: string }> }>> };
+      expect(Object.keys(hooksCfg.hooks)).toEqual(expect.arrayContaining(["SessionStart", "Stop", "Notification", "SubagentStart", "SubagentStop"]));
+      expect(hooksCfg.hooks.Stop![0]!.hooks[0]).toMatchObject({ type: "http", url: expect.stringMatching(/\/agent-channel\/hooks$/) });
       expect(cfgPath).toBeTruthy();
       expect((await stat(cfgPath!)).mode & 0o077).toBe(0);
       const cfg = JSON.parse(await readFile(cfgPath!, "utf8")) as { mcpServers: { commander: { type: string; url: string; headers: { Authorization: string } } } };
@@ -144,6 +151,18 @@ describe.skipIf(!hasTmux)("agent channel: native sessions talk to Commander and 
       const queued = JSON.parse(text(await orch.callTool({ name: "get_message_status", arguments: { messageId: sentData.messageId } }))).data as Array<{ status: string; waitReason?: string }>;
       expect(queued[0]!.status).toBe("stored");
       expect(queued[0]!.waitReason).toMatch(/^not delivered: /);
+
+      // A busy main learns about it at the end of its turn through its Stop hook: nothing is typed.
+      const hooksUrl = url.replace(/\/mcp$/, "/hooks");
+      const hook = (body: unknown, token = mainToken) => fetch(hooksUrl, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify(body) });
+      expect((await hook({ hook_event_name: "Stop" }, `acht_${"y".repeat(43)}`)).status).toBe(401);
+      const stop = (await (await hook({ hook_event_name: "Stop", stop_hook_active: false, session_id: "11111111-2222-4333-8444-555555555555" })).json()) as { decision: string; reason: string };
+      expect(stop).toEqual({ decision: "block", reason: expect.stringMatching(/new message is waiting in your Commander inbox/) });
+      // Never a loop: when Claude Code is already continuing because of a Stop hook, nothing is added.
+      expect(await (await hook({ hook_event_name: "Stop", stop_hook_active: true })).text()).toBe("");
+      await hook({ hook_event_name: "Notification", notification_type: "permission_prompt", message: "Claude needs your permission to use Bash" });
+      const mainAgent = s.ctx.comms!.agents.byName(p.id, "main")!;
+      expect(s.ctx.comms!.lifecycle.get(mainAgent.agentId)).toMatchObject({ sessionId: "11111111-2222-4333-8444-555555555555", waitingFor: expect.stringMatching(/^permission/), source: "hook" });
 
       // main reads its inbox (the receiver acknowledgment) and answers; orch gets the correlated reply.
       const main = await mcp(url, mainToken);

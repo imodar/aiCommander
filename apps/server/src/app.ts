@@ -60,6 +60,7 @@ import { Dispatcher } from "./comms/dispatcher";
 import { ProjectControls } from "./comms/controls";
 import { registerComms } from "./comms/routes";
 import { SwitchEngine } from "./direct/switch";
+import { HOOKS_PATH, hooksHandler, hooksSettings, Lifecycle } from "./channel/hooks";
 import { ChannelReconciler } from "./observe/reconcile";
 import { Observer } from "./observe/observer";
 import { IncidentBook, thresholdsFromEnv } from "./observe/incidents";
@@ -172,6 +173,8 @@ export interface CommsContext {
   identityOf(member: MemberView): Promise<AgentIdentity>;
   /** Refreshes agent identities from the channel members and the sessions Commander knows. */
   refreshAgents(projectId?: string): Promise<void>;
+  /** What sessions report about themselves through lifecycle hooks (where installed). */
+  lifecycle: Lifecycle;
 }
 
 const BODY_LIMIT = 256 * 1024;
@@ -600,7 +603,8 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
       for (const m of channelRef.list(p)) await identityOf(m).catch(() => undefined);
     }
   };
-  ctx.comms = { dispatcher, agents: agentRegistry2, controls, identityOf, refreshAgents };
+  const lifecycle = new Lifecycle();
+  ctx.comms = { dispatcher, agents: agentRegistry2, controls, identityOf, refreshAgents, lifecycle };
   const channel = await ChannelService.load({
     store,
     comms: { dispatcher, identity: identityOf },
@@ -667,6 +671,17 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
     const file = `${dir}/${rec.id}.json`;
     const body = { mcpServers: { commander: { type: "http", url: localChannelUrl, headers: { Authorization: `Bearer ${token}` } } } };
     await writeFile(file, JSON.stringify(body, null, 2), { mode: 0o600 });
+    // The same token reports the session's lifecycle (hooks), written next to it for --settings.
+    hookTokens.set(rec.id, token);
+    return file;
+  };
+  const hookTokens = new Map<string, string>();
+  const hooksConfig = async (rec: DirectSession): Promise<string | null> => {
+    const token = hookTokens.get(rec.id);
+    hookTokens.delete(rec.id);
+    if (!token || process.env.AICOMMANDER_DIRECT_HOOKS === "0") return null;
+    const file = store.files.root.join("system", "direct", "mcp", `${rec.id}.hooks.json`);
+    await writeFile(file, JSON.stringify(hooksSettings(localChannelUrl.replace(/\/mcp$/, "/hooks"), token), null, 2), { mode: 0o600 });
     return file;
   };
   // The project's memory for its native sessions: kept in Commander, so it stays when an account changes.
@@ -685,6 +700,7 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
     },
   };
   ctx.mountRaw((p) => p === CHANNEL_PATH, channelHandler(channel, store, undefined, channelMemory));
+  ctx.mountRaw((p) => p === HOOKS_PATH, hooksHandler({ channel, identity: identityOf, dispatcher, lifecycle, notify: (pid) => bus.notify(pid as ProjectIdT) }));
 
   // Direct mode: the owner types into native Claude Code sessions; Commander is only the terminal.
   direct = await DirectService.load({
@@ -725,6 +741,7 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
     ...(["direct", "sudo", "helper"].includes(process.env.AICOMMANDER_DIRECT_DOCKER ?? "") ? { autoDocker: { mode: process.env.AICOMMANDER_DIRECT_DOCKER as "direct" | "sudo" | "helper" } } : {}),
     ...(process.env.AICOMMANDER_DIRECT_USERS ? { probeUsers: process.env.AICOMMANDER_DIRECT_USERS.split(",").map((u) => u.trim()).filter(Boolean) } : {}),
     channelConfig,
+    hooksConfig,
     onEnded: (rec) => channel.forget("commander", rec.name),
     ...(deps.direct?.binaries ? { binaries: deps.direct.binaries } : {}),
     ...(deps.direct?.commanderSocket ? { commanderSocket: deps.direct.commanderSocket } : {}),

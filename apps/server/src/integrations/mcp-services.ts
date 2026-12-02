@@ -40,6 +40,7 @@ export function mcpServices(ctx: AppContext, opts: McpServiceOptions): Commander
     await c.refreshAgents(projectId);
     return c.agents.list(projectId).map((a) => {
       const v = c.dispatcher.lastVerdict.get(a.agentId);
+      const life = c.lifecycle.get(a.agentId);
       return {
         agent: a.name,
         agentId: a.agentId,
@@ -47,6 +48,8 @@ export function mcpServices(ctx: AppContext, opts: McpServiceOptions): Commander
         executesIn: { source: a.source, session: a.session, ...a.host },
         runtime: { generation: a.binding.generation, state: a.binding.state, account: a.binding.account, nativeSessionId: a.binding.nativeSessionId, launchProfile: a.binding.launchProfile, verifiedAt: a.binding.verifiedAt, evidence: a.binding.evidence },
         terminal: v ? { state: v.cls, reason: v.reason, observedAt: v.at, confidence: "inferred" } : { state: "unknown", reason: "not observed since Commander started", observedAt: null, confidence: "unknown" },
+        // What the session itself reported through lifecycle hooks (only where Commander installed them).
+        reported: life ? { ...life, confidence: "reported" } : null,
         unreadMessages: c.dispatcher.pendingCount(a.agentId),
         openRequests: c.dispatcher.list({ agentId: a.agentId, open: true }).filter((m) => m.kind === "request").map((m) => ({ id: m.id, action: m.action, status: m.status, actionState: m.actionState ?? null })),
       };

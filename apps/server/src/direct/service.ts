@@ -126,6 +126,8 @@ export interface DirectDeps {
   commanderSocket?: string;
   /** Agent channel: path of an --mcp-config file that connects this session to Commander (a fresh token each launch). */
   channelConfig?: (rec: DirectSession) => Promise<string | null>;
+  /** Path of a --settings file with the session's lifecycle hooks (reported to Commander), or null. */
+  hooksConfig?: (rec: DirectSession) => Promise<string | null>;
   /** Called after a Commander-started session was ended (its channel token is revoked). */
   onEnded?: (rec: DirectSession) => Promise<void>;
   /**
@@ -1201,7 +1203,9 @@ export class DirectService {
     const envArgs = ["-u", "ANTHROPIC_API_KEY", "-u", "ANTHROPIC_AUTH_TOKEN", "-u", "CLAUDE_CONFIG_DIR", ...(acc.configDir ? [`CLAUDE_CONFIG_DIR=${acc.configDir}`] : []), "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1"];
     // The agent channel is an extra: if its config cannot be written, the session still starts, without it.
     const mcpConfig = this.deps.channelConfig ? await this.deps.channelConfig(rec).catch(() => null) : null;
-    const claudeArgs = [...(resume ? ["--resume", rec.nativeSessionId] : ["--session-id", rec.nativeSessionId]), ...(mcpConfig ? ["--mcp-config", mcpConfig] : [])];
+    // Lifecycle hooks go with the channel (same token): without the channel there is nothing to report to.
+    const hooks = mcpConfig && this.deps.hooksConfig ? await this.deps.hooksConfig(rec).catch(() => null) : null;
+    const claudeArgs = [...(resume ? ["--resume", rec.nativeSessionId] : ["--session-id", rec.nativeSessionId]), ...(mcpConfig ? ["--mcp-config", mcpConfig] : []), ...(hooks ? ["--settings", hooks] : [])];
     // One shell string (tmux 2.x runs the command with sh -c); every value is quoted.
     const cmd = ["exec", "env", ...envArgs, claude, ...claudeArgs].map((a, i) => (i === 0 ? a : sq(a))).join(" ");
     const r = await this.run(tmuxArgv(this.commanderSource(), this.bin, ["new-session", "-d", "-s", rec.name, "-x", "200", "-y", "50", "-c", rec.workdir, cmd]));

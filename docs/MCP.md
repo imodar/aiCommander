@@ -14,7 +14,12 @@ Package `@aicommander/mcp`. Status: implemented and tested locally against the o
 | `POST /mcp` | Streamable HTTP, stateless, JSON responses, bearer token bound to `<base>/mcp` |
 
 Tools (all `readOnlyHint: true`, scope `commander:read`): `list_projects`, `get_project`, `list_sessions`, `get_conversation`, `get_project_document`.
-Write tool `append_session_message` (scope `commander:write`) exists but is **off** unless `enableWriteTools: true`; even then the token only gets the scope if the client asked for it and the owner approved. Writes are idempotent with `idempotencyKey`, attributed to `external/mcp:<client_id>`, and refused for archived projects and closed sessions.
+Advisor tools over Commander's shared services (read, `readOnlyHint: true`): `get_capabilities`, `get_project_status`, `list_agents`, `get_agent_status`, `get_bottlenecks`, `get_pending_approvals`, `get_message_status`. Each answer carries `evidence` (source, observation time, confidence: verified / reported / inferred / unknown) and `unknowns`.
+
+Write tools (scope `commander:write`) are **off** unless the owner sets `AICOMMANDER_MCP_WRITE=1`; even then the token only gets the scope if the client asked for it and the owner approved it on the consent page, and an external client writes only to projects listed in `AICOMMANDER_MCP_WRITE_PROJECTS` (ids, comma-separated, or `*`):
+- `send_to_agent` `{projectId, to, text, action?, idempotencyKey}`: through the same dispatcher as the agents and the owner ([COMMS.md](COMMS.md)). The message reaches the agent as **advice** from this client, never as an owner instruction. Returns a `messageId` at once; follow it with `get_message_status` (received, replied, action state, reply text). Never creates an agent: `orch` means the existing bound session.
+- `request_account_switch` `{projectId, agent, toAccount, reason, idempotencyKey}`: files an owner approval (`direct.account_switch`, high risk); nothing switches until the owner approves and starts it.
+- `append_session_message` (older, unchanged): appends to a conversation without delivering it to any runtime.
 
 ## Security properties (tested)
 
@@ -56,9 +61,9 @@ DATA_DIR=... MCP_SIGNING_KEY_FILE=... PUBLIC_BASE_URL=https://<random>.trycloudf
 ```
 Open the printed one-time login link in the browser you use for ChatGPT, then add `https://<random>.trycloudflare.com/mcp` as the connector. Stop the tunnel afterwards: while it runs, the OAuth endpoints are public (data still needs your consent and login). A quick-tunnel hostname changes every run, so ChatGPT's connector has to be re-created each time; a named tunnel or your real domain avoids that.
 
-Plan limits (OpenAI help center, not verified here): custom MCP connectors are web-only; Pro allows read-only tools, Business/Enterprise/Edu allow write tools.
+Plan limits: **not verified** in this round. The OpenAI documentation hosts (platform.openai.com, help.openai.com) were unreachable from the environment that built this (network policy), so whether the owner's ChatGPT workspace can call write tools must be checked from the ChatGPT side (`get_capabilities` shows what the server offers this connection). The earlier note (custom connectors web-only; Pro read-only; Business/Enterprise/Edu write) is an unverified assumption.
 
 ## Not done
 
 - CIMD client ids (ChatGPT also accepts DCR, which is implemented).
-- Live test from ChatGPT; independent review of this trust boundary (required before enabling write tools).
+- Live test from ChatGPT. The round trip was shown with the MCP SDK client over the same OAuth flow (scripts/canary-roundtrip.ts), not from ChatGPT.
