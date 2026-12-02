@@ -15,6 +15,10 @@
  *   npx tsx scripts/canary-roundtrip.ts
  */
 import { execFileSync } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { mountMcp } from "../apps/server/src/integrations/mcp";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
@@ -100,6 +104,41 @@ async function main(): Promise<void> {
     result.roundTrip = { messageId: sent.message.id, duplicateReturnedSameId: dup.duplicate && dup.message.id === sent.message.id, final };
     await until("the turn to finish", () => (verdict().cls === "claude-idle" ? true : null), 120_000);
 
+    // 1b. The same round trip from an external advisor: OAuth (dynamic registration, PKCE, owner consent
+    // with the owner's real login cookie) against Commander's own MCP endpoint, then MCP tool calls.
+    // This is the local MCP SDK client, not ChatGPT.
+    const web = `http://127.0.0.1:${(s.app.server.address() as AddressInfo).port}`;
+    await mountMcp(s.ctx, s.store, { publicBaseUrl: new URL(web), signingKey: randomBytes(32), trustProxyHops: 0, log: s.app.log, enableWriteTools: true, writeProjects: [p.id] });
+    const redirect = "https://chatgpt.com/connector_platform_oauth_redirect";
+    const reg = (await (await fetch(`${web}/register`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ client_name: "Canary advisor", redirect_uris: [redirect], token_endpoint_auth_method: "client_secret_post" }) })).json()) as { client_id: string; client_secret: string };
+    const verifier = randomBytes(32).toString("base64url");
+    const au = new URL(`${web}/authorize`);
+    for (const [k, v] of Object.entries({ response_type: "code", client_id: reg.client_id, redirect_uri: redirect, code_challenge: createHash("sha256").update(verifier).digest("base64url"), code_challenge_method: "S256", state: "s1", scope: "commander:read commander:write", resource: `${web}/mcp` })) au.searchParams.set(k, v);
+    const page = await (await fetch(au, { headers: { cookie: b.cookie }, redirect: "manual" })).text();
+    const consent = await fetch(`${web}/oauth/consent`, { method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded", cookie: b.cookie, origin: web }, body: new URLSearchParams({ consent_id: /name="consent_id" value="([^"]+)"/.exec(page)![1]!, csrf: /name="csrf" value="([^"]+)"/.exec(page)![1]!, decision: "approve" }) });
+    const code = new URL(consent.headers.get("location")!).searchParams.get("code")!;
+    const tok = (await (await fetch(`${web}/token`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ grant_type: "authorization_code", code, redirect_uri: redirect, code_verifier: verifier, client_id: reg.client_id, client_secret: reg.client_secret, resource: `${web}/mcp` }) })).json()) as { access_token: string; scope: string };
+    step("external advisor authorized through OAuth", { scope: tok.scope });
+    const adv = new Client({ name: "canary-advisor", version: "1.0.0" });
+    await adv.connect(new StreamableHTTPClientTransport(new URL(`${web}/mcp`), { requestInit: { headers: { Authorization: `Bearer ${tok.access_token}` } } }));
+    const toolNames = (await adv.listTools()).tools.map((t) => t.name).sort();
+    const body = (r: unknown) => (r as { structuredContent: { data: Record<string, unknown> } }).structuredContent.data;
+    const asked = body(await adv.callTool({ name: "send_to_agent", arguments: { projectId: p.id, to: "orch", text: "Advisor question: how many files are in your working directory? Answer with just the number.", idempotencyKey: "canary-advisor-0001" } })) as { messageId: string };
+    step("advisor message stored", asked);
+    const advFinal = await until(
+      "the advisor's correlated reply",
+      async () => {
+        await s.ctx.comms!.dispatcher.pump();
+        const st = body(await adv.callTool({ name: "get_message_status", arguments: { messageId: asked.messageId } })) as { status: string; authority: string; replies: Array<{ text: string }>; receivedAt?: string };
+        return st.status === "replied" ? st : null;
+      },
+      180_000,
+    );
+    step("advisor sees the correlated reply over MCP", { status: advFinal.status, authority: advFinal.authority, receivedAt: advFinal.receivedAt, replies: advFinal.replies });
+    result.externalMcp = { client: "local MCP SDK client over OAuth (not ChatGPT)", scope: tok.scope, tools: toolNames, messageId: asked.messageId, final: advFinal };
+    await adv.close();
+    await until("the turn to finish", () => (verdict().cls === "claude-idle" ? true : null), 120_000);
+
     // 2. Permission prompt: nothing is typed.
     tmux("send-keys", "-t", `=${SESSION}:`, "-l", "Use the Bash tool to run exactly: touch canary-perm.txt");
     await sleep(300);
@@ -129,6 +168,7 @@ async function main(): Promise<void> {
     result.steps = log;
     result.ok =
       (result.roundTrip as { duplicateReturnedSameId: boolean }).duplicateReturnedSameId &&
+      (result.externalMcp as { final: { authority: string } }).final.authority === "advice" &&
       st2.wakes === 0 && (result.permissionPrompt as { noWakeOnScreen: boolean }).noWakeOnScreen &&
       st3.wakes === 0 && !(result.shell as { screenHasText: boolean }).screenHasText;
   } catch (e) {

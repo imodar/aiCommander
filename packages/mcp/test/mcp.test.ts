@@ -11,7 +11,7 @@ import { UnauthorizedError, type OAuthClientProvider } from "@modelcontextprotoc
 import type { OAuthClientInformationMixed, OAuthTokens } from "@modelcontextprotocol/sdk/shared/auth.js";
 import type { ActorRef } from "@aicommander/contracts";
 import { CommanderStore } from "@aicommander/filestore";
-import { createMcpEndpoint, type McpAuditEvent, type McpConfig } from "../src/index";
+import { type CommanderServices, createMcpEndpoint, type McpAuditEvent, type McpCaller, type McpConfig, ServiceRefusal } from "../src/index";
 
 const owner: ActorRef = { kind: "owner", id: "owner-1", displayName: "Modar" };
 const OWNER_COOKIE = "owner_session=" + randomBytes(16).toString("hex");
@@ -632,5 +632,66 @@ describe("revocation and upgrade (Codex review round 3)", () => {
     } finally {
       await rm(root, { recursive: true, force: true });
     }
+  });
+});
+
+describe("advisor tools over Commander's services", () => {
+  const calls: Array<{ fn: string; caller: McpCaller; args: unknown }> = [];
+  const services: CommanderServices = {
+    capabilities: async (caller) => (calls.push({ fn: "capabilities", caller, args: null }), { data: { ok: true }, sources: [{ source: "t", observedAt: "2026-12-02T00:00:00.000Z", confidence: "verified" }], unknowns: [] }),
+    projectStatus: async () => ({ data: {}, sources: [], unknowns: ["x"] }),
+    listAgents: async () => ({ data: { agents: [] }, sources: [{ source: "terminal", observedAt: null, confidence: "inferred" }], unknowns: ["orch: terminal not observed yet"] }),
+    agentStatus: async () => {
+      throw new ServiceRefusal("not_found", "no agent called \"ghost\"");
+    },
+    bottlenecks: async () => ({ data: { incidents: [] }, sources: [], unknowns: [] }),
+    pendingApprovals: async () => ({ data: { approvals: [] }, sources: [], unknowns: [] }),
+    messageStatus: async () => ({ data: {}, sources: [], unknowns: [] }),
+    sendToAgent: async (caller, input) => (calls.push({ fn: "send", caller, args: input }), { messageId: "cm_00000000000000000000000000", status: "stored", duplicate: false }),
+    requestAccountSwitch: async (caller, input) => (calls.push({ fn: "switch", caller, args: input }), { operationId: "apr_000000000000000000000000", state: "pending", next: "owner decides", duplicate: false }),
+  };
+  const READS = ["get_agent_status", "get_bottlenecks", "get_capabilities", "get_message_status", "get_pending_approvals", "get_project_status", "list_agents"];
+
+  it("read-only token: read tools with evidence, no write tools; annotations say read-only", async () => {
+    const h = await start({ services, enableWriteTools: true });
+    const { tokens } = await fullGrant(h.base, "commander:read");
+    const c = await mcpClient(h.base, tokens.access_token);
+    const tools = (await c.listTools()).tools;
+    const names = tools.map((t) => t.name);
+    for (const n of READS) expect(names).toContain(n);
+    expect(names).not.toContain("send_to_agent");
+    expect(names).not.toContain("request_account_switch");
+    for (const t of tools.filter((x) => READS.includes(x.name))) expect(t.annotations?.readOnlyHint).toBe(true);
+    const r = (await c.callTool({ name: "list_agents", arguments: { projectId: "prj_x" } })) as any;
+    expect(r.structuredContent.unknowns).toEqual(["orch: terminal not observed yet"]);
+    expect(r.structuredContent.confidence).toBe("inferred");
+    const nf = (await c.callTool({ name: "get_agent_status", arguments: { projectId: "prj_x", agent: "ghost" } })) as any;
+    expect(nf.isError).toBe(true);
+    expect(nf.structuredContent.errors[0].code).toBe("not_found");
+    await c.close();
+  });
+
+  it("write tools exist only with write enabled and granted; the caller comes from the token, not the arguments", async () => {
+    const off = await start({ services });
+    const g0 = await fullGrant(off.base, "commander:read commander:write");
+    const c0 = await mcpClient(off.base, g0.tokens.access_token);
+    expect((await c0.listTools()).tools.map((t) => t.name)).not.toContain("send_to_agent");
+    await c0.close();
+
+    const h = await start({ services, enableWriteTools: true });
+    const { tokens, client } = await fullGrant(h.base, "commander:read commander:write");
+    const c = await mcpClient(h.base, tokens.access_token);
+    const tools = (await c.listTools()).tools;
+    const send = tools.find((t) => t.name === "send_to_agent")!;
+    expect(send.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: false, idempotentHint: true });
+    expect(send.inputSchema.required).toEqual(expect.arrayContaining(["idempotencyKey"]));
+    const noKey = (await c.callTool({ name: "send_to_agent", arguments: { projectId: "prj_x", to: "orch", text: "hi" } })) as any;
+    expect(noKey.isError).toBe(true);
+    const r = (await c.callTool({ name: "send_to_agent", arguments: { projectId: "prj_x", to: "orch", text: "hi", idempotencyKey: "advisor-0001" } })) as any;
+    expect(r.structuredContent.data).toMatchObject({ messageId: expect.stringMatching(/^cm_/), status: "stored" });
+    const sent = calls.find((x) => x.fn === "send")!;
+    expect(sent.caller.clientId).toBe(client.client_id);
+    expect(sent.caller.scopes).toContain("commander:write");
+    await c.close();
   });
 });

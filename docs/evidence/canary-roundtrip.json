@@ -8,7 +8,7 @@
     "final": {
       "message": {
         "id": "cm_0BVTFD07TBSJAT38K503Y6E24W",
-        "projectId": "prj_01M8TECRQB9DFPM3DT2MR6TSPH",
+        "projectId": "prj_01M8TENE07HQJYPTYYVZP7RZT6",
         "from": {
           "kind": "owner",
           "id": "owner",
@@ -16,21 +16,21 @@
         },
         "authority": "owner-instruction",
         "to": {
-          "agentId": "ag_6504f625b8f61f37",
+          "agentId": "ag_d79aefeea9f1b4a1",
           "name": "orch"
         },
         "kind": "message",
         "status": "replied",
-        "submittedAt": "2026-12-02T03:57:24.689Z",
-        "receivedAt": "2026-12-02T03:57:26.247Z",
-        "repliedAt": "2026-12-02T03:57:29.021Z",
+        "submittedAt": "2026-12-02T04:02:08.607Z",
+        "receivedAt": "2026-12-02T04:02:10.145Z",
+        "repliedAt": "2026-12-02T04:02:12.755Z",
         "replies": [
-          "cm_DKED8PE6A692N96E1TDEC7HWDB"
+          "cm_8D1FAD6PTF36NV5EQNRG4043NN"
         ],
         "wakes": 1,
         "lastWake": {
-          "wakeId": "wk_a52b8123518fa047",
-          "at": "2026-12-02T03:57:24.734Z",
+          "wakeId": "wk_ccb55d2ca4e82cb7",
+          "at": "2026-12-02T04:02:08.640Z",
           "generation": 1,
           "result": "submitted",
           "reason": "the wake line was submitted"
@@ -39,11 +39,11 @@
       },
       "replies": [
         {
-          "id": "cm_DKED8PE6A692N96E1TDEC7HWDB",
-          "projectId": "prj_01M8TECRQB9DFPM3DT2MR6TSPH",
+          "id": "cm_8D1FAD6PTF36NV5EQNRG4043NN",
+          "projectId": "prj_01M8TENE07HQJYPTYYVZP7RZT6",
           "from": {
             "kind": "agent",
-            "id": "ag_6504f625b8f61f37",
+            "id": "ag_d79aefeea9f1b4a1",
             "name": "orch"
           },
           "authority": "peer-request",
@@ -54,12 +54,70 @@
           "kind": "message",
           "replyTo": "cm_0BVTFD07TBSJAT38K503Y6E24W",
           "status": "stored",
-          "submittedAt": "2026-12-02T03:57:29.008Z",
+          "submittedAt": "2026-12-02T04:02:12.742Z",
           "replies": [],
           "wakes": 0,
-          "text": "PONG /tmp/aic-canary-LXp7oT/repos/canary"
+          "text": "PONG /tmp/aic-canary-AcUjV7/repos/canary"
         }
       ]
+    }
+  },
+  "externalMcp": {
+    "client": "local MCP SDK client over OAuth (not ChatGPT)",
+    "scope": "commander:read commander:write",
+    "tools": [
+      "append_session_message",
+      "get_agent_status",
+      "get_bottlenecks",
+      "get_capabilities",
+      "get_conversation",
+      "get_message_status",
+      "get_pending_approvals",
+      "get_project",
+      "get_project_document",
+      "get_project_status",
+      "list_agents",
+      "list_projects",
+      "list_sessions",
+      "request_account_switch",
+      "send_to_agent"
+    ],
+    "messageId": "cm_RGAFF87D9EN5741K0GC0R32MW7",
+    "final": {
+      "id": "cm_RGAFF87D9EN5741K0GC0R32MW7",
+      "projectId": "prj_01M8TENE07HQJYPTYYVZP7RZT6",
+      "from": {
+        "kind": "advisor",
+        "id": "mcp:55101fa4-4277-4b15-8950-5b97d542bac1",
+        "name": "Canary advisor"
+      },
+      "authority": "advice",
+      "to": {
+        "agentId": "ag_d79aefeea9f1b4a1",
+        "name": "orch"
+      },
+      "kind": "message",
+      "status": "replied",
+      "submittedAt": "2026-12-02T04:02:15.346Z",
+      "receivedAt": "2026-12-02T04:02:25.912Z",
+      "repliedAt": "2026-12-02T04:02:30.138Z",
+      "replies": [
+        {
+          "id": "cm_AYH5M53G62XDGEKD9GNNT8P5NV",
+          "from": "orch",
+          "at": "2026-12-02T04:02:30.127Z",
+          "text": "0"
+        }
+      ],
+      "wakes": 1,
+      "lastWake": {
+        "wakeId": "wk_f3504580e3a4223a",
+        "at": "2026-12-02T04:02:24.522Z",
+        "generation": 1,
+        "result": "submitted",
+        "reason": "the wake line was submitted"
+      },
+      "text": "Advisor question: how many files are in your working directory? Answer with just the number."
     }
   },
   "permissionPrompt": {
@@ -86,7 +144,7 @@
   },
   "steps": [
     {
-      "at": "2026-12-02T03:57:23.640Z",
+      "at": "2026-12-02T04:02:07.565Z",
       "step": "started real Claude Code session",
       "detail": {
         "session": "orch-canary",
@@ -106,7 +164,7 @@
       }
     },
     {
-      "at": "2026-12-02T03:57:24.679Z",
+      "at": "2026-12-02T04:02:08.599Z",
       "step": "receiver terminal verified idle",
       "detail": {
         "cls": "claude-idle",
@@ -115,7 +173,7 @@
       }
     },
     {
-      "at": "2026-12-02T03:57:24.723Z",
+      "at": "2026-12-02T04:02:08.634Z",
       "step": "owner message persisted",
       "detail": {
         "http": 201,
@@ -124,7 +182,7 @@
       }
     },
     {
-      "at": "2026-12-02T03:57:24.728Z",
+      "at": "2026-12-02T04:02:08.639Z",
       "step": "same idempotency key again",
       "detail": {
         "duplicate": true,
@@ -132,25 +190,25 @@
       }
     },
     {
-      "at": "2026-12-02T03:57:29.635Z",
+      "at": "2026-12-02T04:02:13.538Z",
       "step": "correlated reply visible to the owner",
       "detail": {
         "status": "replied",
-        "receivedAt": "2026-12-02T03:57:26.247Z",
+        "receivedAt": "2026-12-02T04:02:10.145Z",
         "lastWake": {
-          "wakeId": "wk_a52b8123518fa047",
-          "at": "2026-12-02T03:57:24.734Z",
+          "wakeId": "wk_ccb55d2ca4e82cb7",
+          "at": "2026-12-02T04:02:08.640Z",
           "generation": 1,
           "result": "submitted",
           "reason": "the wake line was submitted"
         },
         "replies": [
           {
-            "id": "cm_DKED8PE6A692N96E1TDEC7HWDB",
-            "projectId": "prj_01M8TECRQB9DFPM3DT2MR6TSPH",
+            "id": "cm_8D1FAD6PTF36NV5EQNRG4043NN",
+            "projectId": "prj_01M8TENE07HQJYPTYYVZP7RZT6",
             "from": {
               "kind": "agent",
-              "id": "ag_6504f625b8f61f37",
+              "id": "ag_d79aefeea9f1b4a1",
               "name": "orch"
             },
             "authority": "peer-request",
@@ -161,16 +219,49 @@
             "kind": "message",
             "replyTo": "cm_0BVTFD07TBSJAT38K503Y6E24W",
             "status": "stored",
-            "submittedAt": "2026-12-02T03:57:29.008Z",
+            "submittedAt": "2026-12-02T04:02:12.742Z",
             "replies": [],
             "wakes": 0,
-            "text": "PONG /tmp/aic-canary-LXp7oT/repos/canary"
+            "text": "PONG /tmp/aic-canary-AcUjV7/repos/canary"
           }
         ]
       }
     },
     {
-      "at": "2026-12-02T03:57:36.094Z",
+      "at": "2026-12-02T04:02:15.323Z",
+      "step": "external advisor authorized through OAuth",
+      "detail": {
+        "scope": "commander:read commander:write"
+      }
+    },
+    {
+      "at": "2026-12-02T04:02:15.361Z",
+      "step": "advisor message stored",
+      "detail": {
+        "messageId": "cm_RGAFF87D9EN5741K0GC0R32MW7",
+        "status": "stored",
+        "duplicate": false
+      }
+    },
+    {
+      "at": "2026-12-02T04:02:30.459Z",
+      "step": "advisor sees the correlated reply over MCP",
+      "detail": {
+        "status": "replied",
+        "authority": "advice",
+        "receivedAt": "2026-12-02T04:02:25.912Z",
+        "replies": [
+          {
+            "id": "cm_AYH5M53G62XDGEKD9GNNT8P5NV",
+            "from": "orch",
+            "at": "2026-12-02T04:02:30.127Z",
+            "text": "0"
+          }
+        ]
+      }
+    },
+    {
+      "at": "2026-12-02T04:02:36.917Z",
       "step": "permission prompt: no paste, no Enter",
       "detail": {
         "verdict": {
@@ -185,7 +276,7 @@
       }
     },
     {
-      "at": "2026-12-02T03:57:37.986Z",
+      "at": "2026-12-02T04:02:38.807Z",
       "step": "shell: no paste, no Enter",
       "detail": {
         "command": "sh",

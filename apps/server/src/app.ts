@@ -155,6 +155,8 @@ export interface AppContext {
   mountRaw(match: (path: string) => boolean, handler: (req: IncomingMessage, res: ServerResponse) => void): void;
   /** Messages to native agent sessions (one dispatcher for the owner, agents and external advisors). */
   comms?: CommsContext;
+  /** Open incidents and rule coverage for a project (the observer), when it runs. */
+  incidents?: (projectId: string) => Promise<unknown>;
 }
 
 export interface CommsContext {
