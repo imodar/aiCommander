@@ -636,7 +636,8 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
       agent: a,
       connected: !!m,
       lastCallAt: m ? (channelRef?.lastCall(m.id)?.at ?? null) : null,
-      runtimeStartedAt: toolAccess.startedAt(a),
+      // The later of the process's start (from its age) and the runtime's own SessionStart report.
+      runtimeStartedAt: [toolAccess.startedAt(a), lifecycle.get(a.agentId)?.sessionStartedAt ?? null].filter((x): x is string => !!x).sort().at(-1) ?? null,
       block: toolAccess.peek(a),
       messages: dispatcher.list({ agentId: a.agentId }),
       maxWakes: 3,
@@ -738,7 +739,7 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
     },
   };
   ctx.mountRaw((p) => p === CHANNEL_PATH, channelHandler(channel, store, undefined, channelMemory));
-  ctx.mountRaw((p) => p === HOOKS_PATH, hooksHandler({ channel, identity: identityOf, dispatcher, lifecycle, notify: (pid) => bus.notify(pid as ProjectIdT) }));
+  ctx.mountRaw((p) => p === HOOKS_PATH, hooksHandler({ channel, identity: identityOf, dispatcher, lifecycle, notify: (pid) => bus.notify(pid as ProjectIdT), control: (pid) => controls.state(pid), controlReason: (pid) => controls.get(pid)?.reason }));
 
   // Direct mode: the owner types into native Claude Code sessions; Commander is only the terminal.
   direct = await DirectService.load({
@@ -781,6 +782,25 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
     channelConfig,
     hooksConfig,
     onEnded: (rec) => channel.forget("commander", rec.name),
+    // Commander's lifecycle hooks for a native session (on per session by the owner): a fresh connection
+    // (rotated token, written to the session's 0600 token file) right before it starts with them.
+    nativeHooks: {
+      url: (source) => urlFor(source)?.replace(/\/mcp$/, "/hooks") ?? null,
+      prepare: async (pid, source, name, config, folder) => {
+        const m = channel.byTarget(pid, source, name);
+        const url = urlFor(source);
+        if (!m) return { ok: false as const, reason: "it is not connected to the Agent Channel yet" };
+        if (!url) return { ok: false as const, reason: "no channel address this session can reach" };
+        const token = await channel.prepareRotation(m.id);
+        const r = await direct!.installChannel(source, name, folder, url, token, config);
+        if (!r.ok) {
+          await channel.discardRotation(m.id);
+          return r;
+        }
+        await channel.promoteRotation(m.id);
+        return { ok: true as const };
+      },
+    },
     ...(deps.direct?.binaries ? { binaries: deps.direct.binaries } : {}),
     ...(deps.direct?.commanderSocket ? { commanderSocket: deps.direct.commanderSocket } : {}),
   });

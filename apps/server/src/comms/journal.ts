@@ -65,6 +65,11 @@ export const CommsEvent = z.discriminatedUnion("t", [
     reason: z.string().max(300),
   }),
   /** The receiver's own authenticated runtime read the message: the receiver acknowledgment. */
+  /**
+   * The receiver's runtime was told, through Commander's lifecycle hooks, that messages wait (after a tool
+   * call, at the end of a turn, at start): nothing was typed. Delivery into its context, not its read.
+   */
+  z.strictObject({ t: z.literal("notified"), at: At, ids: z.array(Id).min(1).max(200), agentId: z.string().max(40), generation: z.int().min(0), via: z.enum(["post_tool", "stop", "session_start", "prompt"]) }),
   z.strictObject({ t: z.literal("received"), at: At, id: Id, agentId: z.string().max(40), generation: z.int().min(0), via: z.enum(["inbox", "hook"]) }),
   z.strictObject({ t: z.literal("replied"), at: At, id: Id, replyId: Id }),
   z.strictObject({ t: z.literal("action"), at: At, id: Id, state: ActionState, note: z.string().max(2000).optional(), evidence: z.string().max(2000).optional(), by: z.string().max(40) }),
@@ -136,6 +141,9 @@ export interface MessageState {
   completionEvidence?: string;
   cancelledAt?: string;
   cancelledBy?: string;
+  /** Told through the receiver's hooks (no typing): how often, and the last time. */
+  notices?: number;
+  notifiedAt?: string;
   failedReason?: string;
   /** Not journaled: why it waits right now (set by the dispatcher on each pass). */
   waitReason?: string;
@@ -207,6 +215,16 @@ export function apply(state: Map<string, MessageState>, wakes: Map<string, strin
         if (!m || m.lastWake?.wakeId !== e.wakeId) continue;
         m.lastWake = { ...m.lastWake, result: e.result, reason: e.reason };
         if (m.status === "woken") m.status = e.result === "submitted" ? "woken" : e.result === "uncertain" ? "uncertain" : "queued";
+      }
+      return;
+    }
+    case "notified": {
+      for (const id of e.ids) {
+        const m = state.get(id);
+        if (!m || m.receivedAt || isClosed(m)) continue;
+        m.notices = (m.notices ?? 0) + 1;
+        m.notifiedAt = e.at;
+        if (m.status === "stored" || m.status === "queued") m.status = "woken";
       }
       return;
     }
@@ -418,6 +436,9 @@ export class CommsJournal {
         kept.push({ ...e, ids });
       } else if (e.t === "wake_result") {
         if (keptWakes.has(e.wakeId)) kept.push(e);
+      } else if (e.t === "notified") {
+        const ids = e.ids.filter((i) => keep.has(i));
+        if (ids.length) kept.push({ ...e, ids });
       } else if (keep.has(e.id)) kept.push(e);
     }
     for (const e of kept) await log.append(() => e);

@@ -174,6 +174,7 @@ function securityEntry(e: SecurityEvent): AuditEntry {
     "comms.message_cancelled": `Message withdrawn by ${who}`,
     "comms.control_changed": `Project HOLD / FREEZE / STOP changed by ${who}`,
     "direct.account_switch": `Claude account switch step by ${who}`,
+    "direct.hooks_changed": `Commander hooks of a session changed by ${who}`,
     "recovery.action": `Bounded recovery action by ${who}`,
   };
   return {

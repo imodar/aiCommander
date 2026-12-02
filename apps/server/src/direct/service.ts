@@ -46,6 +46,7 @@ import {
   AUTH_BUFFER,
   type LaunchFlag,
   parseLaunchArgv,
+  tokenFile,
   validFlags,
   PARK_COMMAND,
   snapCommand,
@@ -105,6 +106,11 @@ export const NativeRecord = z.strictObject({
   seenAt: z.string(),
   /** Last started or restarted from Commander. */
   startedAt: z.string().optional(),
+  /**
+   * The owner turned Commander's lifecycle hooks on for it: started from Commander, it reports its turns and
+   * tool calls, is told about waiting messages after any tool call, and cannot run tools while STOP is set.
+   */
+  hooks: z.boolean().optional(),
   /** Its Claude Code launch flags as last read from the running process (--agent, --model, ...), carried by Start and Restart. */
   flags: z.array(z.strictObject({ f: z.string().max(60), v: z.string().max(300).optional() })).max(20).optional(),
 });
@@ -139,6 +145,15 @@ export interface DirectDeps {
   commanderSocket?: string;
   /** Agent channel: path of an --mcp-config file that connects this session to Commander (a fresh token each launch). */
   channelConfig?: (rec: DirectSession) => Promise<string | null>;
+  /**
+   * Commander's lifecycle hooks for native sessions (on per session by the owner): the hooks address a source's
+   * sessions reach, and a fresh channel connection (token rotated, written to the session's 0600 token file)
+   * made right before the session starts with hooks.
+   */
+  nativeHooks?: {
+    url(source: string): string | null;
+    prepare(projectId: string, source: string, name: string, config: string, folder: string): Promise<{ ok: true } | { ok: false; reason: string }>;
+  };
   /** Path of a --settings file with the session's lifecycle hooks (reported to Commander), or null. */
   hooksConfig?: (rec: DirectSession) => Promise<string | null>;
   /** Called after a Commander-started session was ended (its channel token is revoked). */
@@ -197,7 +212,7 @@ export interface LiveSession {
   preview: string[] | null;
   direct?: DirectSessionView;
   /** A Claude Code session Commander remembers (not one it started): it can be started or restarted from the project screen. */
-  native?: { resumes: "own" | "latest" | "new"; startedAt?: string; account: string | null };
+  native?: { resumes: "own" | "latest" | "new"; startedAt?: string; account: string | null; hooks?: boolean };
 }
 
 /** What a Claude Code pane shows right now, from its last lines. Pure, for tests. */
@@ -670,7 +685,7 @@ export class DirectService {
    * a background window runs `claude mcp add` (local scope, the session's folder) as the session's
    * own user, then closes. Nothing is typed into the session itself. Tools load at its next start.
    */
-  async installChannel(source: string, session: string, folder: string, url: string, token: string, config = ".claude"): Promise<{ ok: true } | { ok: false; reason: string }> {
+  async installChannel(source: string, session: string, folder: string, url: string, token: string, config = ".claude", withTokenFile = true): Promise<{ ok: true } | { ok: false; reason: string }> {
     if (!CONFIG_SUFFIX.test(config)) return { ok: false, reason: "invalid account folder" };
     const src = this.sourceById(source);
     if (!src || source === COMMANDER_SOURCE_ID) return { ok: false, reason: "not a session source" };
@@ -686,7 +701,10 @@ export class DirectService {
       // A window started from docker exec gets docker's default PATH: Claude Code's native installer uses ~/.local/bin.
       // The session's account (config folder): local scope lives in that folder's .claude.json.
       const env = config === ".claude" ? "" : `export CLAUDE_CONFIG_DIR="$HOME/${config}"; `;
-      const cmd = `PATH="$HOME/.local/bin:$PATH"; ${env}${claude} mcp remove --scope local commander >/dev/null 2>&1; ${claude} mcp add --scope local --transport http commander ${url} --header 'Authorization: Bearer ${token}' >/dev/null 2>&1; tmux set-option -g @achan-ok $?`;
+      // The same token also goes into a 0600 file next to the account's settings, for Commander's lifecycle hooks
+      // (the start line reads it into the environment; it is never put on a command line there).
+      const file = withTokenFile ? ` r=$?; (umask 077; mkdir -p "$HOME/${config}" && printf '%s' '${token}' > "${tokenFile(config, session)}") 2>/dev/null; tmux set-option -g @achan-ok $r` : " tmux set-option -g @achan-ok $?";
+      const cmd = `PATH="$HOME/.local/bin:$PATH"; ${env}${claude} mcp remove --scope local commander >/dev/null 2>&1; ${claude} mcp add --scope local --transport http commander ${url} --header 'Authorization: Bearer ${token}' >/dev/null 2>&1;${file}`;
       const r = await this.run(tmuxArgv(src, this.bin, ["new-window", "-d", "-n", "achan-connect", "-c", folder, "-t", `=${session}:`, cmd]));
       if (r.code !== 0) throw new Error(r.stderr.trim().split("\n").slice(-1)[0]?.slice(0, 200) || `exit ${r.code}`);
       for (let i = 0; i < 40; i++) {
@@ -820,7 +838,7 @@ export class DirectService {
         changed = true;
       }
       rec.seenAt = now;
-      row.native = { resumes: this.nativeResumes(rec), account: rec.resumeId ? (rec.config ?? ".claude") : null, ...(rec.startedAt ? { startedAt: rec.startedAt } : {}) };
+      row.native = { resumes: this.nativeResumes(rec), account: rec.resumeId ? (rec.config ?? ".claude") : null, ...(rec.startedAt ? { startedAt: rec.startedAt } : {}), ...(rec.hooks ? { hooks: true } : {}) };
       if (!rec.idAt || Date.now() - Date.parse(rec.idAt) > SID_TTL_MS) void this.lookupSid(rec).catch(() => {});
     }
     const ok = new Map(sources.filter((x) => x.state === "ok").map((x) => [x.id, x]));
@@ -842,7 +860,7 @@ export class DirectService {
         attachedClients: 0,
         createdAt: null,
         preview: null,
-        native: { resumes: this.nativeResumes(rec), account: rec.resumeId ? (rec.config ?? ".claude") : null, ...(rec.startedAt ? { startedAt: rec.startedAt } : {}) },
+        native: { resumes: this.nativeResumes(rec), account: rec.resumeId ? (rec.config ?? ".claude") : null, ...(rec.startedAt ? { startedAt: rec.startedAt } : {}), ...(rec.hooks ? { hooks: true } : {}) },
       });
     }
     if (changed) await this.saveNatives().catch(() => {});
@@ -892,7 +910,7 @@ export class DirectService {
    * server, under its name, in its folder, continuing its own conversation where Commander knows it.
    * A running one is restarted in place (tmux respawn-pane: attached terminals stay attached).
    */
-  async startNative(projectId: ProjectId, source: string, name: string): Promise<{ restarted: boolean; resumes: "own" | "latest" | "new"; launch: string[]; launchKnown: boolean }> {
+  async startNative(projectId: ProjectId, source: string, name: string): Promise<{ restarted: boolean; resumes: "own" | "latest" | "new"; launch: string[]; launchKnown: boolean; hooks: boolean }> {
     if (this.deps.paused()) throw new HttpError(423, "unavailable", "AI actions are paused (Backup & Recovery). Resume them to start a session.", true);
     const rec = this.natives.find((r) => r.projectId === projectId && r.source === source && r.name === name);
     if (!rec) throw new HttpError(404, "not_found", "Commander has not seen a Claude Code session by that name in this project");
@@ -924,8 +942,9 @@ export class DirectService {
       rec.flags = flags.map(([f, v]) => (v === undefined ? { f } : { f, v }));
     } else flags = (rec.flags ?? []).map((x) => (x.v === undefined ? [x.f] : [x.f, x.v]) as LaunchFlag);
     if (!validFlags(flags)) throw new HttpError(409, "conflict", `${name} was not started: its remembered launch settings are not ones Commander can pass on`);
+    const hooks = rec.hooks ? await this.prepareHooks(rec) : undefined;
     const resumes = this.nativeResumes(rec);
-    const cmd = runCommand(resumes === "own" ? { id: rec.resumeId!, config: rec.config ?? ".claude" } : resumes === "latest" ? "continue" : "new", rec.config ?? ".claude", flags);
+    const cmd = runCommand(resumes === "own" ? { id: rec.resumeId!, config: rec.config ?? ".claude" } : resumes === "latest" ? "continue" : "new", rec.config ?? ".claude", flags, hooks);
     const r = await this.run(
       tmuxArgv(src, this.bin, running ? ["respawn-pane", "-k", "-t", `=${name}:`, "-c", rec.path, cmd] : ["new-session", "-d", "-s", name, "-c", rec.path, cmd]),
     );
@@ -934,7 +953,27 @@ export class DirectService {
     rec.startedAt = rec.seenAt;
     rec.idAt = null; // look again once it runs
     await this.saveNatives().catch(() => {});
-    return { restarted: running, resumes, launch: flags.map(([f, v]) => (v === undefined ? f : `${f} ${v}`)), launchKnown: running || rec.flags !== undefined };
+    return { restarted: running, resumes, launch: flags.map(([f, v]) => (v === undefined ? f : `${f} ${v}`)), launchKnown: running || rec.flags !== undefined, hooks: !!hooks };
+  }
+
+  /** A fresh channel connection with its token file, for a start with Commander's hooks; refuses with the reason. */
+  private async prepareHooks(rec: NativeRecord): Promise<{ url: string; name: string }> {
+    const url = this.deps.nativeHooks?.url(rec.source) ?? null;
+    if (!url || !this.deps.nativeHooks) throw new HttpError(409, "conflict", `${rec.name} was not started: Commander's hooks are on for it, but there is no channel address its source can reach (AICOMMANDER_ALLOWED_ORIGINS)`);
+    const r = await this.deps.nativeHooks.prepare(rec.projectId, rec.source, rec.name, rec.config ?? ".claude", rec.path);
+    if (!r.ok) throw new HttpError(409, "conflict", `${rec.name} was not started: its channel connection for the hooks could not be prepared (${r.reason.slice(0, 200)})`);
+    return { url, name: rec.name };
+  }
+
+  /** The owner turns Commander's hooks on or off for a remembered session; it applies at its next start. */
+  async setNativeHooks(projectId: string, source: string, name: string, on: boolean): Promise<{ hooks: boolean; appliesAt: "next start" }> {
+    const rec = this.natives.find((r) => r.projectId === projectId && r.source === source && r.name === name);
+    if (!rec) throw new HttpError(404, "not_found", "Commander has not seen a Claude Code session by that name in this project");
+    if (on && !this.deps.nativeHooks?.url(source)) throw new HttpError(409, "conflict", "there is no channel address this session's source can reach, so it could not report to Commander");
+    if (on) rec.hooks = true;
+    else delete rec.hooks;
+    await this.saveNatives();
+    return { hooks: on, appliesAt: "next start" };
   }
 
   /** The remembered session's account folder (".claude" when not known), for the agent channel's connect line. */
@@ -1183,7 +1222,9 @@ export class DirectService {
   /** Starts Claude Code in the session's pane: that conversation, that account folder, those approved flags, no shell after it. */
   async launchNative(projectId: string, source: string, name: string, id: string, config: string, flags: LaunchFlag[]): Promise<void> {
     const { rec, src } = this.nativeSource(projectId, source, name);
-    const cmd = runCommand({ id, config }, config, flags);
+    // With hooks on, the switch's own channel install (prepared token, token file included) is the connection.
+    const url = rec.hooks ? (this.deps.nativeHooks?.url(source) ?? null) : null;
+    const cmd = runCommand({ id, config }, config, flags, url ? { url, name } : undefined);
     rec.flags = flags.map(([f, v]) => (v === undefined ? { f } : { f, v }));
     const list = await this.tmuxSessions(src);
     const running = "sessions" in list && list.sessions.some((t) => t.name === name);

@@ -120,3 +120,61 @@ ChatGPT cannot be woken by a server: it talks to Commander only during one of it
 - The VAPID key pair is made on first use and kept in the secret store. Needs `AICOMMANDER_SECRETS_DIR` and an https address (`AICOMMANDER_PUBLIC_BASE_URL`, or an https entry in `AICOMMANDER_ALLOWED_ORIGINS`).
 - Only the push services of the major browsers are accepted as device addresses; a device the push service reports gone is removed. Pushes are coalesced to at most one per 20 seconds.
 
+
+## Reliable delivery to busy agents (communication control plane)
+
+### Assessment (what existed, what was added)
+
+| Need | Before | Now |
+|---|---|---|
+| Durable, idempotent messages | journal + idempotency keys | unchanged; plus priority, refs, correlation id, per-message expiry, withdrawal |
+| Delivery vs action states | separate | unchanged; four acknowledgments named explicitly (below) |
+| Idle agent | guarded wake (typed line, verified box) | unchanged; wake line says how to load a deferred tool |
+| Busy agent | waited for idle or a Stop hook (Commander-started sessions only) | **Commander's hooks for native sessions**: notice after any tool call, by priority; STOP enforced on tool calls |
+| "Can it read its inbox?" | not visible | **communication health** per agent, from evidence |
+| Held messages | silently absent from `check_inbox` | listed under `held` with the reason |
+
+### Lifecycle and acknowledgments
+
+Delivery status: `stored` → `queued` (waiting, with reason) → `woken` (told: a typed wake line or a hook notice) → `received` (the receiver's own runtime called `check_inbox`) → `replied`; closed: `failed`, `cancelled` (withdrawn before the read), `expired`. The requested action is tracked apart: `accepted`, `in_progress`, `blocked`, `done` (with evidence), `declined`.
+
+`acks` on every message: **transport** (Commander stored it), **agent** (the receiver itself read it), **execution** (it accepted the action), **completion** (it reported done, with the evidence it gave). A notice in the receiver's context is never counted as its read.
+
+### Priorities
+
+| | Mid-turn notice (hooks) | Who may send |
+|---|---|---|
+| critical | at the next tool call | owner, Commander |
+| high | at the next tool call, then at most every 30 s | anyone |
+| normal | at most every 3 minutes | anyone |
+| low | only at the turn's end | anyone |
+
+The inbox is read highest priority first. STOP / FREEZE / HOLD are controls, not messages (below).
+
+### Busy agents: why hooks, not a communication subagent
+
+Measured on Claude Code 2.1.334: the `Agent` tool has no background mode, so a subagent can run only inside the parent's turn and cannot be triggered from outside while the parent works. Instead Commander itself is the deterministic communication worker (it stores, acknowledges transport, classifies, routes), and the runtime's own hooks carry the notice:
+
+- `PostToolUse`: after any tool call of a busy session, Commander may add a short notice ("Commander inbox: 1 new message (1 urgent) from orch …") to its context. No text is typed; the turn is not interrupted; the message content is not in the notice.
+- `PreToolUse`: while the owner's STOP is set, every tool call except the `mcp__commander__*` tools is refused, whatever the model decides.
+- `Stop` / `SessionStart` / `UserPromptSubmit`: the turn-end and start notices, as before.
+
+Evidence (real Claude Code 2.1.334 with a scripted stand-in model, Commander's own start line, hooks handler, dispatcher and journal): a high message submitted while the session was mid-turn reached the model's context right after its first tool call, in the same turn, with nothing typed (the test's terminal throws on any typing); the owner then set STOP and the next two tool calls did not run, the model saw the reason; the token reached the hook header from the environment and was on no command line. The read stays the agent's own `check_inbox`.
+
+### Turning the hooks on for orch / tl (owner)
+
+1. Deploy, then refresh the root helper (it accepts the new start and connect lines): `docker-access.sh --refresh` as root.
+2. On the project screen, under the session: "Mid-turn messages and STOP: Turn on". It applies at the session's next start from Commander.
+3. Restart it from Commander when it is idle. Commander rotates its channel token (written into the account folder's 0600 `commander-channel-<session>.token`), starts it with `--settings` hooks whose header reads the token from `COMMANDER_CHANNEL_TOKEN`, and keeps its launch flags (`--agent …`). If the session is not connected to the Agent Channel, it is not restarted (never silently without hooks).
+
+### Communication health
+
+Per agent: `verified` only when its current runtime itself called the Agent Channel after it started (runtime start = process age from the snapshot, or its SessionStart hook); `broken` when its agent definition hides `check_inbox` / `reply_to_message`, or it was woken the maximum number of times since it started and never read; `unverified` otherwise; `not_connected` without membership. Shown under "To" in the Messages box, in the observer's agent rows, the agents API and MCP (`list_agents`, `get_agent_status`).
+
+### Known limits
+
+- A session started with `--agent X` reads X's definition from **its own working folder** (tl runs in `.claude/worktrees/tl-home`). Commander checks the definition as imported from the project, so a worktree that is behind can still hide the tools; the health then shows `broken` after the wakes, with the restart named.
+- A notice puts the information in the session's context; whether it reads and acts is still the model's decision (its read is the acknowledgment). STOP is the control that does not depend on it.
+- FREEZE and HOLD govern messages, not tool calls.
+- Hooks and the health's runtime start need the refreshed helper; without it Commander falls back to the previous lines.
+- ChatGPT cannot be woken by a server: the owner is notified instead (Web Push), and `list_my_messages` finds the answers.

@@ -128,6 +128,9 @@ export interface MessageView {
    */
   acks: { transport: string; agent: string | null; execution: string | null; completion: { at: string; evidence: string | null } | null };
   cancelledAt?: string | undefined;
+  /** Told through its hooks (no typing): count and last time. */
+  notices: number;
+  notifiedAt?: string | undefined;
 }
 
 const RANK: Record<Priority, number> = { critical: 0, high: 1, normal: 2, low: 3 };
@@ -191,6 +194,8 @@ export class Dispatcher {
         completion: m.completedAt ? { at: m.completedAt, evidence: m.completionEvidence ?? null } : null,
       },
       cancelledAt: m.cancelledAt,
+      notices: m.notices ?? 0,
+      notifiedAt: m.notifiedAt,
     };
   }
 
@@ -455,6 +460,17 @@ export class Dispatcher {
     return out;
   }
 
+  /**
+   * Unread messages to this receiver that are held now (owner's pause, HOLD / FREEZE / STOP, paused project),
+   * with the reason: an inbox must say they exist, or the receiver believes it has nothing.
+   */
+  async held(agent: AgentIdentity): Promise<Array<{ id: string; from: string; kind: "message" | "request"; priority: Priority; submittedAt: string; reason: string }>> {
+    const el = await this.eligible(agent);
+    return this.unread(agent.agentId)
+      .filter((m) => !el.includes(m))
+      .map((m) => ({ id: m.id, from: m.from.name, kind: m.kind, priority: m.priority, submittedAt: m.submittedAt, reason: this.waits.get(m.id) ?? "held" }));
+  }
+
   /** Messages already read but not answered (a session can look at them again). */
   open(agent: AgentIdentity, limit = 20): Array<MessageView & { text: string }> {
     return [...this.deps.journal.state.values()]
@@ -513,14 +529,41 @@ export class Dispatcher {
   }
 
   /** Text for a Stop hook: tells a session at the end of its turn that messages wait, without typing. */
-  async turnEndNotice(agent: AgentIdentity): Promise<string | null> {
-    const n = (await this.eligible(agent)).length;
-    if (!n || agent.binding.state === "switching") return null;
-    return `${n === 1 ? "A new message is" : `${n} new messages are`} waiting in your Commander inbox. Call check_inbox (commander MCP server) to read, then reply_to_message.`;
+  async turnEndNotice(agent: AgentIdentity, via: "stop" | "session_start" | "prompt" = "stop"): Promise<string | null> {
+    const el = await this.eligible(agent);
+    if (!el.length || agent.binding.state === "switching") return null;
+    await this.deps.journal.append({ t: "notified", at: this.iso(), ids: el.map((m) => m.id).slice(0, 200), agentId: agent.agentId, generation: agent.binding.generation, via });
+    return `${summary(el)} Call check_inbox (commander MCP server; if it is listed as deferred, load it with ToolSearch first) to read, then reply_to_message.`;
+  }
+
+  /**
+   * After a tool call of a busy session (PostToolUse hook): whether to tell it, now, that messages wait,
+   * without typing and without ending its turn. By the highest waiting priority: critical at once, high at
+   * most every 30 s, normal at most every 3 minutes, low never mid-turn (it waits for the turn's end).
+   * `sinceLastMs`: time since this runtime was last told (null: never).
+   */
+  async midTurnNotice(agent: AgentIdentity, sinceLastMs: number | null): Promise<string | null> {
+    if (agent.binding.state === "switching") return null;
+    const el = await this.eligible(agent);
+    if (!el.length) return null;
+    const gap = MID_TURN_GAP[el[0]!.priority];
+    if (gap === null || (sinceLastMs !== null && sinceLastMs < gap)) return null;
+    await this.deps.journal.append({ t: "notified", at: this.iso(), ids: el.map((m) => m.id).slice(0, 200), agentId: agent.agentId, generation: agent.binding.generation, via: "post_tool" });
+    return `${summary(el)} When the step you are in is done (do not abandon your task for it unless a message says so), call check_inbox (commander MCP server; if it is listed as deferred, load it with ToolSearch first) and answer with reply_to_message.`;
   }
 }
 
 const AGENT_LIKE = /^ag_[0-9a-f]{16}$/;
+const MID_TURN_GAP: Record<Priority, number | null> = { critical: 0, high: 30_000, normal: 3 * 60_000, low: null };
+
+/** "Commander inbox: 2 new messages (1 high) from orch, ChatGPT." No message content. */
+function summary(el: MessageState[]): string {
+  const n = el.length;
+  const urgent = el.filter((m) => m.priority === "critical" || m.priority === "high");
+  const from = [...new Set(el.map((m) => m.from.name))].slice(0, 4).join(", ");
+  const pri = urgent.length ? ` (${urgent.filter((m) => m.priority === "critical").length ? "critical, " : ""}${urgent.length} urgent)` : "";
+  return `Commander inbox: ${n === 1 ? "1 new message" : `${n} new messages`}${pri} from ${from}.`;
+}
 function contentHashShort(text: string): string {
   let h = 0;
   for (let i = 0; i < text.length; i++) h = (h * 31 + text.charCodeAt(i)) >>> 0;

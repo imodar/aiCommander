@@ -273,7 +273,28 @@ export function parseLaunchArgv(argv: string[]): { flags: LaunchFlag[] } | { unk
  * the pane ends with it, so no shell is ever left where a message could be typed. "signin" (a session
  * to sign an account in once) is the same, without a conversation.
  */
-export function runCommand(resume: { id: string; config: string } | "continue" | "new" | "signin", config = ".claude", flags: LaunchFlag[] = []): string {
+/**
+ * Commander's lifecycle hooks for a native session (the owner turns them on per session): the runtime
+ * reports its turns and tool calls to Commander, which can tell a busy session about waiting messages after
+ * any tool call (PostToolUse) and refuse tool calls while the owner's STOP is set (PreToolUse). The
+ * settings carry no secret: the header takes the session's channel token from COMMANDER_CHANNEL_TOKEN,
+ * which the start line reads from a 0600 file written when the session was connected to the channel.
+ */
+export const HOOK_TOKEN_ENV = "COMMANDER_CHANNEL_TOKEN";
+export const NATIVE_HOOK_EVENTS = ["SessionStart", "SessionEnd", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop", "Notification", "SubagentStart", "SubagentStop", "PermissionRequest"] as const;
+const HOOKS_URL = /^https?:\/\/[A-Za-z0-9.[\]:-]+(:[0-9]{1,5})?\/agent-channel\/hooks$/;
+export function nativeHooksSettings(url: string): string {
+  if (!HOOKS_URL.test(url)) throw new Error("invalid hooks address");
+  const hook = { type: "http", url, headers: { Authorization: `Bearer $${HOOK_TOKEN_ENV}` }, allowedEnvVars: [HOOK_TOKEN_ENV], timeout: 10 };
+  return JSON.stringify({ hooks: Object.fromEntries(NATIVE_HOOK_EVENTS.map((e) => [e, [e === "PreToolUse" || e === "PostToolUse" ? { matcher: "*", hooks: [hook] } : { hooks: [hook] }]])) });
+}
+/** The 0600 file in the account folder that holds a session's channel token (read by the start line). */
+export function tokenFile(config: string, name: string): string {
+  if (!CONFIG_SUFFIX.test(config) || !NAME.test(name)) throw new Error("invalid token file");
+  return `$HOME/${config}/commander-channel-${name}.token`;
+}
+
+export function runCommand(resume: { id: string; config: string } | "continue" | "new" | "signin", config = ".claude", flags: LaunchFlag[] = [], hooks?: { url: string; name: string }): string {
   let claude = "claude";
   if (typeof resume === "object") {
     if (!NATIVE_ID.test(resume.id) || !CONFIG_SUFFIX.test(resume.config)) throw new Error("invalid session id");
@@ -282,8 +303,12 @@ export function runCommand(resume: { id: string; config: string } | "continue" |
   } else if (resume === "continue") claude = "claude --continue";
   if (!validFlags(flags) || (resume === "signin" && flags.length)) throw new Error("launch flags not allowed");
   const extra = flags.map(([f, v]) => (v === undefined ? ` ${f}` : ` ${f} '${v}'`)).join("");
+  if (hooks && resume === "signin") throw new Error("a sign-in session has no hooks");
+  // The token goes from its file into the environment, never onto a command line.
+  const token = hooks ? `export ${HOOK_TOKEN_ENV}="$(cat "${tokenFile(config, hooks.name)}" 2>/dev/null)"; ` : "";
+  const settings = hooks ? ` --settings '${nativeHooksSettings(hooks.url)}'` : "";
   // A window started from docker exec gets docker's default PATH: Claude Code's native installer uses ~/.local/bin.
-  return `PATH="$HOME/.local/bin:$PATH"; exec ${accountEnv(config)} ${claude}${extra}`;
+  return `PATH="$HOME/.local/bin:$PATH"; ${token}exec ${accountEnv(config)} ${claude}${extra}${settings}`;
 }
 
 /** Whether one process (the old Claude Code) still runs: 1 alive, 0 gone. Read-only. */

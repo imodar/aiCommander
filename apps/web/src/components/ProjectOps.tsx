@@ -442,7 +442,7 @@ const CONTROLS: Array<{ state: ProjectControlState; label: string; what: string 
   { state: "none", label: "Normal", what: "Messages and requests are delivered as usual." },
   { state: "hold", label: "Hold", what: "Messages from agents and advisors are kept, not delivered. Yours still go." },
   { state: "freeze", label: "Freeze", what: "Requests for action from agents and advisors are refused or held; plain messages still go." },
-  { state: "stop", label: "Stop", what: "Only you can message the project's agents; Commander's own follow-ups stop." },
+  { state: "stop", label: "Stop", what: "Only you can message the project's agents; Commander's own follow-ups stop; sessions with Commander's hooks on cannot run any tool until you lift it." },
 ];
 
 export function ControlBar({ projectId, control, onChanged }: { projectId: string; control: ControlEntry | null; onChanged: () => void }) {

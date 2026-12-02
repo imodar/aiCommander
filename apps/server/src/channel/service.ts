@@ -160,7 +160,8 @@ export class ChannelService {
     await this.mutate((cur) => cur.map((m) => (m.id === id ? { ...m, memoryOffAt: nowTimestamp() } : m)));
   }
 
-  authenticate(token: string): MemberView | null {
+  /** `record: false` for a lifecycle hook call: it proves the runtime has its token, not that it can use its inbox tools. */
+  authenticate(token: string, opts: { record?: boolean } = {}): MemberView | null {
     if (!TOKEN.test(token)) return null;
     const h = hash(token);
     const m = this.members.find((x) => x.tokenHash === h || x.pendingTokenHash === h);
@@ -171,6 +172,7 @@ export class ChannelService {
       return null;
     }
     const call = { at: (this.deps.now ?? Date.now)(), pending: m.pendingTokenHash === h };
+    if (opts.record === false) return { ...view(m), ...(call.pending ? { viaPending: true } : {}) };
     this.calls.set(m.id, call);
     // Kept on disk (at most once a minute) so a check after a Commander restart still sees the runtime's call.
     if (!m.lastCallAt || call.at - Date.parse(m.lastCallAt) > 60_000) {
@@ -332,11 +334,11 @@ export class ChannelService {
   }
 
   /** This session's inbox: reading it is the receiver acknowledgment. */
-  async inbox(me: MemberView, limit: number): Promise<{ new: Array<MessageView & { text: string }>; readButUnanswered: Array<MessageView & { text: string }> }> {
+  async inbox(me: MemberView, limit: number): Promise<{ new: Array<MessageView & { text: string }>; readButUnanswered: Array<MessageView & { text: string }>; held: Awaited<ReturnType<Dispatcher["held"]>> }> {
     const c = this.requireComms();
     const self = await c.identity(me);
     const fresh = await c.dispatcher.receive(self, { limit });
-    return { new: fresh, readButUnanswered: c.dispatcher.open(self, 20).filter((m) => !fresh.some((f) => f.id === m.id)) };
+    return { new: fresh, readButUnanswered: c.dispatcher.open(self, 20).filter((m) => !fresh.some((f) => f.id === m.id)), held: await c.dispatcher.held(self) };
   }
 
   async reply(me: MemberView, messageId: string, text: string, idempotencyKey?: string | undefined): Promise<{ reply: MessageView; duplicate: boolean }> {

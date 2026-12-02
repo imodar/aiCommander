@@ -157,7 +157,7 @@ describe.skipIf(!hasTmux)("agent channel: native sessions talk to Commander and 
       const hook = (body: unknown, token = mainToken) => fetch(hooksUrl, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify(body) });
       expect((await hook({ hook_event_name: "Stop" }, `acht_${"y".repeat(43)}`)).status).toBe(401);
       const stop = (await (await hook({ hook_event_name: "Stop", stop_hook_active: false, session_id: "11111111-2222-4333-8444-555555555555" })).json()) as { decision: string; reason: string };
-      expect(stop).toEqual({ decision: "block", reason: expect.stringMatching(/new message is waiting in your Commander inbox/) });
+      expect(stop).toEqual({ decision: "block", reason: expect.stringMatching(/^Commander inbox: 1 new message from .*check_inbox/) });
       // Never a loop: when Claude Code is already continuing because of a Stop hook, nothing is added.
       expect(await (await hook({ hook_event_name: "Stop", stop_hook_active: true })).text()).toBe("");
       await hook({ hook_event_name: "Notification", notification_type: "permission_prompt", message: "Claude needs your permission to use Bash" });

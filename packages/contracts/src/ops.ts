@@ -51,6 +51,7 @@ export const SecurityEventType = z.enum([
   "comms.message_cancelled",
   "comms.control_changed",
   "direct.account_switch",
+  "direct.hooks_changed",
   "recovery.action",
 ]);
 export type SecurityEventType = z.infer<typeof SecurityEventType>;

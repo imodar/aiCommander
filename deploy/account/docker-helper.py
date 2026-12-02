@@ -55,20 +55,27 @@ MAX_FRAME = 1024 * 1024
 LIST_FORMAT = "\t".join(["#{session_name}", "#{session_attached}", "#{session_created}", "#{pane_current_command}", "#{pane_current_path}"])
 
 
-def connect_command(url, token, config=".claude"):
+def connect_command(url, token, config=".claude", name=None):
     """The one shell line Commander may run in a session's container: connect it to the agent channel
-    (in the session's account folder, where local scope is kept)."""
+    (in the session's account folder, where local scope is kept); with name, also the session's 0600 token
+    file for Commander's lifecycle hooks. Exactly installChannel in apps/server/src/direct/service.ts."""
+    tail = (" tmux set-option -g @achan-ok $?" if name is None else
+            " r=$?; (umask 077; mkdir -p \"$HOME/%s\" && printf '%%s' '%s' > \"%s\") 2>/dev/null; tmux set-option -g @achan-ok $r" % (config, token, token_file_path(config, name)))
     return (
         'PATH="$HOME/.local/bin:$PATH"; '  # docker exec has docker's default PATH; the native installer puts claude in ~/.local/bin
         + ("" if config == ".claude" else 'export CLAUDE_CONFIG_DIR="$HOME/%s"; ' % config)
         + "claude mcp remove --scope local commander >/dev/null 2>&1; "
-        "claude mcp add --scope local --transport http commander %s --header 'Authorization: Bearer %s' >/dev/null 2>&1; "
-        "tmux set-option -g @achan-ok $?" % (url, token)
+        "claude mcp add --scope local --transport http commander %s --header 'Authorization: Bearer %s' >/dev/null 2>&1;%s" % (url, token, tail)
     )
 
 
+def token_file_path(config, name):
+    """Exactly tokenFile in apps/server/src/direct/tmux.ts."""
+    return "$HOME/%s/commander-channel-%s.token" % (config, name)
+
+
 CONNECT = re.compile(
-    r"^PATH=\"\$HOME/\.local/bin:\$PATH\"; (?:export CLAUDE_CONFIG_DIR=\"\$HOME/(\.claude[A-Za-z0-9._-]{0,40})\"; )?claude mcp remove --scope local commander >/dev/null 2>&1; claude mcp add --scope local --transport http commander (%s) --header 'Authorization: Bearer (%s)' >/dev/null 2>&1; tmux set-option -g @achan-ok \$\?$"
+    r"^PATH=\"\$HOME/\.local/bin:\$PATH\"; (?:export CLAUDE_CONFIG_DIR=\"\$HOME/(\.claude[A-Za-z0-9._-]{0,40})\"; )?claude mcp remove --scope local commander >/dev/null 2>&1; claude mcp add --scope local --transport http commander (%s) --header 'Authorization: Bearer (%s)' >/dev/null 2>&1;(?: tmux set-option -g @achan-ok \$\?| r=\$\?; \(umask 077; mkdir -p \"\$HOME/[^\"]*\" && printf '%%s' '[^']*' > \"\$HOME/[^\"]*/commander-channel-([A-Za-z0-9][A-Za-z0-9._-]{0,63})\.token\"\) 2>/dev/null; tmux set-option -g @achan-ok \$r)$"
     % (CHANNEL_URL, CHANNEL_TOKEN)
 )
 # Turns Claude Code's own auto-memory off in the session's folder (.claude/settings.local.json), so the
@@ -134,28 +141,57 @@ def valid_flags(flags):
     return True
 
 
-def run_command(resume_id=None, config=".claude", mode="new", flags=()):
+HOOK_TOKEN_ENV = "COMMANDER_CHANNEL_TOKEN"
+NATIVE_HOOK_EVENTS = ["SessionStart", "SessionEnd", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop", "Notification", "SubagentStart", "SubagentStop", "PermissionRequest"]
+
+
+def native_hooks_settings(url):
+    """Exactly nativeHooksSettings in apps/server/src/direct/tmux.ts (no secret: the header names an env var)."""
+    hook = {"type": "http", "url": url, "headers": {"Authorization": "Bearer $" + HOOK_TOKEN_ENV}, "allowedEnvVars": [HOOK_TOKEN_ENV], "timeout": 10}
+    return json.dumps({"hooks": {e: [{"matcher": "*", "hooks": [hook]} if e in ("PreToolUse", "PostToolUse") else {"hooks": [hook]}] for e in NATIVE_HOOK_EVENTS}}, separators=(",", ":"))
+
+
+def run_command(resume_id=None, config=".claude", mode="new", flags=(), hooks=None):
     """Claude Code continuing a conversation under one account folder, with the approved flags; exec, so no
-    shell is left when it exits. Exactly runCommand in apps/server/src/direct/tmux.ts."""
+    shell is left when it exits; hooks=(url, name): Commander's lifecycle hooks, the token read from the
+    session's 0600 file into the environment. Exactly runCommand in apps/server/src/direct/tmux.ts."""
     claude = "claude --resume %s" % resume_id if resume_id else ("claude --continue" if mode == "continue" else "claude")
     extra = "".join(" %s" % f[0] if len(f) == 1 else " %s '%s'" % (f[0], f[1]) for f in flags)
-    return 'PATH="$HOME/.local/bin:$PATH"; exec %s %s%s' % (account_env(config), claude, extra)
+    token = "" if hooks is None else 'export %s="$(cat "%s" 2>/dev/null)"; ' % (HOOK_TOKEN_ENV, token_file_path(config, hooks[1]))
+    settings = "" if hooks is None else " --settings '%s'" % native_hooks_settings(hooks[0])
+    return 'PATH="$HOME/.local/bin:$PATH"; %sexec %s %s%s%s' % (token, account_env(config), claude, extra, settings)
 
 
 RUN = re.compile(
-    r'^PATH="\$HOME/\.local/bin:\$PATH"; exec env (?:-u [A-Z_]+ )+(?:-u CLAUDE_CONFIG_DIR|CLAUDE_CONFIG_DIR="\$HOME/(%(c)s)") claude(?: --resume (%(i)s)| (--continue))?((?: --[A-Za-z-]+(?: \'[^\']*\')?)*)$'
+    r'^PATH="\$HOME/\.local/bin:\$PATH"; (?:export COMMANDER_CHANNEL_TOKEN="\$\(cat "\$HOME/[^"]*/commander-channel-([A-Za-z0-9][A-Za-z0-9._-]{0,63})\.token" 2>/dev/null\)"; )?exec env (?:-u [A-Z_]+ )+(?:-u CLAUDE_CONFIG_DIR|CLAUDE_CONFIG_DIR="\$HOME/(%(c)s)") claude(?: --resume (%(i)s)| (--continue))?((?: --[A-Za-z-]+(?: \'[^\']*\')?)*)$'
     % {"c": CONFIG_SUFFIX, "i": NATIVE_ID}
 )
 FLAG = re.compile(r" (--[A-Za-z-]+)(?: '([^']*)')?")
 
 
-def run_ok(cmd, signin=None):
+SETTINGS_TAIL = re.compile(r"^(.*) --settings '(\{[^']*\})'$")
+
+
+def run_ok(cmd, signin=None, channels=frozenset(), name=None):
     """Only the exact start line Commander builds for a native session, rebuilt from its parsed parts.
-    signin: the account folder a sign-in session may use (no conversation, no flags)."""
-    m = RUN.match(cmd)
+    signin: the account folder a sign-in session may use (no conversation, no flags). With Commander's
+    hooks: only for the session the line starts in (name), and only to Commander's own channel address."""
+    hooks = None
+    t = SETTINGS_TAIL.match(cmd)
+    if t:
+        try:
+            url = json.loads(t.group(2))["hooks"]["Stop"][0]["hooks"][0]["url"]
+        except Exception:
+            return False
+        if not isinstance(url, str) or not url.endswith("/agent-channel/hooks") or url[: -len("/hooks")] + "/mcp" not in channels:
+            return False
+        hooks = (url, name)
+    m = RUN.match(t.group(1) if t else cmd)
     if not m:
         return False
-    config, resume_id, cont, rest = m.groups()
+    hook_name, config, resume_id, cont, rest = m.groups()
+    if (hooks is None) != (hook_name is None) or (hook_name is not None and hook_name != name):
+        return False
     config = config or ".claude"
     # findall gives "" for a flag without a value; no allowed flag takes an empty value.
     flags = [(f,) if v == "" else (f, v) for f, v in FLAG.findall(rest or "")]
@@ -163,7 +199,7 @@ def run_ok(cmd, signin=None):
         return False
     if signin is not None:
         return config == signin and not resume_id and not cont and not flags and cmd == run_command(config=config, mode="signin")
-    return cmd == run_command(resume_id, config, "continue" if cont else "new", flags)
+    return cmd == run_command(resume_id, config, "continue" if cont else "new", flags, hooks)
 
 
 PARK_COMMAND = "exec sleep 86400"
@@ -319,7 +355,7 @@ def tmux_command(args, channels=frozenset()):
         ok = len(rest) == 6 and rest[3] == "-t" and target(rest[4], True) and rest[5] == sid_command(rest[4][1:-1])
     elif cmd == "respawn-pane":
         # Restart (owner's Restart button): the session's pane runs Claude Code again, continuing its conversation.
-        ok = len(rest) == 6 and rest[:2] == ["-k", "-t"] and target(rest[2], True) and rest[3] == "-c" and bool(WORKDIR.match(rest[4])) and (run_ok(rest[5]) or rest[5] == PARK_COMMAND)
+        ok = len(rest) == 6 and rest[:2] == ["-k", "-t"] and target(rest[2], True) and rest[3] == "-c" and bool(WORKDIR.match(rest[4])) and (run_ok(rest[5], None, channels, rest[2][1:-1]) or rest[5] == PARK_COMMAND)
     elif cmd == "new-session":
         # Start a stopped session again (owner's Start button), under its own name and folder.
         signin = rest[2][len("signin-"):] if len(rest) == 6 and rest[2].startswith("signin-") else None
@@ -327,7 +363,7 @@ def tmux_command(args, channels=frozenset()):
             return None
         ok = (
             len(rest) == 6 and rest[:2] == ["-d", "-s"] and bool(NAME.match(rest[2])) and rest[3] == "-c" and bool(WORKDIR.match(rest[4]))
-            and run_ok(rest[5], None if signin is None else ".claude-" + signin)
+            and run_ok(rest[5], None if signin is None else ".claude-" + signin, channels, rest[2])
         )
     elif cmd == "new-window" and rest[:3] == ["-d", "-n", "achan-auth"]:
         # Native sign-in status of one account folder (account switch preflight): only this fixed line.
@@ -364,7 +400,9 @@ def tmux_command(args, channels=frozenset()):
             and rest[3] == "-c" and bool(WORKDIR.match(rest[4]))
             and rest[5] == "-t" and target(rest[6], True)
             and m.group(2) in channels  # only Commander's own address, from the root-owned config
-            and rest[7] == connect_command(m.group(2), m.group(3), m.group(1) or ".claude")
+            # rebuilt exactly; a token file only for the very session the window is opened in
+            and rest[7] == connect_command(m.group(2), m.group(3), m.group(1) or ".claude", m.group(4))
+            and (m.group(4) is None or rest[6] == "=%s:" % m.group(4))
         )
     elif cmd == "show-options" and rest[:2] == ["-v", "-t"]:
         ok = len(rest) == 4 and target(rest[2], True) and rest[3] in ("@achan-sid", "@achan-snap")

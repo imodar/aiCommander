@@ -4,7 +4,7 @@ import { commHealth } from "../src/comms/health";
 import type { AgentIdentity } from "../src/comms/identity";
 
 const tl = { agentId: "ag_00000000000000t1", projectId: "prj_1", name: "tl", source: "lane1", session: "tl", binding: { generation: 2 } } as unknown as AgentIdentity;
-const msg = (over: Partial<MessageView>): MessageView => ({ id: "cm_1", projectId: "prj_1", from: { kind: "agent", id: "ag_orch", name: "orch" }, authority: "peer-request", to: { agentId: tl.agentId, name: "tl" }, kind: "request", status: "woken", submittedAt: "2026-12-02T12:00:54.000Z", replies: [], wakes: 0, priority: "normal", correlationId: "cm_1", acks: { transport: "2026-12-02T12:00:54.000Z", agent: null, execution: null, completion: null }, ...over });
+const msg = (over: Partial<MessageView>): MessageView => ({ id: "cm_1", projectId: "prj_1", from: { kind: "agent", id: "ag_orch", name: "orch" }, authority: "peer-request", to: { agentId: tl.agentId, name: "tl" }, kind: "request", status: "woken", submittedAt: "2026-12-02T12:00:54.000Z", replies: [], wakes: 0, priority: "normal", correlationId: "cm_1", acks: { transport: "2026-12-02T12:00:54.000Z", agent: null, execution: null, completion: null }, notices: 0, ...over });
 const base = { agent: tl, connected: true, block: null, maxWakes: 3 };
 
 describe("communication health: verified only by the current runtime's own call", () => {
