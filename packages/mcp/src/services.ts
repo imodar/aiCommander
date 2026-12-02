@@ -48,6 +48,8 @@ export interface CommanderServices {
   bottlenecks(caller: McpCaller, projectId: string): Promise<Evidence<unknown>>;
   pendingApprovals(caller: McpCaller, projectId: string): Promise<Evidence<unknown>>;
   messageStatus(caller: McpCaller, messageId: string): Promise<Evidence<unknown>>;
+  /** Messages this connection sent (newest first), each with its state and the replies' text: no id needed. */
+  myMessages(caller: McpCaller, input: { projectId?: string | undefined; onlyAnswered?: boolean | undefined; limit?: number | undefined }): Promise<Evidence<unknown>>;
   /** Persists and dispatches; returns as soon as the message is stored (follow it with messageStatus). */
   sendToAgent(caller: McpCaller, input: SendInput): Promise<{ messageId: string; status: string; duplicate: boolean }>;
   /** Never switches by itself: files an owner approval and returns its id as the operation to follow. */

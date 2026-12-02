@@ -60,6 +60,8 @@ export interface DispatcherDeps {
    * reading; null when not known to be blocked. Read-only and never blocks delivery: it only explains a wait.
    */
   inboxBlocked?(agent: AgentIdentity): string | null;
+  /** A receiver answered a message (called once per new reply, after it is stored). */
+  onReplied?(original: MessageView, reply: MessageView): void;
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
   /** Minimum time between two wakes of the same receiver while its read has not come (default 90 s). */
@@ -430,7 +432,14 @@ export class Dispatcher {
     const from: Sender = { kind: "agent", id: agent.agentId, name: agent.name };
     const to = m.from.kind === "agent" ? m.from.id : `${PRINCIPAL}${m.from.id}`;
     const r = await this.submit({ projectId: m.projectId, from, to, toName: m.from.name, text, kind: "message", idempotencyKey: idempotencyKey ?? `reply-${messageId}-${contentHashShort(text)}`, replyTo: messageId });
-    if (!m.replies.includes(r.message.id)) await this.deps.journal.append({ t: "replied", at: this.iso(), id: messageId, replyId: r.message.id });
+    if (!m.replies.includes(r.message.id)) {
+      await this.deps.journal.append({ t: "replied", at: this.iso(), id: messageId, replyId: r.message.id });
+      try {
+        this.deps.onReplied?.(this.view(this.get(messageId)!), r.message);
+      } catch {
+        /* a notification never fails the reply */
+      }
+    }
     return { reply: r.message, duplicate: r.duplicate };
   }
 

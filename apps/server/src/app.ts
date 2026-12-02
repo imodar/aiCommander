@@ -67,6 +67,8 @@ import { IncidentBook, thresholdsFromEnv } from "./observe/incidents";
 import { registerObserve } from "./observe/routes";
 import { listProjectAgents } from "./agents/project-agents";
 import { ToolAccess, toolBlockText } from "./comms/tool-access";
+import { PushService } from "./push/service";
+import { registerPush } from "./push/routes";
 import { mkdir, writeFile } from "node:fs/promises";
 import { cliCommand } from "./runtimes/registry";
 import type { AccountId, ActorRef, BrainIndex, Project, ProjectId as ProjectIdT } from "@aicommander/contracts";
@@ -580,7 +582,10 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
       channelMemberId: m.id,
     });
   };
-  // Whether a session's agent definition (--agent X) hides its commander inbox tools (comms/tool-access.ts).
+  // Owner notifications on a phone or desktop (push/): an answer to the owner or an advisor, a stuck message.
+  const pushOrigin = config.mcp?.publicBaseUrl.origin ?? config.allowedOrigins.find((o) => o.startsWith("https://")) ?? null;
+  const push = await PushService.load({ files: store.files, vault: deps.vault ?? null, origin: pushOrigin, log: (m) => app.log.warn(m) });
+    // Whether a session's agent definition (--agent X) hides its commander inbox tools (comms/tool-access.ts).
   const toolAccess = new ToolAccess({
     argv: async (a) => (direct ? ((await direct.snapshot(a.projectId, a.source, a.session))?.argv ?? null) : null),
     definitions: async (pid) => (await listProjectAgents(ctx.brain, deps.runtimeLookup, pid)).view.agents.map((d) => ({ name: d.name, path: d.path, tools: d.tools })),
@@ -600,6 +605,11 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
     },
     // The receiver can read its inbox only through its Agent Channel membership.
     canReceive: (a) => !!channelRef?.list(a.projectId).some((m) => m.source === a.source && m.session === a.session),
+    onReplied: (original, reply) => {
+      // Only answers to a person (the owner) or an advisor: agent-to-agent traffic is not the owner's to read.
+      if (original.from.kind !== "owner" && original.from.kind !== "advisor") return;
+      push.notify({ title: `${reply.from.name} answered ${original.from.kind === "owner" ? "you" : original.from.name}`, body: original.from.kind === "advisor" ? `Ask ${original.from.name} to check its messages, or open Commander.` : "Open Commander to read it.", url: `/p/${encodeURIComponent(original.projectId)}/work` });
+    },
     inboxBlocked: (a) => {
       const b = toolAccess.peek(a);
       return b ? toolBlockText(a.name, b) : null;
@@ -844,7 +854,8 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
       }),
       paused: () => writePause.paused,
       // No push channel exists yet: the owner sees it on the next refresh of the project's views.
-      notifyOwner: (pid) => {
+      notifyOwner: (pid, incident) => {
+        push.notify({ title: `Needs attention: ${incident.title}`.slice(0, 120), body: `Responsible: ${incident.responsibleActor}.`, url: pid ? `/p/${encodeURIComponent(pid)}/work` : "/" });
         if (pid) bus.notify(pid as ProjectIdT);
         else void store.listProjects().then((ps) => ps.forEach((x) => bus.notify(x.id))).catch(() => undefined);
       },
@@ -853,6 +864,7 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
       githubEveryMs: Number.isFinite(ghMinutes) && ghMinutes >= 0 ? ghMinutes * 60_000 : 600_000,
     });
     registerObserve(app, ctx, observer);
+    registerPush(app, ctx, push);
     ctx.incidents = async (pid) => observer.incidentsView(pid);
     if (intervalMs > 0) {
       observer.start();

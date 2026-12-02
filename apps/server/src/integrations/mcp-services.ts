@@ -159,6 +159,24 @@ export function mcpServices(ctx: AppContext, opts: McpServiceOptions): Commander
       } satisfies Evidence<unknown>;
     },
 
+    async myMessages(c, input) {
+      const d = comms().dispatcher;
+      const limit = Math.min(Math.max(input.limit ?? 10, 1), 30);
+      let mine = d.list({ senderId: sender(c).id, ...(input.projectId ? { projectId: input.projectId } : {}) }).reverse();
+      if (input.onlyAnswered) mine = mine.filter((m) => m.replies.length > 0);
+      const shown = mine.slice(0, limit);
+      const messages = shown.map((v) => {
+        const m = d.get(v.id)!;
+        const replies = m.replies.map((r) => d.get(r)).filter((x) => x !== null).map((r) => ({ id: r.id, from: r.from.name, at: r.submittedAt, text: r.text }));
+        return { ...v, text: m.text, replies };
+      });
+      return {
+        data: { messages, total: mine.length, answered: mine.filter((m) => m.replies.length > 0).length, waiting: mine.filter((m) => m.status !== "replied" && m.status !== "failed").length },
+        sources: [{ source: "commander:message-journal", observedAt: now(), confidence: "verified" }],
+        unknowns: ["only messages sent by this connection are listed; a connection added again in ChatGPT is a new one and does not see the earlier connection's messages"],
+      } satisfies Evidence<unknown>;
+    },
+
     async sendToAgent(c, input) {
       await project(input.projectId);
       if (!mayWrite(input.projectId)) throw new ServiceRefusal("forbidden", "the owner has not opened this project to messages from external clients");

@@ -110,3 +110,13 @@ regression test, and both real-CLI canaries were run again afterwards:
 4. **Lifecycle hooks in orch/tl**: not installed (they would need a per-session settings file inside the container, which the helper does not write). Their state stays screen-inferred.
 5. **Automatic switching**: not built. It needs a verified exhaustion signal; today only Claude Code's own limit text on screen is recognised (observer rule `account-limit`), and a network error is never taken as one.
 6. **Real account continuity on the host**: run `scripts/canary-switch.ts` logic against a canary session on the real host with two signed-in accounts, before switching orch.
+
+## Owner notifications on a phone or desktop
+
+ChatGPT cannot be woken by a server: it talks to Commander only during one of its own turns. So when an agent answers the owner or an advisor, or the observer raises an incident, Commander notifies the owner's devices (Web Push) and the owner opens ChatGPT and asks it to check (`list_my_messages`).
+
+- Turned on per device on the project screen ("Notifications on this device"). On an iPhone, only from Commander added to the Home Screen.
+- A push carries no payload. The device's worker (`/push-sw.js`) then reads `GET /api/push/summary` from Commander itself, signed in, and shows the latest event ("orch answered ChatGPT"). No message text is in a notification or passes through the push service.
+- The VAPID key pair is made on first use and kept in the secret store. Needs `AICOMMANDER_SECRETS_DIR` and an https address (`AICOMMANDER_PUBLIC_BASE_URL`, or an https entry in `AICOMMANDER_ALLOWED_ORIGINS`).
+- Only the push services of the major browsers are accepted as device addresses; a device the push service reports gone is removed. Pushes are coalesced to at most one per 20 seconds.
+

@@ -8,6 +8,7 @@ import { type IssueThread, type RemoteAgentView, remoteApi } from "../api/remote
 import { DirectTerminal } from "../components/DirectTerminal";
 import { commsApi, type SwitchOperation, switchApi } from "../api/comms";
 import { ControlBar, IncidentsPanel, MessagesPanel, OpenSwitches, SwitchProgress } from "../components/ProjectOps";
+import { NotifyCard } from "../components/NotifyCard";
 import { TransferPanel } from "../components/Transfer";
 import { Badge, Button, Icon, Loading, StateBox, type Tone } from "../components/ui";
 import type { IconName } from "../icons";
@@ -242,6 +243,7 @@ export function Workspace() {
           <Problems view={live.data} />
           <IncidentsPanel projectId={projectId} />
           <MessagesPanel projectId={projectId} paused={live.data.paused} msgs={comms} />
+          <NotifyCard />
           <ControlBar projectId={projectId} control={comms.data?.control ?? null} onChanged={comms.refresh} />
           <Channel view={live.data} />
           <Tasks tasks={tasks.data} error={tasks.error} projectId={projectId} />
