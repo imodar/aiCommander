@@ -3,6 +3,7 @@ import type { FileStore } from "@aicommander/filestore";
 import { z } from "zod";
 import type { MessageView, ProjectControl } from "../comms/dispatcher";
 import type { PaneClass } from "../comms/pane";
+import { type ToolBlock, toolBlockText } from "../comms/tool-access";
 import type { LaneView } from "../direct/glm-lane";
 
 /*
@@ -28,9 +29,10 @@ export type RuleId =
   | "pr-gate-waiting"
   | "lost-heartbeat"
   | "host-pressure"
-  | "account-limit";
+  | "account-limit"
+  | "inbox-tools-hidden";
 
-export const RULES: RuleId[] = ["message-queued", "blocked-prompt", "runtime-down", "glm-idle-with-work", "result-waiting", "pr-gate-waiting", "lost-heartbeat", "host-pressure", "account-limit"];
+export const RULES: RuleId[] = ["message-queued", "blocked-prompt", "runtime-down", "glm-idle-with-work", "result-waiting", "pr-gate-waiting", "lost-heartbeat", "host-pressure", "account-limit", "inbox-tools-hidden"];
 
 const ConfidenceZ = z.enum(["verified", "reported", "inferred"]);
 export const Evidence = z.strictObject({ source: z.string().max(200), observedAt: z.string().max(40), value: z.string().max(600), confidence: ConfidenceZ });
@@ -86,6 +88,8 @@ export interface AgentObs {
   /** Messages not read yet by its runtime, and requests whose action is not done or declined. */
   unread: number;
   openRequests: number;
+  /** Its agent definition hides the commander inbox tools (null: they are allowed; absent: not read). */
+  inboxBlock?: ToolBlock | null;
 }
 
 export interface ProjectInput {
@@ -472,6 +476,39 @@ export function ruleAccountLimit(input: ProjectInput): RuleResult {
   return out;
 }
 
+/**
+ * A running session whose agent definition (`--agent X`, tools: line of X) does not allow the commander
+ * server's check_inbox / reply_to_message: it is connected, yet every message to it is woken and never read.
+ */
+export function ruleInboxToolsHidden(input: ProjectInput): RuleResult {
+  const out: RuleResult = { rule: "inbox-tools-hidden", findings: [], clear: [] };
+  if (!input.agents) return { ...out, coverage: SOURCE_ERROR };
+  for (const a of input.agents) {
+    if (!a.agentId || a.presence !== "running" || a.inboxBlock === undefined) continue;
+    const subject = `agent:${a.agentId}`;
+    const b = a.inboxBlock;
+    if (!b) {
+      out.clear.push({ subject, evidence: [{ source: `launch arguments of ${a.key} and its agent definition`, observedAt: iso(input.now), value: "the commander inbox tools are allowed", confidence: "verified" }] });
+      continue;
+    }
+    out.findings.push({
+      rule: "inbox-tools-hidden",
+      subject,
+      scope: "agent",
+      title: `${a.name} cannot read its inbox: its agent definition hides the commander tools`,
+      impact: `${toolBlockText(a.name, b)} Until then every message to ${a.name} waits: it is woken and cannot read it.`,
+      responsibleActor: "owner",
+      allowedNextAction: "owner_decision",
+      evidence: [
+        { source: `launch arguments of ${a.key}`, observedAt: b.observedAt, value: `--agent ${b.agent}`, confidence: "verified" },
+        { source: `${b.definition} (as last imported into Commander)`, observedAt: b.observedAt, value: `tools: ${b.tools.join(", ")}`.slice(0, 600), confidence: "verified" },
+      ],
+      state: `${b.agent}|${b.missing.join(",")}`,
+    });
+  }
+  return out;
+}
+
 /** Host or container pressure from the host bridge (disk, memory, load per core). Host-wide, not per project. */
 export function ruleHostPressure(servers: HostServerObs[] | null, t: Thresholds, now: number): RuleResult {
   const out: RuleResult = { rule: "host-pressure", findings: [], clear: [] };
@@ -511,7 +548,7 @@ export function ruleHostPressure(servers: HostServerObs[] | null, t: Thresholds,
 
 /** Every project rule, in a fixed order. */
 export function evaluateProject(input: ProjectInput, t: Thresholds): RuleResult[] {
-  return [ruleMessageQueued(input, t), ruleBlockedPrompt(input, t), ruleRuntimeDown(input, t), ruleGlmIdle(input, t), ruleResultWaiting(input, t), rulePrGate(input), ruleLostHeartbeat(input, t), ruleAccountLimit(input)];
+  return [ruleMessageQueued(input, t), ruleBlockedPrompt(input, t), ruleRuntimeDown(input, t), ruleGlmIdle(input, t), ruleResultWaiting(input, t), rulePrGate(input), ruleLostHeartbeat(input, t), ruleAccountLimit(input), ruleInboxToolsHidden(input)];
 }
 
 // ---- incident records ----------------------------------------------------------

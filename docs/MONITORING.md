@@ -145,6 +145,7 @@ and, after 3 days unseen, is closed as `unobservable` (outcome unknown, not coun
 | `lost-heartbeat` | an agent bound as active whose screen cannot be read longer than the threshold while it has open requested actions; the GLM lane's heartbeat lost with rounds at work | owner, `owner_decision` | `AICOMMANDER_OBSERVE_HEARTBEAT_MINUTES` 10 |
 | `host-pressure` | host bridge metrics (not stale): disk or memory used, or load per core, at or over the threshold | owner, `owner_decision` | `AICOMMANDER_OBSERVE_DISK_PERCENT` 90, `..._MEM_PERCENT` 90, `..._LOAD_PER_CORE` 2 |
 | `account-limit` | the screen shows Claude Code's own usage-limit or sign-in error (the line is quoted); a network error, overload or timeout does not count | owner (switching accounts), `owner_decision` | none |
+| `inbox-tools-hidden` | a running session started with `--agent X` whose definition's `tools:` line (as last imported) does not allow `mcp__commander__check_inbox` / `reply_to_message`: it is connected, yet cannot read or answer a message. Read from the session's launch arguments (only `--agent`) at most every 10 minutes per runtime; Commander never edits the definition | owner (the project's definition, then a restart), `owner_decision` | none |
 | `pr-gate-waiting` | never fires yet: see below | | |
 
 Actions: a notice to an agent goes through the shared dispatcher as the service sender

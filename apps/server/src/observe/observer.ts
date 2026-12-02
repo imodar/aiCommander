@@ -6,6 +6,8 @@ import type { CommsContext } from "../app";
 import type { MessageView } from "../comms/dispatcher";
 import type { Sender } from "../comms/journal";
 import { classifyPane, type PaneClass } from "../comms/pane";
+import type { AgentIdentity } from "../comms/identity";
+import type { ToolBlock } from "../comms/tool-access";
 import type { LaneView } from "../direct/glm-lane";
 import type { DirectService, LiveSession } from "../direct/service";
 import type { GitHubClient } from "../github/client";
@@ -116,6 +118,8 @@ export interface ObserverDeps {
   /** The project's repository and GitHub client, if any (ctx.githubBindings.resolve). */
   github?: (project: Project) => Promise<{ repo: string; client: GitHubClient | null } | null>;
   definitions?: (projectId: string) => Promise<AgentDefinition[]>;
+  /** Whether a running agent's definition hides its commander inbox tools (read-only, cached by the reader). */
+  inboxTools?: (agent: AgentIdentity) => Promise<ToolBlock | null>;
   book: IncidentBook;
   paused: () => boolean;
   /** Owner notification for an incident (at most once per unchanged incident state; decided by the book). */
@@ -288,6 +292,8 @@ export class Observer {
       }
       const tr = track(key, v.cls, s.preview, s.running && v.cls !== "unknown");
       const w = work(ident?.agentId ?? null);
+      let inboxBlock: ToolBlock | null | undefined;
+      if (ident && s.running && this.deps.inboxTools) inboxBlock = await this.deps.inboxTools(ident).catch(() => undefined);
       const conf: Confidence = v.cls === "dead" || v.cls === "shell" ? "verified" : "inferred";
       agents.push({
         key,
@@ -304,6 +310,7 @@ export class Observer {
         lines: s.preview,
         unread: w.unread,
         openRequests: w.openRequests,
+        ...(inboxBlock !== undefined ? { inboxBlock } : {}),
       });
       const startedAt = latest(s.createdAt, s.native?.startedAt);
       const activity = latest(iso(tr.activityAt), w.activity);

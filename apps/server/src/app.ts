@@ -66,6 +66,7 @@ import { Observer } from "./observe/observer";
 import { IncidentBook, thresholdsFromEnv } from "./observe/incidents";
 import { registerObserve } from "./observe/routes";
 import { listProjectAgents } from "./agents/project-agents";
+import { ToolAccess, toolBlockText } from "./comms/tool-access";
 import { mkdir, writeFile } from "node:fs/promises";
 import { cliCommand } from "./runtimes/registry";
 import type { AccountId, ActorRef, BrainIndex, Project, ProjectId as ProjectIdT } from "@aicommander/contracts";
@@ -579,6 +580,11 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
       channelMemberId: m.id,
     });
   };
+  // Whether a session's agent definition (--agent X) hides its commander inbox tools (comms/tool-access.ts).
+  const toolAccess = new ToolAccess({
+    argv: async (a) => (direct ? ((await direct.snapshot(a.projectId, a.source, a.session))?.argv ?? null) : null),
+    definitions: async (pid) => (await listProjectAgents(ctx.brain, deps.runtimeLookup, pid)).view.agents.map((d) => ({ name: d.name, path: d.path, tools: d.tools })),
+  });
   const dispatcher = new Dispatcher({
     journal: commsJournal,
     agents: agentRegistry2,
@@ -594,6 +600,10 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
     },
     // The receiver can read its inbox only through its Agent Channel membership.
     canReceive: (a) => !!channelRef?.list(a.projectId).some((m) => m.source === a.source && m.session === a.session),
+    inboxBlocked: (a) => {
+      const b = toolAccess.peek(a);
+      return b ? toolBlockText(a.name, b) : null;
+    },
     mirror: (m) => channelRef!.mirror(m),
     notify: (pid) => bus.notify(pid as ProjectIdT),
   });
@@ -826,6 +836,7 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
         return r ? { repo: r.repo, client: r.client } : null;
       },
       definitions: async (pid) => (await listProjectAgents(ctx.brain, deps.runtimeLookup, pid)).view.agents.map((a) => ({ name: a.name, subagent: a.subagent, path: a.path, description: a.description, declaredModel: a.declaredModel })),
+      inboxTools: (a) => toolAccess.check(a),
       book: await IncidentBook.load(store.files, {
         maxAttempts: Number(process.env.AICOMMANDER_OBSERVE_NOTIFY_MAX ?? 3) || 3,
         cooldownMs: (Number(process.env.AICOMMANDER_OBSERVE_NOTIFY_COOLDOWN_MINUTES ?? 30) || 30) * 60_000,

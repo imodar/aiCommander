@@ -55,6 +55,11 @@ export interface DispatcherDeps {
   notify?: (projectId: string) => void;
   /** Whether this agent's runtime can read its inbox now (connected to the Agent Channel). */
   canReceive(agent: AgentIdentity): boolean;
+  /**
+   * Why a connected runtime still cannot use its inbox tools (its agent definition hides them), from the last
+   * reading; null when not known to be blocked. Read-only and never blocks delivery: it only explains a wait.
+   */
+  inboxBlocked?(agent: AgentIdentity): string | null;
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
   /** Minimum time between two wakes of the same receiver while its read has not come (default 90 s). */
@@ -340,9 +345,10 @@ export class Dispatcher {
     const cooldown = this.deps.wakeCooldownMs ?? 90_000;
     const max = this.deps.maxWakes ?? 3;
     const fresh = eligible.filter((m) => !(m.lastWake && m.lastWake.generation === agent.binding.generation && m.lastWake.result === "submitted" && now - Date.parse(m.lastWake.at) < cooldown));
-    if (!fresh.length) return this.wait(eligible, "woken; waiting for the receiver to read its inbox");
+    const blocked = this.deps.inboxBlocked?.(agent) ?? null;
+    if (!fresh.length) return this.wait(eligible, blocked ? `woken, but ${blocked}` : "woken; waiting for the receiver to read its inbox");
     const exhausted = fresh.filter((m) => m.wakes >= max && m.lastWake?.generation === agent.binding.generation);
-    if (exhausted.length === fresh.length) return this.wait(fresh, `woken ${max} times without a read: needs attention (its screen shows what it answered; a session whose commander tools did not load cannot read its inbox until it is restarted)`);
+    if (exhausted.length === fresh.length) return this.wait(fresh, blocked ? `woken ${max} times without a read: ${blocked}` : `woken ${max} times without a read: needs attention (its screen shows what it answered; a session whose commander tools did not load cannot read its inbox until it is restarted)`);
     // Reconcile first (read-only): what does the receiver's terminal show now?
     let v: PaneVerdict;
     try {
@@ -363,7 +369,7 @@ export class Dispatcher {
     await this.deps.journal.append({ t: "wake", at: this.iso(), wakeId, agentId, generation: agent.binding.generation, ids });
     const result = await this.wake(agent);
     await this.deps.journal.append({ t: "wake_result", at: this.iso(), wakeId, result: result.result, reason: result.reason.slice(0, 300) });
-    this.wait(fresh, result.result === "submitted" ? "woken; waiting for the receiver to read its inbox" : result.reason);
+    this.wait(fresh, result.result === "submitted" ? (blocked ? `woken, but ${blocked}` : "woken; waiting for the receiver to read its inbox") : result.reason);
     this.deps.notify?.(pid);
   }
 
