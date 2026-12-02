@@ -165,7 +165,8 @@ Evidence (real Claude Code 2.1.334 with a scripted stand-in model, Commander's o
 
 1. Deploy, then refresh the root helper (it accepts the new start and connect lines): `docker-access.sh --refresh` as root.
 2. On the project screen, under the session: "Mid-turn messages and STOP: Turn on". It applies at the session's next start from Commander.
-3. Restart it from Commander when it is idle. Commander rotates its channel token (written into the account folder's 0600 `commander-channel-<session>.token`), starts it with `--settings` hooks whose header reads the token from `COMMANDER_CHANNEL_TOKEN`, and keeps its launch flags (`--agent …`). If the session is not connected to the Agent Channel, it is not restarted (never silently without hooks).
+3. If the project runs Claude Code in its network sandbox (`sandbox.enabled` with `sandbox.network.allowedDomains` in the project's `.claude/settings.json`), add Commander's domain (for example `ai.modar.cc`) to `allowedDomains`. Claude Code sends HTTP hook requests through the sandbox's proxy, which refuses any other domain with `HTTP 403` before the request leaves the container (the agent shows "hook failed: HTTP 403 from …/agent-channel/hooks", and the server never sees the request). MCP calls are not affected. The settings file belongs to the project: change it through its own governance.
+4. Restart it from Commander when it is idle. Commander rotates its channel token (written into the account folder's 0600 `commander-channel-<session>.token`), starts it with `--settings` hooks whose header reads the token from `COMMANDER_CHANNEL_TOKEN`, and keeps its launch flags (`--agent …`). If the session is not connected to the Agent Channel, it is not restarted (never silently without hooks).
 
 ### Communication health
 
@@ -177,4 +178,5 @@ Per agent: `verified` only when its current runtime itself called the Agent Chan
 - A notice puts the information in the session's context; whether it reads and acts is still the model's decision (its read is the acknowledgment). STOP is the control that does not depend on it.
 - FREEZE and HOLD govern messages, not tool calls.
 - Hooks and the health's runtime start need the refreshed helper; without it Commander falls back to the previous lines.
+- While hooks fail (for example refused by a sandbox's network allowlist), Claude Code treats them as non-blocking: the session keeps working, but it gets no mid-turn notices and STOP is not enforced on it.
 - ChatGPT cannot be woken by a server: the owner is notified instead (Web Push), and `list_my_messages` finds the answers.
