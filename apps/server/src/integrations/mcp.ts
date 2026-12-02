@@ -3,13 +3,17 @@ import { createMcpEndpoint } from "@aicommander/mcp";
 import type { CommanderStore } from "@aicommander/filestore";
 import type { FastifyBaseLogger } from "fastify";
 import type { AppContext } from "../app";
+import { mcpServices } from "./mcp-services";
 
 /*
  * Mounts the MCP endpoint for external ChatGPT (packages/mcp) at the server
  * root. It owns its OAuth and /mcp paths and does its own authentication and
  * body parsing, so those requests bypass Fastify entirely (ctx.mountRaw).
- * Write tools stay off: ChatGPT Pro supports read/fetch connectors only and
- * the owner asked to keep MCP read-only.
+ *
+ * Write tools stay off unless the owner turns them on (AICOMMANDER_MCP_WRITE=1), and even then an
+ * external client writes only to the projects listed in AICOMMANDER_MCP_WRITE_PROJECTS (ids, or "*").
+ * The client must also have been granted the write scope at consent. Reads go through the same shared
+ * services (mcp-services.ts) as the owner's screens.
  */
 
 const MCP_PATHS = new Set(["/authorize", "/token", "/register", "/revoke", "/oauth/consent", "/mcp"]);
@@ -32,9 +36,11 @@ export async function readSigningKey(file: string): Promise<Buffer> {
 export async function mountMcp(
   ctx: AppContext,
   store: CommanderStore,
-  opts: { publicBaseUrl: URL; signingKey: Buffer; trustProxyHops: number; log: FastifyBaseLogger },
+  opts: { publicBaseUrl: URL; signingKey: Buffer; trustProxyHops: number; log: FastifyBaseLogger; enableWriteTools?: boolean; writeProjects?: string[] },
 ): Promise<void> {
   const loopback = /^(127\.0\.0\.1|localhost|\[::1\])$/.test(opts.publicBaseUrl.hostname);
+  const write = opts.enableWriteTools ?? process.env.AICOMMANDER_MCP_WRITE === "1";
+  const writeProjects = (opts.writeProjects ?? (process.env.AICOMMANDER_MCP_WRITE_PROJECTS ?? "").split(",")).map((x) => x.trim()).filter(Boolean);
   const mcp = await createMcpEndpoint(store, {
     publicBaseUrl: opts.publicBaseUrl,
     signingKey: opts.signingKey,
@@ -42,7 +48,8 @@ export async function mountMcp(
     loginUrl: (returnTo) => `/login?return=${encodeURIComponent(returnTo)}`,
     // Structured log line per decision; the record never contains tokens or message text.
     audit: (e) => opts.log.info({ audit: e }, "mcp audit"),
-    enableWriteTools: false,
+    enableWriteTools: write,
+    services: mcpServices(ctx, { writeProjects, writeToolsEnabled: write }),
     allowInsecureLoopback: loopback && opts.publicBaseUrl.protocol === "http:",
     trustProxyHops: opts.trustProxyHops,
   });

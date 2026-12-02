@@ -170,6 +170,10 @@ function securityEntry(e: SecurityEvent): AuditEntry {
     "direct.channel_connected": `Session connected to the agent channel by ${who}`,
     "remote_agents.changed": `Agents on other computers changed by ${who}`,
     "direct.channel_disconnected": `Session disconnected from the agent channel by ${who}`,
+    "comms.message_sent": `Message to an agent session submitted by ${who}`,
+    "comms.control_changed": `Project HOLD / FREEZE / STOP changed by ${who}`,
+    "direct.account_switch": `Claude account switch step by ${who}`,
+    "recovery.action": `Bounded recovery action by ${who}`,
   };
   return {
     id: e.id,

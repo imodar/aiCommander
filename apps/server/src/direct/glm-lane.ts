@@ -27,6 +27,8 @@ export interface LaneRound {
   uncommitted: number | null;
   log: string[] | null;
   outcome: string | null;
+  /** When the <id>.outcome file was written (its mtime: inferred), null while there is none. */
+  outcomeAt: string | null;
 }
 
 export interface LaneView {
@@ -41,6 +43,9 @@ export interface LaneView {
   rounds: LaneRound[];
   /** Root command that lets Commander read the per-round logs, when it cannot yet. */
   logFix: string | null;
+  /** When these files were read, and what each time comes from (all file mtimes: inferred, not reported by the lane). */
+  observedAt: string;
+  evidence: { heartbeat: string; rounds: string };
 }
 
 const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
@@ -152,6 +157,7 @@ export async function readGlmLane(base: string, workdir: string, now = Date.now(
         uncommitted,
         log: tail === null ? null : tail.replace(/\r/g, "").split("\n").map((l) => l.trimEnd().slice(0, 240)).filter(Boolean).slice(-6),
         outcome: outcome === null ? null : outcome.trim().split("\n").filter(Boolean).slice(0, 3).join(" ").slice(0, 300),
+        outcomeAt: iso(outAt),
       };
     }),
   );
@@ -167,6 +173,11 @@ export async function readGlmLane(base: string, workdir: string, now = Date.now(
     startedToday,
     rounds: [...rounds.filter((r) => r.state !== "answered"), ...rounds.filter((r) => r.state === "answered").slice(0, 5)],
     logFix: logsReadable ? null : `setfacl -m u:${process.env.USER || "modarai"}:x ${path.join(base, "runner")}`,
+    observedAt: new Date(now).toISOString(),
+    evidence: {
+      heartbeat: `mtime of ${path.join(base, "main", ".git", "FETCH_HEAD")} (the service fetches main every few minutes)`,
+      rounds: `request files in ${requests}, clones in ${path.join(base, "wt")}, <id>.outcome files (mtimes)`,
+    },
   };
 }
 

@@ -5,7 +5,7 @@ export const escapeHtml = (s: string) => s.replace(/[&<>"']/g, (c) => ESC[c]!);
 
 const SCOPE_TEXT: Record<string, string> = {
   [SCOPE_READ]: "Read your projects, sessions, conversations and project brain documents",
-  [SCOPE_WRITE]: "Post messages into open sessions, attributed to this client",
+  [SCOPE_WRITE]: "Send advice and questions to your projects' agent sessions (marked as advice, never as your instructions), and ask you to approve account switches",
 };
 
 export interface ConsentView {

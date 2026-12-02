@@ -39,7 +39,7 @@ async function mcp(url: string, token: string): Promise<Client> {
   return c;
 }
 const text = (r: unknown) => (r as { content: Array<{ text: string }> }).content[0]!.text;
-const pane = (sock: string, name: string) => execFileSync("tmux", ["-L", sock, "capture-pane", "-p", "-t", `=${name}:`]).toString();
+const pane = (sock: string, name: string) => execFileSync("tmux", ["-L", sock, "capture-pane", "-p", "-J", "-t", `=${name}:`]).toString();
 async function waitPane(sock: string, name: string, re: RegExp): Promise<string> {
   for (let i = 0; i < 40; i++) {
     const p = pane(sock, name);
@@ -80,7 +80,14 @@ describe.skipIf(!hasTmux)("agent channel: native sessions talk to Commander and 
       // A Commander-started session is connected on start, through --mcp-config (a 0600 file).
       const rec = (await s.app.inject({ method: "POST", url: `/api/direct/projects/${p.id}/sessions`, headers: b.headers(), payload: { title: "Main" } })).json() as { id: string; name: string };
       const args = await waitPane(own, rec.name, /ARGS\[/);
-      const cfgPath = /--mcp-config (\S+)\]/.exec(args)?.[1];
+      const cfgPath = /--mcp-config (\S+)/.exec(args)?.[1];
+      // Lifecycle hooks: a 0600 --settings file reporting to Commander with the same token.
+      const hooksPath = /--settings (\S+)\]/.exec(args)?.[1];
+      expect(hooksPath).toBeTruthy();
+      expect((await stat(hooksPath!)).mode & 0o077).toBe(0);
+      const hooksCfg = JSON.parse(await readFile(hooksPath!, "utf8")) as { hooks: Record<string, Array<{ hooks: Array<{ type: string; url: string }> }>> };
+      expect(Object.keys(hooksCfg.hooks)).toEqual(expect.arrayContaining(["SessionStart", "Stop", "Notification", "SubagentStart", "SubagentStop"]));
+      expect(hooksCfg.hooks.Stop![0]!.hooks[0]).toMatchObject({ type: "http", url: expect.stringMatching(/\/agent-channel\/hooks$/) });
       expect(cfgPath).toBeTruthy();
       expect((await stat(cfgPath!)).mode & 0o077).toBe(0);
       const cfg = JSON.parse(await readFile(cfgPath!, "utf8")) as { mcpServers: { commander: { type: string; url: string; headers: { Authorization: string } } } };
@@ -107,7 +114,7 @@ describe.skipIf(!hasTmux)("agent channel: native sessions talk to Commander and 
 
       const orch = await mcp(url, orchToken);
       const tools = (await orch.listTools()).tools.map((t) => t.name).sort();
-      expect(tools).toEqual(["forget_memory", "list_agents", "post_note", "read_channel", "read_memory", "read_project_document", "save_memory", "send_to_agent"]);
+      expect(tools).toEqual(["check_inbox", "forget_memory", "get_message_status", "list_agents", "post_note", "read_channel", "read_memory", "read_project_document", "reply_to_message", "save_memory", "send_to_agent", "update_action"]);
       // Memory lives in Commander: the instructions say so, and the tools write the project's Agent notes.
       expect(orch.getInstructions()).toContain("this project's memory lives in Commander");
       expect(orch.getInstructions()!.length).toBeLessThan(2000);
@@ -129,17 +136,47 @@ describe.skipIf(!hasTmux)("agent channel: native sessions talk to Commander and 
       expect(seen.otherAgents.find((a) => a.name === "advisor")?.howToReach).toMatch(/owner chooses/);
       expect(seen.otherAgents.filter((a) => a.kind === "session")).toEqual([expect.objectContaining({ name: "lab/tl", state: "running, not connected" })]);
 
-      // orch -> main: typed into main's session.
-      const sent = await orch.callTool({ name: "send_to_agent", arguments: { to: "main", message: "please run the tests" } });
+      // orch -> main: stored first; a key is required so a retry is never a second message.
+      const noKey = await orch.callTool({ name: "send_to_agent", arguments: { to: "main", message: "please run the tests" } });
+      expect(noKey.isError).toBe(true);
+      const sent = await orch.callTool({ name: "send_to_agent", arguments: { to: "main", message: "please run the tests", idempotencyKey: "orch-tests-0001" } });
       expect(sent.isError).toBeFalsy();
-      expect(await waitPane(own, rec.name, /got\[\[from orch via Commander\] please run the tests\]/)).toMatch(/got\[\[from orch via Commander\] please run the tests\]/);
+      const sentData = JSON.parse(text(sent)).data as { messageId: string; status: string; duplicate: boolean };
+      expect(sentData).toMatchObject({ duplicate: false });
+      const again = JSON.parse(text(await orch.callTool({ name: "send_to_agent", arguments: { to: "main", message: "please run the tests", idempotencyKey: "orch-tests-0001" } }))).data as { messageId: string; duplicate: boolean };
+      expect(again).toEqual({ messageId: sentData.messageId, status: expect.any(String), duplicate: true });
+      // The stand-in is not Claude Code's input box: nothing is ever typed into it.
+      await s.ctx.comms!.dispatcher.pump();
+      expect(pane(own, rec.name)).not.toMatch(/please run the tests|Commander inbox/);
+      const queued = JSON.parse(text(await orch.callTool({ name: "get_message_status", arguments: { messageId: sentData.messageId } }))).data as Array<{ status: string; waitReason?: string }>;
+      expect(queued[0]!.status).toBe("stored");
+      expect(queued[0]!.waitReason).toMatch(/^not delivered: /);
 
-      // main -> orch, with the token Commander gave main.
+      // A busy main learns about it at the end of its turn through its Stop hook: nothing is typed.
+      const hooksUrl = url.replace(/\/mcp$/, "/hooks");
+      const hook = (body: unknown, token = mainToken) => fetch(hooksUrl, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify(body) });
+      expect((await hook({ hook_event_name: "Stop" }, `acht_${"y".repeat(43)}`)).status).toBe(401);
+      const stop = (await (await hook({ hook_event_name: "Stop", stop_hook_active: false, session_id: "11111111-2222-4333-8444-555555555555" })).json()) as { decision: string; reason: string };
+      expect(stop).toEqual({ decision: "block", reason: expect.stringMatching(/new message is waiting in your Commander inbox/) });
+      // Never a loop: when Claude Code is already continuing because of a Stop hook, nothing is added.
+      expect(await (await hook({ hook_event_name: "Stop", stop_hook_active: true })).text()).toBe("");
+      await hook({ hook_event_name: "Notification", notification_type: "permission_prompt", message: "Claude needs your permission to use Bash" });
+      const mainAgent = s.ctx.comms!.agents.byName(p.id, "main")!;
+      expect(s.ctx.comms!.lifecycle.get(mainAgent.agentId)).toMatchObject({ sessionId: "11111111-2222-4333-8444-555555555555", waitingFor: expect.stringMatching(/^permission/), source: "hook" });
+
+      // main reads its inbox (the receiver acknowledgment) and answers; orch gets the correlated reply.
       const main = await mcp(url, mainToken);
-      await main.callTool({ name: "send_to_agent", arguments: { to: "orch", message: "tests pass" } });
-      expect(await waitPane(lab, "orch", /orch-got\[\[from main via Commander\] tests pass\]/)).toMatch(/orch-got\[\[from main via Commander\] tests pass\]/);
-      // Unknown agent: a clear error, nothing typed anywhere.
-      const unknown = await main.callTool({ name: "send_to_agent", arguments: { to: "ghost", message: "x" } });
+      const inbox = JSON.parse(text(await main.callTool({ name: "check_inbox", arguments: {} }))).data as { new: Array<{ id: string; from: string; authority: string; text: string }> };
+      expect(inbox.new).toEqual([expect.objectContaining({ id: sentData.messageId, from: "orch", authority: "peer-request", text: "please run the tests" })]);
+      expect(JSON.parse(text(await main.callTool({ name: "check_inbox", arguments: {} }))).data.new).toEqual([]);
+      const rep = JSON.parse(text(await main.callTool({ name: "reply_to_message", arguments: { messageId: sentData.messageId, text: "tests pass" } }))).data as { replyId: string };
+      const status = JSON.parse(text(await orch.callTool({ name: "get_message_status", arguments: { messageId: sentData.messageId } }))).data as Array<{ status: string; replies: string[] }>;
+      expect(status[0]).toMatchObject({ status: "replied", replies: [rep.replyId] });
+      const back = JSON.parse(text(await orch.callTool({ name: "check_inbox", arguments: {} }))).data as { new: Array<{ replyTo: string; text: string }> };
+      expect(back.new).toEqual([expect.objectContaining({ replyTo: sentData.messageId, text: "tests pass" })]);
+      expect(pane(lab, "orch")).not.toMatch(/orch-got/);
+      // Unknown agent: a clear error, nothing stored, nothing typed anywhere.
+      const unknown = await main.callTool({ name: "send_to_agent", arguments: { to: "ghost", message: "x", idempotencyKey: "ghost-000001" } });
       expect(unknown.isError).toBe(true);
 
       await main.callTool({ name: "post_note", arguments: { text: "release notes drafted" } });

@@ -1,0 +1,112 @@
+# Messages, switching and observation: checklist and checkpoint
+
+Scope: the owner and an authorized external advisor talk to the existing project sessions (orch, tl,
+...) through Commander; sessions switch between the owner's Claude accounts as one recoverable
+operation; Commander observes the running factory from the server. Commander does not schedule
+product work: plusINTRANET's orchestrator, Team Lead, GLM lane and task IDs keep that role.
+
+Baseline reviewed: aiCommander `50d4c1e` (also current main when this started). The lpm reference
+(`2589dca`) was not consulted in this round (outside this session's repository access); nothing was
+copied from it, so no license notice is needed.
+
+## Checklist
+
+| | Item | State |
+|---|---|---|
+| A | Stable logical agent id + versioned runtime binding (generation, native conversation, account ref, launch profile, state), mapped from existing records (`comms/identity.ts`) | done |
+| A | Durable journal: persisted before delivery, idempotency keys, bounded by compaction, interrupted wakes recorded as uncertain at load (`comms/journal.ts`) | done |
+| A | One dispatcher for owner, agents and advisors; authority from the authenticated sender; pause, project status, HOLD/FREEZE/STOP; per-receiver serialization (`comms/dispatcher.ts`) | done |
+| A | No blind paste: a fixed wake line only into Claude Code's verified empty input box; Enter only after the box shows exactly that line (`comms/pane.ts`) | done |
+| A | Receiver acknowledgment = the session's own `check_inbox`; correlated replies; requested actions tracked apart | done |
+| A | Lifecycle hooks (HTTP) for sessions Commander starts: Stop-hook notice for busy sessions, permission/subagent/session events as reported data (`channel/hooks.ts`) | done for Commander-started sessions; not installed in orch/tl (see open items) |
+| A | Official Channels (`--channels`) | evaluated, not used: stdio-only servers, custom channels need `--dangerously-load-development-channels` during the preview, Team/Enterprise owners must enable them |
+| C | External MCP advisor tools over the shared services; writes gated by owner env, consent scope and a project allowlist | done |
+| C | Real external round trip from ChatGPT | not done (see open items) |
+| B | Manual switch of an idle session, persisted steps, preflight with native auth status, verified transfer, fenced cutover, verified restoration (`direct/switch.ts`) | done |
+| B | Switch with interruption (`mode: "interrupt"`) and recovery (retry / rollback / abandon); restart during a switch → interrupted | done |
+| B | Docker helper: new fixed lines, identical TS/Python builders, refusals tested | done (`docker-access.sh --refresh` needed on the host) |
+| B | Commander-started (Direct) sessions: switch between Commander accounts | not done (they pick their account at start) |
+| B | Automatic switching under an owner policy | not done (needs a verified quota/limit signal; see open items) |
+| D | Server-side observer (independent of browsers), worker view, incidents with stable ids, evidence, responsible actor, bounded attempts, notify-once (`observe/`, see [MONITORING.md](MONITORING.md#observation-and-incidents)) | done |
+| D | GET /live read-only; channel auto-connect moved to the observer and `POST …/channel/reconcile` | done |
+| D | PR gate rule (current-head CI + required reviews + no gate action) | reported as not observable (branch protection/required reviews not read yet) |
+| D | Product progress (requirements → tasks → PRs → acceptance) | not done |
+
+## How a message travels
+
+```
+sender (owner UI / agent's send_to_agent / advisor's MCP send_to_agent)
+  -> dispatcher.submit: authorize (sender principal, project, pause, HOLD/FREEZE/STOP), idempotency key
+  -> journal "submitted" (fsync)            status: stored
+  -> copy in the project's "Agent channel" log (the owner reads it there)
+  -> per receiver, one step at a time:
+       binding switching / not connected / HOLD      -> queued, with the reason
+       screen = permission prompt, dialog, shell, ?  -> queued, nothing typed
+       screen = working                              -> queued; the Stop hook tells it at turn end
+       screen = Claude Code's empty input box        -> journal "wake" (intent), paste the fixed line,
+                                                        check the box shows exactly it, Enter,
+                                                        journal "wake_result"     status: woken
+  -> the receiver calls check_inbox (its own token)  status: received   (bound to its generation)
+  -> reply_to_message                                status: replied    (reply correlated, routed back)
+  -> update_action                                   actionState: accepted … done (separate)
+```
+
+A wake whose result was not written (Commander stopped) is `uncertain`; before anything is typed again
+the screen is read: an unsubmitted wake line still in the box is never typed over.
+
+Owner API: `POST /api/comms/projects/:pid/messages` `{to, text, action?, idempotencyKey}`,
+`GET …/messages`, `GET /api/comms/messages/:id`, `GET …/agents`, `PUT …/control` `{state: none|hold|freeze|stop, reason}`.
+
+## Account switch
+
+`requested → preflight → safe_point → old_stopped → transferred → launched → verified → committed`,
+each step written before and after it runs (`settings/switch-operations.json`). See
+[DIRECT.md](DIRECT.md#switching-orch-or-tl-to-another-claude-account) for the owner's view.
+Fencing covers what goes through Commander (channel token, message delivery); it does not take GitHub
+or file access away from a process, which is why the old process is confirmed gone before the new
+one starts.
+
+Workers: copied subagent transcripts are reported as `completed` only when the session was idle at
+the safe point; after an interruption they are `unknown` (a copied transcript is not a live worker).
+The GLM lane runs in its own service and is reported as `surviving`.
+
+## Evidence
+
+Simulated runtime (stand-ins for Claude Code, deterministic):
+- `apps/server/test/comms.test.ts`: pane classifier on real captured Claude Code 2.1.334 screens; delivery, idempotency, permission prompt and shell refusals, crash → uncertain → reconciled, switching hold, HOLD/STOP/FREEZE, authority spoofing, compaction.
+- `apps/server/test/switch.test.ts`: every switch step and failure (not signed in, inherited auth route, missing transcript, channel setup failure, busy session, concurrent switch, old process not stopping, crash mid-cutover → interrupted → retry, verification failure → rollback with the target's turns copied back).
+- `apps/server/test/switch-tmux.test.ts`: the switch end to end through real tmux and the real fixed lines, with a Node stand-in for `claude`.
+- `apps/server/test/channel.test.ts`: channel tools, inbox/reply round trip between two sessions, lifecycle hooks (Stop notice, no loop, permission reported).
+- `apps/server/test/docker-helper.test.ts`: the root helper accepts the new lines exactly and refuses variants (shell appended, `;` in a flag value, unknown flag, scrub removed, `mv` for `cp`).
+- `packages/mcp/test/mcp.test.ts`: advisor tools, scopes, annotations, write gating, caller from the token.
+- `apps/server/test/observe.test.ts`: incident rules, notify-once, cooldowns, STOP/HOLD, unknown is never healthy, GET /live without side effects.
+
+Real runtime (official Claude Code CLI 2.1.334 in tmux, in the build container; not the production `lane1` host):
+- `scripts/canary-roundtrip.ts` → `docs/evidence/canary-roundtrip.json`: owner message → persisted → real session woken → its `check_inbox` → `reply_to_message` → correlated reply visible; same idempotency key returned the same message; an external client over OAuth (DCR + PKCE + owner consent) + MCP did the same and read the reply with `get_message_status` (marked `advice`); with a real permission prompt and with a shell in the pane, no paste and no Enter.
+- `scripts/canary-switch.ts` → `docs/evidence/canary-switch.json`: a real turn before the switch; the switch **refused** because the target folder's sign-in came from the environment (`authMethod: oauth_token`), orch untouched; with that check relaxed for the canary only, the switch committed and the session, asked after the switch, answered the code word from its restored conversation (memory tools disabled, so it could only come from the conversation).
+- Not shown with a real runtime: a change of Claude **account** (this container has one inherited sign-in), anything on the production host, anything from ChatGPT.
+
+Findings from the real runs that shaped the code: the channel instructions make sessions call `read_memory`/`save_memory`, so a launch profile that does not allow the commander tools stops at a permission prompt; Claude Code shows `❯` followed by a no-break space in its input box; `claude auth status` reports `loggedIn: true` in an empty config folder when the environment supplies the sign-in.
+
+## Independent review
+
+The whole change was reviewed by a separate reviewer with no shared context (Codex is not available in
+this environment, so this stood in for it). Its nine findings were fixed in one commit, each with a
+regression test, and both real-CLI canaries were run again afterwards:
+- with Commander's services present, the older `append_session_message` tool is gone (it bypassed the project allowlist and controls);
+- the switch finds Claude Code in any pane and confirms the recorded pid exited; a running session without an identified process is refused;
+- recovery options follow whether the stop began, not only the last completed step; one unfinished switch per agent;
+- rollback copies back whenever the conversation was transferred;
+- hidden-window results must name their own call;
+- idempotent submit is one locked step; FREEZE holds queued requests; answers to the owner pass under STOP;
+- unread messages expire and per-receiver queues are capped; compaction waits for growth;
+- read endpoints no longer write identities.
+
+## Open items and owner actions
+
+1. **Docker helper refresh** (owner, root, once after deploying): `bash ~modarai/aicommander/src/deploy/account/docker-access.sh --refresh`. Without it the helper refuses the new switch lines and the new start line (the old switch is gone).
+2. **Permissions of orch/tl for the commander tools**: allow `mcp__commander__check_inbox`, `reply_to_message`, `update_action`, `get_message_status`, `read_memory`, `save_memory`, `list_agents`, `read_channel`, `read_project_document` in their settings, or they stop at a permission prompt when woken (the observer reports it as a blocked prompt).
+3. **External writes** stay off until the owner sets `AICOMMANDER_MCP_WRITE=1` and `AICOMMANDER_MCP_WRITE_PROJECTS=<plusINTRANET project id>`, and re-approves the connector with the write scope. Whether the ChatGPT workspace can call write tools is unverified (OpenAI docs were unreachable from the build environment).
+4. **Lifecycle hooks in orch/tl**: not installed (they would need a per-session settings file inside the container, which the helper does not write). Their state stays screen-inferred.
+5. **Automatic switching**: not built. It needs a verified exhaustion signal; today only Claude Code's own limit text on screen is recognised (observer rule `account-limit`), and a network error is never taken as one.
+6. **Real account continuity on the host**: run `scripts/canary-switch.ts` logic against a canary session on the real host with two signed-in accounts, before switching orch.

@@ -187,29 +187,141 @@ export function sidCommand(name: string): string {
 }
 
 /**
- * What runs in the session's pane: Claude Code continuing that conversation (--resume ID), or the
- * folder's latest one (--continue), or a new one, under a config folder in $HOME (one per Claude
- * account: ".claude" is the default sign-in, ".claude-x" another). `moveFrom`: the conversation's file
- * is first copied from that config folder (switching the session to another account; only the
- * conversation, never sign-in data). A shell follows, so the session stays open after Claude Code
- * exits; "signin" (a session to sign an account in once) ends with Claude Code.
+ * Environment variables that choose an authentication route or provider by themselves. A Claude account
+ * is selected by its config folder alone, so every start line removes these: an inherited API key,
+ * token, gateway or cloud provider cannot silently replace the account the owner picked.
  */
-export function runCommand(resume: { id: string; config: string; moveFrom?: string } | "continue" | "new" | "signin", config = ".claude"): string {
-  let claude: string;
-  let move = "";
+export const AUTH_ENV_SCRUB = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"];
+
+/** `env` arguments that select exactly one account folder (".claude" = the default sign-in, ~/.claude.json). */
+export function accountEnv(config: string): string {
+  if (!CONFIG_SUFFIX.test(config)) throw new Error("invalid account folder");
+  return `env ${AUTH_ENV_SCRUB.map((v) => `-u ${v}`).join(" ")} ${config === ".claude" ? "-u CLAUDE_CONFIG_DIR" : `CLAUDE_CONFIG_DIR="$HOME/${config}"`}`;
+}
+
+/**
+ * Launch flags Commander may carry over from a running session to its restart (approved launch
+ * profile). Anything else on the old command line makes Commander refuse to restart it rather than
+ * drop or guess a setting. Values are plain tokens (no quotes, no shell characters).
+ */
+const TOOLS = /^[A-Za-z0-9_*():.,/ @-]{1,2000}$/;
+const MODEL = /^[A-Za-z0-9._[\]-]{1,80}$/;
+export const LAUNCH_FLAGS: Record<string, RegExp | null> = {
+  "--model": MODEL,
+  "--fallback-model": MODEL,
+  "--effort": /^(low|medium|high|xhigh|max)$/,
+  "--permission-mode": /^(default|acceptEdits|plan|auto|dontAsk|bypassPermissions|manual)$/,
+  "--allowedTools": TOOLS,
+  "--allowed-tools": TOOLS,
+  "--disallowedTools": TOOLS,
+  "--disallowed-tools": TOOLS,
+  "--add-dir": /^\/[A-Za-z0-9._/@+-]{0,500}$/,
+  "--dangerously-skip-permissions": null,
+};
+export type LaunchFlag = [flag: string, value?: string];
+
+export function validFlags(flags: LaunchFlag[]): boolean {
+  return flags.length <= 20 && flags.every(([f, v]) => f in LAUNCH_FLAGS && (LAUNCH_FLAGS[f] === null ? v === undefined : v !== undefined && LAUNCH_FLAGS[f]!.test(v)));
+}
+
+/**
+ * Reads a running Claude Code command line (argv, one per line) into launch flags. Conversation
+ * selectors (--resume, --continue, --session-id) are dropped: the restart names the conversation itself.
+ * Returns the unknown flags instead when there are any.
+ */
+export function parseLaunchArgv(argv: string[]): { flags: LaunchFlag[] } | { unknown: string[] } {
+  const out: LaunchFlag[] = [];
+  const unknown: string[] = [];
+  let i = argv.findIndex((a) => /(^|\/)claude$|cli\.js$|claude-code/.test(a));
+  i = i < 0 ? 1 : i + 1;
+  for (; i < argv.length; i++) {
+    let a = argv[i]!;
+    let v: string | undefined;
+    const eq = /^(--[A-Za-z-]+)=(.*)$/.exec(a);
+    if (eq) [a, v] = [eq[1]!, eq[2]!];
+    if (a === "--resume" || a === "-r" || a === "--session-id") {
+      if (v === undefined && argv[i + 1] && !argv[i + 1]!.startsWith("-")) i++;
+      continue;
+    }
+    if (a === "--continue" || a === "-c") continue;
+    if (!(a in LAUNCH_FLAGS)) {
+      unknown.push(a.slice(0, 40));
+      continue;
+    }
+    if (LAUNCH_FLAGS[a] === null) out.push([a]);
+    else {
+      if (v === undefined) v = argv[++i];
+      if (v === undefined || !LAUNCH_FLAGS[a]!.test(v)) unknown.push(`${a} (value not allowed)`);
+      else out.push([a, v]);
+    }
+  }
+  return unknown.length ? { unknown } : { flags: out };
+}
+
+/**
+ * What runs in the session's pane: Claude Code continuing that conversation (--resume ID), or the
+ * folder's latest one (--continue), or a new one, under one account folder in $HOME (".claude" is the
+ * default sign-in, ".claude-x" another), with the approved launch flags. `exec`: when Claude Code exits
+ * the pane ends with it, so no shell is ever left where a message could be typed. "signin" (a session
+ * to sign an account in once) is the same, without a conversation.
+ */
+export function runCommand(resume: { id: string; config: string } | "continue" | "new" | "signin", config = ".claude", flags: LaunchFlag[] = []): string {
+  let claude = "claude";
   if (typeof resume === "object") {
     if (!NATIVE_ID.test(resume.id) || !CONFIG_SUFFIX.test(resume.config)) throw new Error("invalid session id");
     config = resume.config;
     claude = `claude --resume ${resume.id}`;
-    if (resume.moveFrom !== undefined) {
-      if (!CONFIG_SUFFIX.test(resume.moveFrom) || resume.moveFrom === config) throw new Error("invalid account folder");
-      move = `for f in "$HOME/${resume.moveFrom}"/projects/*/${resume.id}.jsonl; do [ -f "$f" ] || continue; p=\${f%/*}; p=\${p##*/}; mkdir -p "$HOME/${config}/projects/$p" && cp -p "$f" "$HOME/${config}/projects/$p/"; [ ! -d "\${f%.jsonl}" ] || cp -Rp "\${f%.jsonl}" "$HOME/${config}/projects/$p/"; done; `;
-    }
-  } else claude = resume === "continue" ? "claude --continue" : "claude";
-  if (!CONFIG_SUFFIX.test(config)) throw new Error("invalid account folder");
-  const env = config === ".claude" ? "" : `CLAUDE_CONFIG_DIR="$HOME/${config}" `;
+  } else if (resume === "continue") claude = "claude --continue";
+  if (!validFlags(flags) || (resume === "signin" && flags.length)) throw new Error("launch flags not allowed");
+  const extra = flags.map(([f, v]) => (v === undefined ? ` ${f}` : ` ${f} '${v}'`)).join("");
   // A window started from docker exec gets docker's default PATH: Claude Code's native installer uses ~/.local/bin.
-  return `PATH="$HOME/.local/bin:$PATH"; ${move}${env}${claude}${resume === "signin" ? "" : `; exec "\${SHELL:-/bin/sh}"`}`;
+  return `PATH="$HOME/.local/bin:$PATH"; exec ${accountEnv(config)} ${claude}${extra}`;
+}
+
+/** Whether one process (the old Claude Code) still runs: 1 alive, 0 gone. Read-only. */
+export function aliveCommand(pid: number): string {
+  if (!Number.isInteger(pid) || pid < 2 || pid > 99_999_999) throw new Error("invalid pid");
+  return `if [ -d /proc/${pid} ] && tr '\\000' ' ' < /proc/${pid}/cmdline 2>/dev/null | grep -q claude; then r=1; else r=0; fi; tmux set-option -g @achan-alive $r`;
+}
+
+/** Parks a session's pane (the old runtime is ended; nothing runs that could act or be typed into). */
+export const PARK_COMMAND = "exec sleep 86400";
+
+/** Native authentication status of one account folder, under the same scrubbed environment a start uses. */
+export const AUTH_BUFFER = "achan-00000000a017";
+export function authCommand(config: string): string {
+  return `PATH="$HOME/.local/bin:$PATH"; o=$(mktemp) || exit 1; ${accountEnv(config)} claude auth status --json > "$o" 2>/dev/null; tmux load-buffer -b ${AUTH_BUFFER} "$o"; r=$?; rm -f "$o"; tmux set-option -g @achan-auth $r`;
+}
+
+/**
+ * The Claude Code process in any pane of a session (not only the active one): its conversation id,
+ * config folder and pid, plus its command line, into a buffer. r=2: no Claude Code process was found.
+ */
+export const SNAP_BUFFER = "achan-00000000a090";
+export function snapCommand(name: string): string {
+  if (!NAME.test(name)) throw new Error("invalid session name");
+  return [
+    `t=" $(tmux list-panes -s -t '=${name}' -F '#{pane_pid}' | tr '\\n' ' ')"; o=$(mktemp) || exit 1; r=2`,
+    `for f in "$HOME"/.claude*/sessions/[0-9]*.json; do [ -f "$f" ] || continue; p=\${f##*/}; p=\${p%.json}; [ -d /proc/$p ] || continue; q=$p; n=0; while [ -n "$q" ] && [ "$q" != 0 ] && [ $n -lt 8 ]; do case "$t" in *" $q "*) s=$(sed -n 's/.*"sessionId": *"\\([0-9a-f-]\\{36\\}\\)".*/\\1/p' "$f" | head -n 1); c=\${f%/sessions/*}; { echo "sid $s \${c##*/} $p"; tr '\\000' '\\n' < /proc/$p/cmdline | head -c 8000; } > "$o" && r=0; break 2;; esac; q=$(sed 's/.*) //' /proc/$q/stat 2>/dev/null | cut -d' ' -f2); n=$((n+1)); done; done`,
+    `[ $r = 0 ] && tmux load-buffer -b ${SNAP_BUFFER} "$o"; rm -f "$o"; tmux set-option -t '=${name}:' @achan-snap $r`,
+  ].join("; ");
+}
+
+/**
+ * Copies one conversation from one account folder to another and checks the copy byte for byte: its
+ * transcript, its sidecar folder (subagents, tool results), and its file-history and session-env, which
+ * --resume uses. The source is never changed. r: 0 copied; 3 no transcript in the source; 4 the target
+ * already holds a different continuation of it (refused, nothing overwritten); 1 a copy failed.
+ */
+export const XFER_BUFFER = "achan-00000000a0f0";
+export function xferCommand(id: string, from: string, to: string): string {
+  if (!NATIVE_ID.test(id) || !CONFIG_SUFFIX.test(from) || !CONFIG_SUFFIX.test(to) || from === to) throw new Error("invalid transfer");
+  return [
+    `s="$HOME/${from}"; d="$HOME/${to}"; o=$(mktemp) || exit 1; n=0; r=0; echo "xfer ${id} ${from} ${to}" > "$o"`,
+    `for f in "$s"/projects/*/${id}.jsonl; do [ -f "$f" ] || continue; n=$((n+1)); p=\${f%/*}; p=\${p##*/}; t="$d/projects/$p/${id}.jsonl"; if [ -f "$t" ] && ! cmp -s "$f" "$t" && ! head -c "$(wc -c < "$t")" "$f" | cmp -s - "$t"; then r=4; echo "conflict $p" >> "$o"; continue; fi; if mkdir -p "$d/projects/$p" && cp -p "$f" "$t" && cmp -s "$f" "$t"; then echo "copied $p $(wc -c < "$f")" >> "$o"; else r=1; fi; if [ -d "\${f%.jsonl}" ]; then cp -Rp "\${f%.jsonl}" "$d/projects/$p/" || r=1; echo "subagents $(ls "\${f%.jsonl}/subagents" 2>/dev/null | wc -l)" >> "$o"; fi; done`,
+    `[ $n = 0 ] && r=3; for x in file-history session-env; do if [ -d "$s/$x/${id}" ]; then mkdir -p "$d/$x" && cp -Rp "$s/$x/${id}" "$d/$x/" && echo "copied $x" >> "$o" || r=1; fi; done`,
+    `tmux load-buffer -b ${XFER_BUFFER} "$o"; rm -f "$o"; tmux set-option -g @achan-xfer $r`,
+  ].join("; ");
 }
 
 /** The Claude accounts signed in for the container user: a config folder each (".claude", ".claude-x"). */

@@ -1,4 +1,5 @@
 import type { Request } from "express";
+import type { CommanderServices } from "./services";
 
 export const SCOPE_READ = "commander:read";
 export const SCOPE_WRITE = "commander:write";
@@ -66,6 +67,11 @@ export interface McpConfig {
   /** Requests per minute per IP on /mcp. */
   mcpRateLimitPerMinute?: number;
   audit?: (e: McpAuditEvent) => void;
+  /**
+   * Commander's shared services (agents, messages, bottlenecks, approvals). Without them only the
+   * file-store read tools exist. Write tools additionally need enableWriteTools and the write scope.
+   */
+  services?: CommanderServices;
 }
 
 export const DEFAULT_ALLOWED_REDIRECT_URIS = [
@@ -73,8 +79,9 @@ export const DEFAULT_ALLOWED_REDIRECT_URIS = [
   "https://chatgpt.com/connector/oauth/*",
 ];
 
-export interface ResolvedConfig extends Required<Omit<McpConfig, "audit">> {
+export interface ResolvedConfig extends Required<Omit<McpConfig, "audit" | "services">> {
   audit: (e: McpAuditEvent) => void;
+  services?: CommanderServices;
   mcpUrl: URL;
 }
 
@@ -109,6 +116,7 @@ export function resolveConfig(c: McpConfig): ResolvedConfig {
     trustProxyHops: c.trustProxyHops ?? 0,
     audit: c.audit ?? ((e) => process.stderr.write(JSON.stringify({ mcpAudit: e }) + "\n")),
     mcpUrl: new URL("/mcp", base),
+    ...(c.services ? { services: c.services } : {}),
   };
 }
 

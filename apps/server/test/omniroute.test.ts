@@ -193,7 +193,8 @@ describe("OmniRoute provider", () => {
     const extras = { env: { ...FREE_ENV, CLAUDE_CONFIG_DIR: "/x", ANTHROPIC_API_KEY: "leak" }, mcpServers: {} };
     const o = orchestratorFor(a, { PATH: "/bin" }, extras);
     expect(typeof o).not.toBe("string");
-    expect((o as unknown as { cfg: { env: Record<string, string> } }).cfg.env).toEqual({ PATH: "/bin", ...FREE_ENV });
+    // Orchestrator runs keep memory in Commander (CLAUDE_CODE_DISABLE_AUTO_MEMORY, since #46).
+    expect((o as unknown as { cfg: { env: Record<string, string> } }).cfg.env).toEqual({ PATH: "/bin", ...FREE_ENV, CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" });
     expect(typeof advisorFor(a, {}, extras)).not.toBe("string");
   });
 

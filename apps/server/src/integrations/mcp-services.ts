@@ -1,0 +1,193 @@
+import type { ProjectId } from "@aicommander/contracts";
+import { type CommanderServices, type Evidence, type McpCaller, ServiceRefusal } from "@aicommander/mcp";
+import type { AppContext } from "../app";
+import type { Sender } from "../comms/journal";
+
+/*
+ * The external MCP endpoint's view of Commander, built on the same services the owner and the agents
+ * use: the message dispatcher, agent identities, project controls, approvals and (when present) the
+ * observer's incidents. Nothing here runs a command, opens a terminal or touches Docker.
+ *
+ * Authority: an external client is an advisor. Its messages are advice (the dispatcher derives that
+ * from the authenticated client id, never from the text). It can write only to the projects the owner
+ * opened to external writes (AICOMMANDER_MCP_WRITE_PROJECTS: project ids, or "*"), and it can only
+ * *request* an account switch: the owner approves it in Commander.
+ */
+
+export interface McpServiceOptions {
+  /** Project ids open to external writes; "*" = all. Empty = none (reads still work). */
+  writeProjects: string[];
+  writeToolsEnabled: boolean;
+}
+
+const now = () => new Date().toISOString();
+
+export function mcpServices(ctx: AppContext, opts: McpServiceOptions): CommanderServices {
+  const comms = () => {
+    if (!ctx.comms) throw new ServiceRefusal("unavailable", "messaging is not available on this server");
+    return ctx.comms;
+  };
+  const project = async (projectId: string) => {
+    const p = await ctx.store.getProject(projectId as ProjectId).catch(() => null);
+    if (!p) throw new ServiceRefusal("not_found", "no such project");
+    return p;
+  };
+  const sender = (c: McpCaller): Sender => ({ kind: "advisor", id: `mcp:${c.clientId}`.slice(0, 160), name: (c.clientName ?? "external advisor").slice(0, 120) });
+  const mayWrite = (projectId: string) => opts.writeProjects.includes("*") || opts.writeProjects.includes(projectId);
+
+  const agentRows = async (projectId: string) => {
+    // Read only: the identities as of the server loop's last pass (writes refresh them).
+    const c = comms();
+    return c.agents.list(projectId).map((a) => {
+      const v = c.dispatcher.lastVerdict.get(a.agentId);
+      const life = c.lifecycle.get(a.agentId);
+      return {
+        agent: a.name,
+        agentId: a.agentId,
+        origin: a.origin,
+        executesIn: { source: a.source, session: a.session, ...a.host },
+        runtime: { generation: a.binding.generation, state: a.binding.state, account: a.binding.account, nativeSessionId: a.binding.nativeSessionId, launchProfile: a.binding.launchProfile, verifiedAt: a.binding.verifiedAt, evidence: a.binding.evidence },
+        terminal: v ? { state: v.cls, reason: v.reason, observedAt: v.at, confidence: "inferred" } : { state: "unknown", reason: "not observed since Commander started", observedAt: null, confidence: "unknown" },
+        // What the session itself reported through lifecycle hooks (only where Commander installed them).
+        reported: life ? { ...life, confidence: "reported" } : null,
+        unreadMessages: c.dispatcher.pendingCount(a.agentId),
+        openRequests: c.dispatcher.list({ agentId: a.agentId, open: true }).filter((m) => m.kind === "request").map((m) => ({ id: m.id, action: m.action, status: m.status, actionState: m.actionState ?? null })),
+      };
+    });
+  };
+
+  return {
+    async capabilities(c) {
+      const projects = await ctx.store.listProjects();
+      return {
+        data: {
+          client: { id: c.clientId, name: c.clientName ?? null, role: "advisor" },
+          read: true,
+          write: opts.writeToolsEnabled && c.scopes.includes("commander:write"),
+          writeProjects: projects.filter((p) => mayWrite(p.id)).map((p) => ({ id: p.id, name: p.name })),
+          delivery:
+            "Messages are stored first, then the agent's session is told to read its Commander inbox only when its terminal shows Claude Code's empty input box; a busy session is told at the end of its turn. Received = the agent read it; replied = it answered. A reply is not proof that requested work was done: see actionState.",
+          authority: "Your messages reach agents as advice from an external advisor, never as the owner's instructions. Account switches and other owner-reserved actions need the owner's approval in Commander.",
+          notAvailable: [
+            ...(opts.writeToolsEnabled ? [] : ["Write tools are off on this server (the owner turns them on)."]),
+            ...(ctx.incidents ? [] : ["Bottleneck detection is not running on this server yet."]),
+            "No shell, terminal or Docker control is exposed through MCP.",
+          ],
+        },
+        sources: [{ source: "commander:config", observedAt: now(), confidence: "verified" }],
+        unknowns: [],
+      };
+    },
+
+    async projectStatus(c, projectId) {
+      const p = await project(projectId);
+      const cm = comms();
+      const agents = await agentRows(projectId);
+      const approvals = (await ctx.approvals.list(p.id)).filter((a) => a.state === "pending");
+      const open = cm.dispatcher.list({ projectId, open: true });
+      return {
+        data: {
+          project: { id: p.id, name: p.name, status: p.status },
+          control: cm.controls.get(projectId) ?? { state: "none" },
+          paused: ctx.writePause.paused,
+          agents: agents.map((a) => ({ agent: a.agent, runtime: a.runtime.state, terminal: a.terminal.state, unreadMessages: a.unreadMessages })),
+          openMessages: open.length,
+          pendingApprovals: approvals.length,
+          writableByThisClient: mayWrite(projectId) && opts.writeToolsEnabled && c.scopes.includes("commander:write"),
+        },
+        sources: [
+          { source: "commander:filestore", observedAt: now(), confidence: "verified" },
+          { source: "commander:terminal-observation", observedAt: agents.map((a) => a.terminal.observedAt).filter((x): x is string => !!x).sort()[0] ?? null, confidence: "inferred", note: "terminal state is read from the screen" },
+        ],
+        unknowns: agents.filter((a) => a.terminal.state === "unknown").map((a) => `${a.agent}: terminal state not observed yet`),
+      };
+    },
+
+    async listAgents(_c, projectId) {
+      await project(projectId);
+      const rows = await agentRows(projectId);
+      return {
+        data: { agents: rows, note: "Only sessions connected to the Agent Channel are listed; definitions in .claude/agents are not running agents." },
+        sources: [{ source: "commander:agent-identities", observedAt: now(), confidence: "verified" }, { source: "commander:terminal-observation", observedAt: null, confidence: "inferred" }],
+        unknowns: rows.filter((r) => r.terminal.state === "unknown").map((r) => `${r.agent}: terminal not observed yet`),
+      };
+    },
+
+    async agentStatus(_c, projectId, agent) {
+      await project(projectId);
+      const row = (await agentRows(projectId)).find((r) => r.agent === agent);
+      if (!row) throw new ServiceRefusal("not_found", `no agent called "${agent}" in this project`);
+      const msgs = comms().dispatcher.list({ agentId: row.agentId, limit: 20 }).map((m) => ({ id: m.id, from: m.from.name, authority: m.authority, kind: m.kind, status: m.status, waitReason: m.waitReason ?? null, actionState: m.actionState ?? null, submittedAt: m.submittedAt }));
+      return {
+        data: { ...row, recentMessages: msgs },
+        sources: [{ source: "commander:agent-identities", observedAt: now(), confidence: "verified" }, { source: "commander:terminal-observation", observedAt: row.terminal.observedAt, confidence: row.terminal.observedAt ? "inferred" : "unknown" }],
+        unknowns: [
+          ...(row.terminal.observedAt ? [] : ["terminal state not observed yet"]),
+          "model and current task are not reported by the session itself yet",
+        ],
+      };
+    },
+
+    async bottlenecks(_c, projectId) {
+      await project(projectId);
+      if (!ctx.incidents) return { data: { incidents: [] }, sources: [], unknowns: ["bottleneck detection is not running on this server"] };
+      return { data: await ctx.incidents(projectId), sources: [{ source: "commander:observer", observedAt: now(), confidence: "inferred", note: "deterministic rules over observed state" }], unknowns: [] };
+    },
+
+    async pendingApprovals(_c, projectId) {
+      const p = await project(projectId);
+      const list = (await ctx.approvals.list(p.id)).filter((a) => a.state === "pending" || a.state === "approved");
+      return {
+        data: { approvals: list.map((a) => ({ id: a.id, action: a.action, target: a.target, risk: a.risk, reason: a.reason, state: a.state, requestedBy: a.requestedBy.displayName ?? a.requestedBy.id, requestedAt: a.requestedAt, expiresAt: a.expiresAt })) },
+        sources: [{ source: "commander:approvals", observedAt: now(), confidence: "verified" }],
+        unknowns: [],
+      };
+    },
+
+    async messageStatus(c, messageId) {
+      const d = comms().dispatcher;
+      const m = d.get(messageId);
+      // Only the sender (or a message answering one of its messages) is visible to a client.
+      const mine = (x: { from: Sender }) => x.from.id === sender(c).id;
+      if (!m || !(mine(m) || (m.replyTo && d.get(m.replyTo) && mine(d.get(m.replyTo)!)))) throw new ServiceRefusal("not_found", "no message with that id was sent by this connection");
+      const replies = m.replies.map((r) => d.get(r)).filter((x) => x !== null).map((r) => ({ id: r.id, from: r.from.name, at: r.submittedAt, text: r.text }));
+      const v = d.view(m);
+      return {
+        data: { ...v, text: m.text, replies },
+        sources: [{ source: "commander:message-journal", observedAt: now(), confidence: "verified" }],
+        unknowns: v.status === "uncertain" ? ["the outcome of the last wake is not known; Commander reconciles it against the receiver's screen before typing anything again"] : [],
+      } satisfies Evidence<unknown>;
+    },
+
+    async sendToAgent(c, input) {
+      await project(input.projectId);
+      if (!mayWrite(input.projectId)) throw new ServiceRefusal("forbidden", "the owner has not opened this project to messages from external clients");
+      await comms().refreshAgents(input.projectId);
+      const r = await comms().dispatcher.submit({ projectId: input.projectId, from: sender(c), to: input.to, text: input.text, action: input.action, kind: input.action ? "request" : "message", idempotencyKey: input.idempotencyKey });
+      if (!r.duplicate) {
+        await ctx.security
+          .record({ type: "comms.message_sent", outcome: "succeeded", actor: { kind: "external", id: `mcp:${c.clientId}`.slice(0, 128).replace(/[^A-Za-z0-9_.:-]/g, "_"), ...(c.clientName ? { displayName: c.clientName.slice(0, 120) } : {}) }, projectId: input.projectId as ProjectId, detail: `${r.message.id} to ${r.message.to.name} (advice${input.action ? `, request: ${input.action.slice(0, 100)}` : ""})` })
+          .catch(() => undefined);
+      }
+      return { messageId: r.message.id, status: r.message.status, duplicate: r.duplicate };
+    },
+
+    async requestAccountSwitch(c, input) {
+      const p = await project(input.projectId);
+      if (!mayWrite(input.projectId)) throw new ServiceRefusal("forbidden", "the owner has not opened this project to requests from external clients");
+      await comms().refreshAgents(input.projectId);
+      const agent = comms().agents.byName(input.projectId, input.agent);
+      if (!agent) throw new ServiceRefusal("not_found", `no agent called "${input.agent}" in this project`);
+      if (!/^[A-Za-z0-9._-]{1,80}$/.test(input.toAccount)) throw new ServiceRefusal("invalid_input", "toAccount: an account folder (.claude-x) or Commander account id");
+      const client = `mcp:${c.clientId}`.slice(0, 128).replace(/[^A-Za-z0-9_.:-]/g, "_");
+      const existing = (await ctx.approvals.list(p.id)).find((a) => a.action === "direct.account_switch" && a.args.idempotencyKey === input.idempotencyKey && a.requestedBy.id === client);
+      if (existing) return { operationId: existing.id, state: existing.state, next: "The owner decides it in Commander's Approval Center.", duplicate: true };
+      const a = await ctx.approvals.create(
+        p.id,
+        { action: "direct.account_switch", target: `${agent.source}/${agent.session}`.slice(0, 200), args: { agentId: agent.agentId, agent: agent.name, toAccount: input.toAccount, idempotencyKey: input.idempotencyKey }, risk: "high", reason: `Advisor request: ${input.reason}`.slice(0, 2000), expiresInMinutes: 24 * 60 },
+        { kind: "external", id: client, ...(c.clientName ? { displayName: c.clientName.slice(0, 120) } : {}) },
+      );
+      return { operationId: a.id, state: a.state, next: "The owner decides it in Commander's Approval Center; once approved, the switch runs as a recoverable operation.", duplicate: false };
+    },
+  };
+}

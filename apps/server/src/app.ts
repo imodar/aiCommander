@@ -53,7 +53,18 @@ import { registerDirect } from "./direct/routes";
 import { githubRepoFromUrl } from "./github/bindings";
 import { type DirectSession, DirectService } from "./direct/service";
 import { CHANNEL_PATH, channelHandler } from "./channel/mcp";
-import { ChannelService, type RosterEntry } from "./channel/service";
+import { ChannelService, type MemberView, type RosterEntry } from "./channel/service";
+import { CommsJournal } from "./comms/journal";
+import { AgentRegistry as AgentIdentities, type AgentIdentity } from "./comms/identity";
+import { Dispatcher } from "./comms/dispatcher";
+import { ProjectControls } from "./comms/controls";
+import { registerComms } from "./comms/routes";
+import { SwitchEngine } from "./direct/switch";
+import { HOOKS_PATH, hooksHandler, hooksSettings, Lifecycle } from "./channel/hooks";
+import { ChannelReconciler } from "./observe/reconcile";
+import { Observer } from "./observe/observer";
+import { IncidentBook, thresholdsFromEnv } from "./observe/incidents";
+import { registerObserve } from "./observe/routes";
 import { listProjectAgents } from "./agents/project-agents";
 import { mkdir, writeFile } from "node:fs/promises";
 import { cliCommand } from "./runtimes/registry";
@@ -68,6 +79,8 @@ declare module "fastify" {
 }
 
 export interface AppDeps {
+  /** false: no background delivery loop (tests drive the dispatcher themselves). */
+  commsLoop?: boolean;
   config: ServerConfig;
   store: CommanderStore;
   principals?: ServicePrincipals;
@@ -146,6 +159,22 @@ export interface AppContext {
    * does its own authentication, e.g. the MCP/OAuth app. Matching is on the exact raw path.
    */
   mountRaw(match: (path: string) => boolean, handler: (req: IncomingMessage, res: ServerResponse) => void): void;
+  /** Messages to native agent sessions (one dispatcher for the owner, agents and external advisors). */
+  comms?: CommsContext;
+  /** Open incidents and rule coverage for a project (the observer), when it runs. */
+  incidents?: (projectId: string) => Promise<unknown>;
+}
+
+export interface CommsContext {
+  dispatcher: Dispatcher;
+  agents: AgentIdentities;
+  controls: ProjectControls;
+  /** The logical agent behind a channel member (mapped from its source and tmux session). */
+  identityOf(member: MemberView): Promise<AgentIdentity>;
+  /** Refreshes agent identities from the channel members and the sessions Commander knows. */
+  refreshAgents(projectId?: string): Promise<void>;
+  /** What sessions report about themselves through lifecycle hooks (where installed). */
+  lifecycle: Lifecycle;
 }
 
 const BODY_LIMIT = 256 * 1024;
@@ -528,9 +557,57 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
   };
   // Agent channel: native sessions reach Commander and each other over MCP (no model call).
   let direct: DirectService | null = null;
+  // One dispatcher for every message to a native session (comms/): persisted first, acknowledged by the receiver.
+  const commsJournal = await CommsJournal.open(store.files);
+  const agentRegistry2 = await AgentIdentities.load(store.files);
+  const controls = await ProjectControls.load(store.files);
+  let channelRef: ChannelService | null = null;
+  const identityOf = async (m: MemberView): Promise<AgentIdentity> => {
+    const kind = direct?.sourceInfo(m.source)?.kind ?? "unknown";
+    const native = direct?.nativeRecord(m.projectId, m.source, m.session) ?? null;
+    const own = m.source === "commander" ? (direct?.directByName(m.session) ?? null) : null;
+    return agentRegistry2.observe({
+      projectId: m.projectId,
+      name: m.name,
+      origin: m.source === "commander" ? "direct" : "native",
+      source: m.source,
+      session: m.session,
+      ...(own ? { directSessionId: own.id } : {}),
+      host: { kind, ...(native?.path ? { workdir: native.path } : own ? { workdir: own.workdir } : {}) },
+      nativeSessionId: own?.nativeSessionId ?? native?.resumeId ?? null,
+      account: own ? own.accountId : native ? (native.config ?? null) : null,
+      channelMemberId: m.id,
+    });
+  };
+  const dispatcher = new Dispatcher({
+    journal: commsJournal,
+    agents: agentRegistry2,
+    transport: {
+      observe: (a) => direct!.paneObserve(a.source, a.session),
+      paste: (a, text) => direct!.pasteText(a.source, a.session, text),
+      enter: (a) => direct!.pressEnter(a.source, a.session),
+    },
+    policy: {
+      paused: () => writePause.paused,
+      projectStatus: async (pid) => (await store.getProject(pid as ProjectIdT))?.status ?? null,
+      control: (pid) => controls.state(pid),
+    },
+    // The receiver can read its inbox only through its Agent Channel membership.
+    canReceive: (a) => !!channelRef?.list(a.projectId).some((m) => m.source === a.source && m.session === a.session),
+    mirror: (m) => channelRef!.mirror(m),
+    notify: (pid) => bus.notify(pid as ProjectIdT),
+  });
+  const refreshAgents = async (projectId?: string) => {
+    if (!channelRef) return;
+    for (const p of projectId ? [projectId] : (await store.listProjects()).map((x) => x.id)) {
+      for (const m of channelRef.list(p)) await identityOf(m).catch(() => undefined);
+    }
+  };
+  const lifecycle = new Lifecycle();
+  ctx.comms = { dispatcher, agents: agentRegistry2, controls, identityOf, refreshAgents, lifecycle };
   const channel = await ChannelService.load({
     store,
-    deliver: (source, session, text) => direct!.deliver(source, session, text),
+    comms: { dispatcher, identity: identityOf },
     paused: () => writePause.paused,
     notify: (pid) => bus.notify(pid),
     roster: async (pid) => {
@@ -575,6 +652,13 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
       return out;
     },
   });
+  channelRef = channel;
+  registerComms(app, ctx, { dispatcher, agents: agentRegistry2, controls, refresh: refreshAgents });
+  // Delivery runs in the server, not in a browser: pending messages are retried every few seconds.
+  if (deps.commsLoop !== false) {
+    dispatcher.start(Number(process.env.AICOMMANDER_COMMS_INTERVAL_MS ?? 5000));
+    app.addHook("onClose", async () => dispatcher.stop());
+  }
   const localChannelUrl = `http://${config.host.includes(":") ? `[${config.host}]` : config.host}:${config.port}${CHANNEL_PATH}`;
   const channelUrls = [localChannelUrl, ...config.allowedOrigins.filter((o) => !/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:|$)/.test(o)).map((o) => `${o}${CHANNEL_PATH}`)];
   const channelConfig = async (rec: DirectSession): Promise<string> => {
@@ -587,6 +671,17 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
     const file = `${dir}/${rec.id}.json`;
     const body = { mcpServers: { commander: { type: "http", url: localChannelUrl, headers: { Authorization: `Bearer ${token}` } } } };
     await writeFile(file, JSON.stringify(body, null, 2), { mode: 0o600 });
+    // The same token reports the session's lifecycle (hooks), written next to it for --settings.
+    hookTokens.set(rec.id, token);
+    return file;
+  };
+  const hookTokens = new Map<string, string>();
+  const hooksConfig = async (rec: DirectSession): Promise<string | null> => {
+    const token = hookTokens.get(rec.id);
+    hookTokens.delete(rec.id);
+    if (!token || process.env.AICOMMANDER_DIRECT_HOOKS === "0") return null;
+    const file = store.files.root.join("system", "direct", "mcp", `${rec.id}.hooks.json`);
+    await writeFile(file, JSON.stringify(hooksSettings(localChannelUrl.replace(/\/mcp$/, "/hooks"), token), null, 2), { mode: 0o600 });
     return file;
   };
   // The project's memory for its native sessions: kept in Commander, so it stays when an account changes.
@@ -605,6 +700,7 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
     },
   };
   ctx.mountRaw((p) => p === CHANNEL_PATH, channelHandler(channel, store, undefined, channelMemory));
+  ctx.mountRaw((p) => p === HOOKS_PATH, hooksHandler({ channel, identity: identityOf, dispatcher, lifecycle, notify: (pid) => bus.notify(pid as ProjectIdT) }));
 
   // Direct mode: the owner types into native Claude Code sessions; Commander is only the terminal.
   direct = await DirectService.load({
@@ -645,11 +741,105 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
     ...(["direct", "sudo", "helper"].includes(process.env.AICOMMANDER_DIRECT_DOCKER ?? "") ? { autoDocker: { mode: process.env.AICOMMANDER_DIRECT_DOCKER as "direct" | "sudo" | "helper" } } : {}),
     ...(process.env.AICOMMANDER_DIRECT_USERS ? { probeUsers: process.env.AICOMMANDER_DIRECT_USERS.split(",").map((u) => u.trim()).filter(Boolean) } : {}),
     channelConfig,
+    hooksConfig,
     onEnded: (rec) => channel.forget("commander", rec.name),
     ...(deps.direct?.binaries ? { binaries: deps.direct.binaries } : {}),
     ...(deps.direct?.commanderSocket ? { commanderSocket: deps.direct.commanderSocket } : {}),
   });
-  registerDirect(app, ctx, direct, { channel, channelUrls, autoConnect: process.env.AICOMMANDER_DIRECT_AUTOCONNECT !== "0" });
+  // Account switches of native sessions: one recoverable operation each (direct/switch.ts).
+  const d = direct;
+  const publicChannelUrl = channelUrls.find((u) => /^https:\/\//.test(u)) ?? null;
+  const urlFor = (source: string) => (d.sourceInfo(source)?.kind === "docker" ? publicChannelUrl : localChannelUrl);
+  const installRotation = async (agent: AgentIdentity, path: string, config: string, promote: boolean) => {
+    const m = channel.byTarget(agent.projectId, agent.source, agent.session);
+    const url = urlFor(agent.source);
+    if (!m) return { ok: true as const };
+    if (!url) return { ok: false as const, reason: "no channel address this session can reach (AICOMMANDER_ALLOWED_ORIGINS)" };
+    const token = await channel.prepareRotation(m.id);
+    const r = await d.installChannel(agent.source, agent.session, path, url, token, config);
+    if (!r.ok) {
+      await channel.discardRotation(m.id);
+      return r;
+    }
+    if (promote) await channel.promoteRotation(m.id);
+    return { ok: true as const };
+  };
+  const switches = await SwitchEngine.load({
+    files: store.files,
+    agents: agentRegistry2,
+    dispatcher,
+    paused: () => writePause.paused,
+    control: (pid) => controls.state(pid),
+    ...(process.env.AICOMMANDER_SWITCH_VERIFY_SECONDS ? { verifyTimeoutMs: Number(process.env.AICOMMANDER_SWITCH_VERIFY_SECONDS) * 1000 } : {}),
+    // Which `claude auth status` methods prove the account folder's own sign-in (read at each preflight).
+    acceptedAuthMethods: () => (process.env.AICOMMANDER_SWITCH_AUTH_METHODS ?? "claude.ai,oauth").split(",").map((x) => x.trim()).filter(Boolean),
+    audit: (op, detail) => void audit({ type: "direct.account_switch", outcome: op.step === "failed" ? "failed" : "succeeded", actor: { kind: "service", id: "commander:switch" }, projectId: op.projectId as ProjectIdT, detail: `${op.agent} ${op.id}: ${detail}` }).catch(() => undefined),
+    runtime: {
+      accounts: (pid, source) => d.accounts(pid as ProjectIdT, source, true),
+      authStatus: (pid, source, name, config) => d.authStatus(pid, source, name, config),
+      snapshot: (pid, source, name) => d.snapshot(pid, source, name),
+      alive: (pid, source, name, proc) => d.alive(pid, source, name, proc),
+      pane: (_pid, source, name) => d.paneObserve(source, name),
+      park: (pid, source, name) => d.park(pid, source, name),
+      transfer: (pid, source, name, id, from, to) => d.transfer(pid, source, name, id, from, to),
+      launch: (pid, source, name, id, config, flags) => d.launchNative(pid, source, name, id, config, flags),
+      commit: (pid, source, name, id, config) => d.commitNative(pid, source, name, id, config),
+      path: (pid, source, name) => d.nativePath(pid, source, name),
+      channel: {
+        memberOf: (a) => channel.byTarget(a.projectId, a.source, a.session),
+        prepare: (a, path, config) => installRotation(a, path, config, false),
+        promote: async (id) => void (await channel.promoteRotation(id)),
+        discard: (id) => channel.discardRotation(id),
+        reinstall: (a, path, config) => installRotation(a, path, config, true),
+        lastCall: (id) => channel.lastCall(id),
+      },
+      independentWorkers: async (pid) => {
+        const lane = await d.glmLane(pid as ProjectIdT).catch(() => null);
+        return lane ? [{ name: "GLM coder lane", kind: "glm-lane", evidence: "runs in its own service, not in the switched Claude Code runtime" }] : [];
+      },
+    },
+  });
+  // The observer (observe/): watches the agent factory from the server, raises incidents, and runs the
+  // Agent Channel auto-connect that GET /live used to start. AICOMMANDER_OBSERVE_SECONDS=0 turns it off.
+  {
+    const observeSeconds = Number(process.env.AICOMMANDER_OBSERVE_SECONDS ?? 30);
+    const intervalMs = Number.isFinite(observeSeconds) && observeSeconds > 0 ? Math.max(5, observeSeconds) * 1000 : 0;
+    const reconciler = new ChannelReconciler({ ctx, direct, channel, channelUrls, autoConnect: process.env.AICOMMANDER_DIRECT_AUTOCONNECT !== "0", loopActive: () => intervalMs > 0 });
+    registerDirect(app, ctx, direct, { channel, channelUrls, reconciler, switches });
+    const ghMinutes = Number(process.env.AICOMMANDER_OBSERVE_GITHUB_MINUTES ?? 10);
+    const observer = new Observer({
+      store,
+      direct,
+      comms: () => ctx.comms,
+      reconciler,
+      infra: () => ctx.infra,
+      github: async (project) => {
+        const r = await githubBindings.resolve(project);
+        return r ? { repo: r.repo, client: r.client } : null;
+      },
+      definitions: async (pid) => (await listProjectAgents(ctx.brain, deps.runtimeLookup, pid)).view.agents.map((a) => ({ name: a.name, subagent: a.subagent, path: a.path, description: a.description, declaredModel: a.declaredModel })),
+      book: await IncidentBook.load(store.files, {
+        maxAttempts: Number(process.env.AICOMMANDER_OBSERVE_NOTIFY_MAX ?? 3) || 3,
+        cooldownMs: (Number(process.env.AICOMMANDER_OBSERVE_NOTIFY_COOLDOWN_MINUTES ?? 30) || 30) * 60_000,
+        retainMs: (Number(process.env.AICOMMANDER_OBSERVE_RETAIN_DAYS ?? 14) || 14) * 86_400_000,
+      }),
+      paused: () => writePause.paused,
+      // No push channel exists yet: the owner sees it on the next refresh of the project's views.
+      notifyOwner: (pid) => {
+        if (pid) bus.notify(pid as ProjectIdT);
+        else void store.listProjects().then((ps) => ps.forEach((x) => bus.notify(x.id))).catch(() => undefined);
+      },
+      thresholds: thresholdsFromEnv(),
+      intervalMs,
+      githubEveryMs: Number.isFinite(ghMinutes) && ghMinutes >= 0 ? ghMinutes * 60_000 : 600_000,
+    });
+    registerObserve(app, ctx, observer);
+    ctx.incidents = async (pid) => observer.incidentsView(pid);
+    if (intervalMs > 0) {
+      observer.start();
+      app.addHook("onClose", async () => observer.stop());
+    }
+  }
   registerSteering(app, ctx);
   registerWorkspace(app, ctx);
   const discovery = new ProjectDiscovery(workspace, ctx.brain);
