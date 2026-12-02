@@ -120,6 +120,8 @@ export interface SwitchDeps {
 }
 
 const DEFAULT_AUTH_METHODS = ["claude.ai", "oauth"];
+/** Claude Code asking for a sign-in after the launch: the account did not carry over. */
+const LOGIN = /Select login method|Paste code here|Log in|Login|sign in|Sign in|authenticat|OAuth/;
 
 export class SwitchEngine {
   private ops: SwitchOp[] = [];
@@ -383,8 +385,10 @@ export class SwitchEngine {
       await this.mark(op, "transferred", "ok", x.manifest.join("; ").slice(0, 300));
     }
 
-    // Only a channel call made after this point counts as the new runtime's (the old token is already revoked).
-    const launchedAt = this.now();
+    // Only a channel call made after the launch counts as the new runtime's (the old token was revoked at
+    // the stop). A retry after the launch keeps the launch's own time: the runtime connected back then.
+    const launchedEntry = op.history.filter((h) => h.step === "launched" && h.outcome === "ok").at(-1);
+    const launchedAt = STEPS.indexOf(op.reached) >= STEPS.indexOf("launched") && launchedEntry ? Date.parse(launchedEntry.at) - 1000 : this.now();
     if (STEPS.indexOf(op.reached) < STEPS.indexOf("launched")) {
       await rt.launch(...P, id, op.to, flags);
       await this.mark(op, "launched", "ok", `claude --resume ${id} in ${op.to} with ${flags.length} kept flag(s); no shell after it`);
@@ -401,7 +405,9 @@ export class SwitchEngine {
       else if (s.sessionId !== id) why = `a different conversation runs (${s.sessionId})`;
       else if (s.config !== op.to) why = `it runs under ${s.config}, not ${op.to}`;
       else if (JSON.stringify(("flags" in parseLaunchArgv(s.argv) ? (parseLaunchArgv(s.argv) as { flags: LaunchFlag[] }).flags : null)) !== JSON.stringify(flags)) why = "its launch settings differ from the approved ones";
-      else if (v.cls === "claude-dialog" || v.cls === "shell" || v.cls === "dead" || v.cls === "unknown") why = `its terminal shows: ${v.reason}`;
+      // The screen only fails the check when Claude Code is not what runs there, or it asks to sign in.
+      // Another view (its agents list, a resumed summary) is Claude Code running: the process evidence above decides.
+      else if (v.cls === "shell" || v.cls === "dead" || (v.cls === "claude-dialog" && LOGIN.test(v.screen ?? ""))) why = `its terminal shows: ${v.reason}`;
       else if (member && !(call && call.at >= launchedAt)) why = "the new runtime has not reached the Agent Channel yet";
       else {
         why = "";
@@ -410,7 +416,8 @@ export class SwitchEngine {
       if (this.now() > deadline) return this.fail(op, "verified", `restoration not verified: ${why}`);
       await this.sleep(1000);
     }
-    await this.mark(op, "verified", "ok", `conversation ${id} runs under ${op.to} with the approved flags${member ? "; the Agent Channel answered the new runtime" : ""}`);
+    const seen = await this.pane(op);
+    await this.mark(op, "verified", "ok", `conversation ${id} runs under ${op.to} with the approved flags${member ? "; the Agent Channel answered the new runtime" : ""}${seen.cls === "claude-idle" || seen.cls === "claude-busy" ? "" : `; its screen shows another view (${seen.cls})`}`);
 
     // ---- reconcile and commit ----
     const workers: NonNullable<SwitchOp["workers"]> = [];

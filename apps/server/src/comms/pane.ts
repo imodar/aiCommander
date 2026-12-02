@@ -39,6 +39,8 @@ export interface PaneVerdict {
   reason: string;
   /** Text in Claude Code's input box, when the box was found. */
   input?: string;
+  /** For a dialog: its last lines, so a caller can tell which dialog (kept in memory only). */
+  screen?: string;
 }
 
 const SHELLS = new Set(["bash", "sh", "zsh", "dash", "ash", "fish", "ksh", "tcsh", "csh", "login"]);
@@ -137,7 +139,7 @@ export function classifyPane(o: PaneObservation): PaneVerdict {
   if (BUSY.test(tail.slice(-12).join("\n"))) return { cls: "claude-busy", reason: "Claude Code is working on a turn" };
   if (PERMISSION.test(text)) return { cls: "claude-permission", reason: "Claude Code is waiting on a permission prompt" };
   const box = inputBox(tail);
-  if (DIALOG.test(tail.slice(-25).join("\n")) && !box.found) return { cls: "claude-dialog", reason: "Claude Code shows a question or dialog" };
+  if (DIALOG.test(tail.slice(-25).join("\n")) && !box.found) return { cls: "claude-dialog", reason: "Claude Code shows a question or dialog", screen: tail.slice(-25).join("\n") };
   if (!box.found) {
     // What was seen, without screen content: enough to tell a layout Commander does not know from a busy screen.
     const borders = tail.filter((l) => RULE.test(l)).length;
