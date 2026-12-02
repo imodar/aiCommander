@@ -18,6 +18,9 @@ const Send = z.strictObject({
   text: z.string().min(1).max(16_000),
   action: z.string().min(1).max(500).optional(),
   idempotencyKey: z.string().regex(/^[\x21-\x7e]{8,128}$/),
+  priority: z.enum(["critical", "high", "normal", "low"]).optional(),
+  refs: z.array(z.string().min(1).max(80)).max(5).optional(),
+  ttlMinutes: z.number().int().min(1).max(10080).optional(),
 });
 const Control = z.strictObject({ state: z.enum(["none", "hold", "freeze", "stop"]), reason: z.string().max(300).default("") });
 
@@ -54,18 +57,27 @@ export function registerComms(app: FastifyInstance, ctx: AppContext, deps: { dis
     const pid = await project(req);
     const body = Send.parse(req.body);
     await deps.refresh(pid);
-    const r = await deps.dispatcher.submit({ projectId: pid, from: { kind: "owner", id: p.actor.id, name: p.actor.displayName ?? "owner" }, to: body.to, text: body.text, action: body.action, kind: body.action ? "request" : "message", idempotencyKey: body.idempotencyKey });
+    const r = await deps.dispatcher.submit({ projectId: pid, from: { kind: "owner", id: p.actor.id, name: p.actor.displayName ?? "owner" }, to: body.to, text: body.text, action: body.action, kind: body.action ? "request" : "message", idempotencyKey: body.idempotencyKey, priority: body.priority, refs: body.refs, ttlMinutes: body.ttlMinutes });
     if (!r.duplicate) {
       await ctx.security.record({ type: "comms.message_sent", outcome: "succeeded", actor: p.actor, ip: req.ip, projectId: pid, detail: `${r.message.id} to ${r.message.to.name}${body.action ? ` (request: ${body.action.slice(0, 120)})` : ""}` }).catch(() => undefined);
     }
     return reply.status(r.duplicate ? 200 : 201).send(r);
   });
 
+  /** The owner withdraws a message nobody has read yet (any sender's). */
+  app.post("/api/comms/messages/:id/cancel", async (req) => {
+    const p = owner(req);
+    const body = z.strictObject({ reason: z.string().max(300).optional() }).parse(req.body ?? {});
+    const m = await deps.dispatcher.cancel({ kind: "owner", id: p.actor.id, name: p.actor.displayName ?? "owner" }, (req.params as { id: string }).id, body.reason);
+    await ctx.security.record({ type: "comms.message_cancelled", outcome: "succeeded", actor: p.actor, ip: req.ip, projectId: m.projectId as ProjectId, detail: `${m.id} to ${m.to.name}` }).catch(() => undefined);
+    return { message: m };
+  });
+
   app.get("/api/comms/projects/:pid/agents", async (req) => {
     owner(req);
     const pid = await project(req);
     // Read only: identities are refreshed by the server loop and by writes, never by a GET.
-    return { agents: deps.agents.list(pid).map((a) => ({ ...a, pending: deps.dispatcher.pendingCount(a.agentId) })) };
+    return { agents: deps.agents.list(pid).map((a) => ({ ...a, pending: deps.dispatcher.pendingCount(a.agentId), communication: ctx.comms?.health?.(a) ?? null })) };
   });
 
   app.put("/api/comms/projects/:pid/control", async (req) => {

@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { HttpError } from "../http/errors";
 import type { AgentIdentity, AgentRegistry } from "./identity";
-import { type ActionState, type CommsJournal, type MessageState, type Sender, COMMS_ID, commsId, contentHash } from "./journal";
+import { type ActionState, isClosed, type Priority, type CommsJournal, type MessageState, type Sender, COMMS_ID, commsId, contentHash } from "./journal";
 import { classifyPane, type PaneObservation, type PaneVerdict, WAKE_TEXT } from "./pane";
 
 /*
@@ -60,6 +60,8 @@ export interface DispatcherDeps {
    * reading; null when not known to be blocked. Read-only and never blocks delivery: it only explains a wait.
    */
   inboxBlocked?(agent: AgentIdentity): string | null;
+  /** A receiver answered a message (called once per new reply, after it is stored). */
+  onReplied?(original: MessageView, reply: MessageView): void;
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
   /** Minimum time between two wakes of the same receiver while its read has not come (default 90 s). */
@@ -86,6 +88,12 @@ export interface SubmitInput {
   replyTo?: string | undefined;
   /** Display name when `to` is a person or client ("principal:<id>"), not an agent. */
   toName?: string | undefined;
+  /** Default normal. critical is for the owner and Commander only. */
+  priority?: Priority | undefined;
+  /** Related task or instruction references (task ids, PR numbers). */
+  refs?: string[] | undefined;
+  /** Close it as expired if it is not read within this many minutes. */
+  ttlMinutes?: number | undefined;
 }
 
 export interface MessageView {
@@ -109,7 +117,24 @@ export interface MessageView {
   wakes: number;
   lastWake?: MessageState["lastWake"];
   failedReason?: string | undefined;
+  priority: Priority;
+  refs?: string[] | undefined;
+  correlationId: string;
+  expiresAt?: string | undefined;
+  /**
+   * The four acknowledgments, each with its time (null: not yet). transport: Commander stored it; agent: the
+   * receiver's own runtime read it (check_inbox with its token); execution: the receiver accepted the
+   * requested action; completion: it reported the action done (with its evidence, as given).
+   */
+  acks: { transport: string; agent: string | null; execution: string | null; completion: { at: string; evidence: string | null } | null };
+  cancelledAt?: string | undefined;
+  /** Told through its hooks (no typing): count and last time. */
+  notices: number;
+  notifiedAt?: string | undefined;
 }
+
+const RANK: Record<Priority, number> = { critical: 0, high: 1, normal: 2, low: 3 };
+const byPriority = (a: MessageState, b: MessageState) => RANK[a.priority] - RANK[b.priority] || a.submittedAt.localeCompare(b.submittedAt);
 
 export const authorityOf = (from: Sender): MessageView["authority"] =>
   from.kind === "owner" ? "owner-instruction" : from.kind === "advisor" ? "advice" : from.kind === "agent" ? "peer-request" : "commander-notice";
@@ -158,6 +183,19 @@ export class Dispatcher {
       wakes: m.wakes,
       lastWake: m.lastWake,
       failedReason: m.failedReason,
+      priority: m.priority,
+      refs: m.refs,
+      correlationId: m.correlationId,
+      expiresAt: m.expiresAt,
+      acks: {
+        transport: m.submittedAt,
+        agent: m.receivedAt ?? null,
+        execution: m.kind === "request" ? (m.acceptedAt ?? null) : null,
+        completion: m.completedAt ? { at: m.completedAt, evidence: m.completionEvidence ?? null } : null,
+      },
+      cancelledAt: m.cancelledAt,
+      notices: m.notices ?? 0,
+      notifiedAt: m.notifiedAt,
     };
   }
 
@@ -171,7 +209,7 @@ export class Dispatcher {
       if (filter.projectId && m.projectId !== filter.projectId) continue;
       if (filter.agentId && m.to.agentId !== filter.agentId) continue;
       if (filter.senderId && m.from.id !== filter.senderId) continue;
-      if (filter.open && (m.status === "replied" || m.status === "failed")) continue;
+      if (filter.open && (m.status === "replied" || isClosed(m))) continue;
       out.push(this.view(m));
     }
     out.sort((a, b) => a.submittedAt.localeCompare(b.submittedAt));
@@ -208,6 +246,10 @@ export class Dispatcher {
     // the pause or STOP that would stop new automated messages.
     const answersOwner = !!input.replyTo && this.get(input.replyTo)?.from.kind === "owner" && kind === "message";
     if (!answersOwner) await this.authorize(input.from, input.projectId, kind);
+    const priority = input.priority ?? "normal";
+    if (priority === "critical" && input.from.kind !== "owner" && input.from.kind !== "service") throw new HttpError(403, "forbidden", "critical priority is for the owner and Commander only; use high");
+    const refs = (input.refs ?? []).map((r) => r.replace(/[\x00-\x1f\x7f]/g, "").trim().slice(0, 80)).filter(Boolean).slice(0, 5);
+    const ttl = input.ttlMinutes !== undefined ? Math.min(Math.max(Math.round(input.ttlMinutes), 1), 7 * 24 * 60) : null;
     this.limit(input.from);
     if (!to.agentId.startsWith(PRINCIPAL) && input.from.kind !== "owner" && this.unread(to.agentId).length >= (this.deps.maxQueued ?? 200)) {
       throw new HttpError(429, "unavailable", `${to.name} already has ${this.deps.maxQueued ?? 200} unread messages; wait until it reads them`, true);
@@ -226,6 +268,9 @@ export class Dispatcher {
       kind,
       ...(input.action ? { action: input.action.slice(0, 500) } : {}),
       ...(input.replyTo ? { replyTo: input.replyTo } : {}),
+      ...(priority !== "normal" ? { priority } : {}),
+      ...(refs.length ? { refs } : {}),
+      ...(ttl ? { expiresAt: new Date(this.now() + ttl * 60_000).toISOString() } : {}),
     });
     if (!once.inserted) {
       if (once.message.hash !== hash) throw new HttpError(409, "conflict", "this idempotencyKey was already used for a different message");
@@ -265,7 +310,7 @@ export class Dispatcher {
 
   /** Messages for this receiver that its runtime has not read yet, oldest first. */
   private unread(agentId: string): MessageState[] {
-    return [...this.deps.journal.state.values()].filter((m) => m.to.agentId === agentId && !m.receivedAt && m.status !== "failed").sort((a, b) => a.submittedAt.localeCompare(b.submittedAt));
+    return [...this.deps.journal.state.values()].filter((m) => m.to.agentId === agentId && !m.receivedAt && !isClosed(m)).sort(byPriority);
   }
 
   /** Starts one delivery pass for a receiver (serialized per receiver; other receivers are not blocked). */
@@ -284,12 +329,17 @@ export class Dispatcher {
     const receivers = new Set<string>();
     const ttl = this.deps.unreadTtlMs ?? 7 * 86_400_000;
     for (const m of [...this.deps.journal.state.values()]) {
-      if (!m.receivedAt && m.status !== "failed" && this.now() - Date.parse(m.submittedAt) > ttl) {
-        await this.deps.journal.append({ t: "failed", at: this.iso(), id: m.id, reason: `expired: not read within ${Math.round(ttl / 86_400_000)} days` });
+      if (!m.receivedAt && !isClosed(m) && m.expiresAt && this.now() > Date.parse(m.expiresAt)) {
+        await this.deps.journal.append({ t: "expired", at: this.iso(), id: m.id, reason: `not read before ${m.expiresAt}` });
+        this.deps.notify?.(m.projectId);
+        continue;
+      }
+      if (!m.receivedAt && !isClosed(m) && this.now() - Date.parse(m.submittedAt) > ttl) {
+        await this.deps.journal.append({ t: "expired", at: this.iso(), id: m.id, reason: `not read within ${Math.round(ttl / 86_400_000)} days` });
         continue;
       }
       if (!m.mirrored) await this.mirrorOne(m);
-      if (!m.receivedAt && m.status !== "failed" && !m.to.agentId.startsWith(PRINCIPAL)) receivers.add(m.to.agentId);
+      if (!m.receivedAt && !isClosed(m) && !m.to.agentId.startsWith(PRINCIPAL)) receivers.add(m.to.agentId);
     }
     await Promise.all([...receivers].map((a) => this.kick(a)));
   }
@@ -410,6 +460,17 @@ export class Dispatcher {
     return out;
   }
 
+  /**
+   * Unread messages to this receiver that are held now (owner's pause, HOLD / FREEZE / STOP, paused project),
+   * with the reason: an inbox must say they exist, or the receiver believes it has nothing.
+   */
+  async held(agent: AgentIdentity): Promise<Array<{ id: string; from: string; kind: "message" | "request"; priority: Priority; submittedAt: string; reason: string }>> {
+    const el = await this.eligible(agent);
+    return this.unread(agent.agentId)
+      .filter((m) => !el.includes(m))
+      .map((m) => ({ id: m.id, from: m.from.name, kind: m.kind, priority: m.priority, submittedAt: m.submittedAt, reason: this.waits.get(m.id) ?? "held" }));
+  }
+
   /** Messages already read but not answered (a session can look at them again). */
   open(agent: AgentIdentity, limit = 20): Array<MessageView & { text: string }> {
     return [...this.deps.journal.state.values()]
@@ -430,29 +491,79 @@ export class Dispatcher {
     const from: Sender = { kind: "agent", id: agent.agentId, name: agent.name };
     const to = m.from.kind === "agent" ? m.from.id : `${PRINCIPAL}${m.from.id}`;
     const r = await this.submit({ projectId: m.projectId, from, to, toName: m.from.name, text, kind: "message", idempotencyKey: idempotencyKey ?? `reply-${messageId}-${contentHashShort(text)}`, replyTo: messageId });
-    if (!m.replies.includes(r.message.id)) await this.deps.journal.append({ t: "replied", at: this.iso(), id: messageId, replyId: r.message.id });
+    if (!m.replies.includes(r.message.id)) {
+      await this.deps.journal.append({ t: "replied", at: this.iso(), id: messageId, replyId: r.message.id });
+      try {
+        this.deps.onReplied?.(this.view(this.get(messageId)!), r.message);
+      } catch {
+        /* a notification never fails the reply */
+      }
+    }
     return { reply: r.message, duplicate: r.duplicate };
   }
 
   /** The receiver reports on a requested action. Separate from delivery and from replies. */
-  async actionUpdate(agent: AgentIdentity, messageId: string, state: ActionState, note?: string | undefined): Promise<MessageView> {
+  async actionUpdate(agent: AgentIdentity, messageId: string, state: ActionState, note?: string | undefined, evidence?: string | undefined): Promise<MessageView> {
     const m = this.get(messageId);
     if (!m || m.to.agentId !== agent.agentId) throw new HttpError(404, "not_found", "no message with that id was sent to you");
     if (m.kind !== "request") throw new HttpError(400, "invalid_input", "that message did not request an action; answer it with reply_to_message");
-    await this.deps.journal.append({ t: "action", at: this.iso(), id: messageId, state, by: agent.agentId, ...(note ? { note: note.slice(0, 2000) } : {}) });
+    await this.deps.journal.append({ t: "action", at: this.iso(), id: messageId, state, by: agent.agentId, ...(note ? { note: note.slice(0, 2000) } : {}), ...(evidence ? { evidence: evidence.slice(0, 2000) } : {}) });
+    this.deps.notify?.(m.projectId);
+    return this.view(this.get(messageId)!);
+  }
+
+  /**
+   * Withdraws a message its receiver has not read yet. Only its sender (the same principal) or the owner.
+   * A message already read cannot be withdrawn: the receiver has it; send a correction instead.
+   */
+  async cancel(by: Sender, messageId: string, reason?: string | undefined): Promise<MessageView> {
+    const m = this.get(messageId);
+    if (!m || (by.kind !== "owner" && m.from.id !== by.id)) throw new HttpError(404, "not_found", "no message with that id was sent by you");
+    if (m.status === "cancelled") return this.view(m);
+    if (m.receivedAt) throw new HttpError(409, "conflict", `${m.to.name} already read it at ${m.receivedAt}; send a correction instead`);
+    if (isClosed(m)) throw new HttpError(409, "conflict", `it is already closed (${m.status})`);
+    await this.deps.journal.append({ t: "cancelled", at: this.iso(), id: messageId, by: by.id.slice(0, 160), ...(reason ? { reason: reason.slice(0, 300) } : {}) });
+    this.waits.delete(messageId);
     this.deps.notify?.(m.projectId);
     return this.view(this.get(messageId)!);
   }
 
   /** Text for a Stop hook: tells a session at the end of its turn that messages wait, without typing. */
-  async turnEndNotice(agent: AgentIdentity): Promise<string | null> {
-    const n = (await this.eligible(agent)).length;
-    if (!n || agent.binding.state === "switching") return null;
-    return `${n === 1 ? "A new message is" : `${n} new messages are`} waiting in your Commander inbox. Call check_inbox (commander MCP server) to read, then reply_to_message.`;
+  async turnEndNotice(agent: AgentIdentity, via: "stop" | "session_start" | "prompt" = "stop"): Promise<string | null> {
+    const el = await this.eligible(agent);
+    if (!el.length || agent.binding.state === "switching") return null;
+    await this.deps.journal.append({ t: "notified", at: this.iso(), ids: el.map((m) => m.id).slice(0, 200), agentId: agent.agentId, generation: agent.binding.generation, via });
+    return `${summary(el)} Call check_inbox (commander MCP server; if it is listed as deferred, load it with ToolSearch first) to read, then reply_to_message.`;
+  }
+
+  /**
+   * After a tool call of a busy session (PostToolUse hook): whether to tell it, now, that messages wait,
+   * without typing and without ending its turn. By the highest waiting priority: critical at once, high at
+   * most every 30 s, normal at most every 3 minutes, low never mid-turn (it waits for the turn's end).
+   * `sinceLastMs`: time since this runtime was last told (null: never).
+   */
+  async midTurnNotice(agent: AgentIdentity, sinceLastMs: number | null): Promise<string | null> {
+    if (agent.binding.state === "switching") return null;
+    const el = await this.eligible(agent);
+    if (!el.length) return null;
+    const gap = MID_TURN_GAP[el[0]!.priority];
+    if (gap === null || (sinceLastMs !== null && sinceLastMs < gap)) return null;
+    await this.deps.journal.append({ t: "notified", at: this.iso(), ids: el.map((m) => m.id).slice(0, 200), agentId: agent.agentId, generation: agent.binding.generation, via: "post_tool" });
+    return `${summary(el)} When the step you are in is done (do not abandon your task for it unless a message says so), call check_inbox (commander MCP server; if it is listed as deferred, load it with ToolSearch first) and answer with reply_to_message.`;
   }
 }
 
 const AGENT_LIKE = /^ag_[0-9a-f]{16}$/;
+const MID_TURN_GAP: Record<Priority, number | null> = { critical: 0, high: 30_000, normal: 3 * 60_000, low: null };
+
+/** "Commander inbox: 2 new messages (1 high) from orch, ChatGPT." No message content. */
+function summary(el: MessageState[]): string {
+  const n = el.length;
+  const urgent = el.filter((m) => m.priority === "critical" || m.priority === "high");
+  const from = [...new Set(el.map((m) => m.from.name))].slice(0, 4).join(", ");
+  const pri = urgent.length ? ` (${urgent.filter((m) => m.priority === "critical").length ? "critical, " : ""}${urgent.length} urgent)` : "";
+  return `Commander inbox: ${n === 1 ? "1 new message" : `${n} new messages`}${pri} from ${from}.`;
+}
 function contentHashShort(text: string): string {
   let h = 0;
   for (let i = 0; i < text.length; i++) h = (h * 31 + text.charCodeAt(i)) >>> 0;

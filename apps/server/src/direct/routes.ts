@@ -62,7 +62,7 @@ export function registerDirect(
     if (!(await ctx.store.getProject(pid))) throw new HttpError(404, "not_found", "no such project");
     return pid;
   };
-  const audit = (req: FastifyRequest, type: "direct.attached" | "direct.session_started" | "direct.session_ended", detail: string, projectId?: string | null) =>
+  const audit = (req: FastifyRequest, type: "direct.attached" | "direct.session_started" | "direct.session_ended" | "direct.hooks_changed", detail: string, projectId?: string | null) =>
     ctx.security
       .record({ type, outcome: "succeeded", actor: req.principal!.actor, ip: req.ip, ...(projectId ? { projectId: projectId as ProjectId } : {}), detail: detail.slice(0, 300) })
       .catch((err: unknown) => req.log.error({ err }, "security log write failed"));
@@ -133,13 +133,26 @@ export function registerDirect(
    * Starts a Claude Code session Commander remembers but did not start (orch, tl, ...) again, or
    * restarts it when it runs: same name, same folder, continuing its own conversation.
    */
+  /**
+   * The owner turns Commander's lifecycle hooks on or off for a remembered session (applies at its next start
+   * from Commander): mid-turn message notices after tool calls, and no tool runs while the owner's STOP is set.
+   */
+  app.post("/api/direct/projects/:pid/native/hooks", async (req) => {
+    owner(req);
+    const pid = await project(req);
+    const body = NativeTarget.extend({ on: z.boolean() }).parse(req.body ?? {});
+    const r = await direct.setNativeHooks(pid, body.source, body.session, body.on);
+    await audit(req, "direct.hooks_changed", `${body.source}/${body.session}: Commander's hooks ${body.on ? "on" : "off"} (applies at its next start)`, pid);
+    return r;
+  });
+
   app.post("/api/direct/projects/:pid/native/start", async (req) => {
     owner(req);
     const pid = await project(req);
     const body = NativeTarget.parse(req.body ?? {});
     const r = await direct.startNative(pid, body.source, body.session);
     const how = r.resumes === "own" ? "continuing its own conversation" : r.resumes === "latest" ? "continuing the folder's latest conversation" : "with a new conversation";
-    await audit(req, "direct.session_started", `${body.source}/${body.session} ${r.restarted ? "restarted" : "started"} ${how}; launch flags: ${r.launch.join(" ") || (r.launchKnown ? "none" : "not known")}`, pid);
+    await audit(req, "direct.session_started", `${body.source}/${body.session} ${r.restarted ? "restarted" : "started"} ${how}; launch flags: ${r.launch.join(" ") || (r.launchKnown ? "none" : "not known")}${r.hooks ? "; with Commander's hooks" : ""}`, pid);
     return r;
   });
 

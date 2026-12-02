@@ -204,6 +204,8 @@ export function classifyPane(o: PaneObservation): PaneVerdict {
 /**
  * The only text a wake types into a session. Fixed, ASCII, no digits (a digit could pick an option in
  * a menu that opened in between), no message content: the content is read by the agent itself, through
- * its authenticated check_inbox tool, which is also the receiver's acknowledgment.
+ * its authenticated check_inbox tool, which is also the receiver's acknowledgment. A session started without
+ * --agent gets MCP tools deferred (only their names, loaded through ToolSearch), so the line says so.
  */
-export const WAKE_TEXT = "Commander inbox: new messages are waiting for you. Call the check_inbox tool of the commander MCP server to read them, then answer each with reply_to_message.";
+export const WAKE_TEXT =
+  "Commander inbox: new messages are waiting for you. Call the check_inbox tool of the commander MCP server to read them (if it is listed as deferred, load it with ToolSearch first), then answer each with reply_to_message.";

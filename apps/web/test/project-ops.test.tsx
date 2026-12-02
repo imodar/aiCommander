@@ -181,3 +181,16 @@ describe("bottlenecks", () => {
     expect(screen.getByText(/branch protection is not read/)).toBeTruthy();
   });
 });
+
+describe("inbox health of the selected session", () => {
+  it("shows a broken inbox with its reason, and nothing more when verified", async () => {
+    const { CommLine } = await import("../src/components/ProjectOps");
+    const { unmount } = render(<CommLine c={{ state: "broken", reason: "tl was woken 3 times and never read its inbox since this runtime started", runtimeStartedAt: null, lastCallAt: null, unread: 1, oldestUnreadAt: null }} />);
+    expect(screen.getByText("Cannot read its inbox")).toBeTruthy();
+    expect(screen.getByText(/woken 3 times and never read/)).toBeTruthy();
+    unmount();
+    render(<CommLine c={{ state: "verified", reason: "this runtime called the Agent Channel at x", runtimeStartedAt: null, lastCallAt: null, unread: 0, oldestUnreadAt: null }} />);
+    expect(screen.getByText("Reads its inbox")).toBeTruthy();
+    expect(screen.queryByText(/called the Agent Channel/)).toBeNull();
+  });
+});

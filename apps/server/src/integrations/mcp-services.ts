@@ -1,6 +1,8 @@
+import { isClosed } from "../comms/journal";
 import type { ProjectId } from "@aicommander/contracts";
 import { type CommanderServices, type Evidence, type McpCaller, ServiceRefusal } from "@aicommander/mcp";
 import type { AppContext } from "../app";
+import { HttpError } from "../http/errors";
 import type { Sender } from "../comms/journal";
 
 /*
@@ -51,6 +53,8 @@ export function mcpServices(ctx: AppContext, opts: McpServiceOptions): Commander
         // What the session itself reported through lifecycle hooks (only where Commander installed them).
         reported: life ? { ...life, confidence: "reported" } : null,
         unreadMessages: c.dispatcher.pendingCount(a.agentId),
+        // Can it read its inbox? verified only by a channel call from its current runtime (see communication.reason).
+        communication: c.health?.(a) ?? null,
         openRequests: c.dispatcher.list({ agentId: a.agentId, open: true }).filter((m) => m.kind === "request").map((m) => ({ id: m.id, action: m.action, status: m.status, actionState: m.actionState ?? null })),
       };
     });
@@ -159,17 +163,47 @@ export function mcpServices(ctx: AppContext, opts: McpServiceOptions): Commander
       } satisfies Evidence<unknown>;
     },
 
+    async myMessages(c, input) {
+      const d = comms().dispatcher;
+      const limit = Math.min(Math.max(input.limit ?? 10, 1), 30);
+      let mine = d.list({ senderId: sender(c).id, ...(input.projectId ? { projectId: input.projectId } : {}) }).reverse();
+      if (input.onlyAnswered) mine = mine.filter((m) => m.replies.length > 0);
+      const shown = mine.slice(0, limit);
+      const messages = shown.map((v) => {
+        const m = d.get(v.id)!;
+        const replies = m.replies.map((r) => d.get(r)).filter((x) => x !== null).map((r) => ({ id: r.id, from: r.from.name, at: r.submittedAt, text: r.text }));
+        return { ...v, text: m.text, replies };
+      });
+      return {
+        data: { messages, total: mine.length, answered: mine.filter((m) => m.replies.length > 0).length, waiting: mine.filter((m) => m.status !== "replied" && !isClosed(m)).length },
+        sources: [{ source: "commander:message-journal", observedAt: now(), confidence: "verified" }],
+        unknowns: ["only messages sent by this connection are listed; a connection added again in ChatGPT is a new one and does not see the earlier connection's messages"],
+      } satisfies Evidence<unknown>;
+    },
+
     async sendToAgent(c, input) {
       await project(input.projectId);
       if (!mayWrite(input.projectId)) throw new ServiceRefusal("forbidden", "the owner has not opened this project to messages from external clients");
       await comms().refreshAgents(input.projectId);
-      const r = await comms().dispatcher.submit({ projectId: input.projectId, from: sender(c), to: input.to, text: input.text, action: input.action, kind: input.action ? "request" : "message", idempotencyKey: input.idempotencyKey });
+      const r = await comms().dispatcher.submit({ projectId: input.projectId, from: sender(c), to: input.to, text: input.text, action: input.action, kind: input.action ? "request" : "message", idempotencyKey: input.idempotencyKey, priority: input.priority, refs: input.refs });
       if (!r.duplicate) {
         await ctx.security
           .record({ type: "comms.message_sent", outcome: "succeeded", actor: { kind: "external", id: `mcp:${c.clientId}`.slice(0, 128).replace(/[^A-Za-z0-9_.:-]/g, "_"), ...(c.clientName ? { displayName: c.clientName.slice(0, 120) } : {}) }, projectId: input.projectId as ProjectId, detail: `${r.message.id} to ${r.message.to.name} (advice${input.action ? `, request: ${input.action.slice(0, 100)}` : ""})` })
           .catch(() => undefined);
       }
       return { messageId: r.message.id, status: r.message.status, duplicate: r.duplicate };
+    },
+
+    async cancelMessage(c, input) {
+      try {
+        const m = await comms().dispatcher.cancel(sender(c), input.messageId, input.reason);
+        return { messageId: m.id, status: m.status };
+      } catch (e) {
+        const st = e instanceof HttpError ? e.status : null;
+        if (st === 404) throw new ServiceRefusal("not_found", "no message with that id was sent by this connection");
+        if (st === 409) throw new ServiceRefusal("conflict", e instanceof Error ? e.message : "it cannot be withdrawn");
+        throw e;
+      }
     },
 
     async requestAccountSwitch(c, input) {

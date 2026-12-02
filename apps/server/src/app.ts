@@ -67,6 +67,9 @@ import { IncidentBook, thresholdsFromEnv } from "./observe/incidents";
 import { registerObserve } from "./observe/routes";
 import { listProjectAgents } from "./agents/project-agents";
 import { ToolAccess, toolBlockText } from "./comms/tool-access";
+import { type CommHealth, commHealth } from "./comms/health";
+import { PushService } from "./push/service";
+import { registerPush } from "./push/routes";
 import { mkdir, writeFile } from "node:fs/promises";
 import { cliCommand } from "./runtimes/registry";
 import type { AccountId, ActorRef, BrainIndex, Project, ProjectId as ProjectIdT } from "@aicommander/contracts";
@@ -176,6 +179,8 @@ export interface CommsContext {
   refreshAgents(projectId?: string): Promise<void>;
   /** What sessions report about themselves through lifecycle hooks (where installed). */
   lifecycle: Lifecycle;
+  /** Communication health of an agent, from evidence (comms/health.ts). Read-only: it may start a background reading. */
+  health?: (agent: AgentIdentity) => CommHealth;
 }
 
 const BODY_LIMIT = 256 * 1024;
@@ -580,9 +585,15 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
       channelMemberId: m.id,
     });
   };
-  // Whether a session's agent definition (--agent X) hides its commander inbox tools (comms/tool-access.ts).
+  // Owner notifications on a phone or desktop (push/): an answer to the owner or an advisor, a stuck message.
+  const pushOrigin = config.mcp?.publicBaseUrl.origin ?? config.allowedOrigins.find((o) => o.startsWith("https://")) ?? null;
+  const push = await PushService.load({ files: store.files, vault: deps.vault ?? null, origin: pushOrigin, log: (m) => app.log.warn(m) });
+    // Whether a session's agent definition (--agent X) hides its commander inbox tools (comms/tool-access.ts).
   const toolAccess = new ToolAccess({
-    argv: async (a) => (direct ? ((await direct.snapshot(a.projectId, a.source, a.session))?.argv ?? null) : null),
+    probe: async (a) => {
+      const snap = direct ? await direct.snapshot(a.projectId, a.source, a.session) : null;
+      return snap ? { argv: snap.argv, startedAt: snap.startedAt } : null;
+    },
     definitions: async (pid) => (await listProjectAgents(ctx.brain, deps.runtimeLookup, pid)).view.agents.map((d) => ({ name: d.name, path: d.path, tools: d.tools })),
   });
   const dispatcher = new Dispatcher({
@@ -600,6 +611,11 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
     },
     // The receiver can read its inbox only through its Agent Channel membership.
     canReceive: (a) => !!channelRef?.list(a.projectId).some((m) => m.source === a.source && m.session === a.session),
+    onReplied: (original, reply) => {
+      // Only answers to a person (the owner) or an advisor: agent-to-agent traffic is not the owner's to read.
+      if (original.from.kind !== "owner" && original.from.kind !== "advisor") return;
+      push.notify({ title: `${reply.from.name} answered ${original.from.kind === "owner" ? "you" : original.from.name}`, body: original.from.kind === "advisor" ? `Ask ${original.from.name} to check its messages, or open Commander.` : "Open Commander to read it.", url: `/p/${encodeURIComponent(original.projectId)}/work` });
+    },
     inboxBlocked: (a) => {
       const b = toolAccess.peek(a);
       return b ? toolBlockText(a.name, b) : null;
@@ -614,7 +630,20 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
     }
   };
   const lifecycle = new Lifecycle();
-  ctx.comms = { dispatcher, agents: agentRegistry2, controls, identityOf, refreshAgents, lifecycle };
+  const health = (a: AgentIdentity): CommHealth => {
+    const m = channelRef?.byTarget(a.projectId, a.source, a.session) ?? null;
+    return commHealth({
+      agent: a,
+      connected: !!m,
+      lastCallAt: m ? (channelRef?.lastCall(m.id)?.at ?? null) : null,
+      // The later of the process's start (from its age) and the runtime's own SessionStart report.
+      runtimeStartedAt: [toolAccess.startedAt(a), lifecycle.get(a.agentId)?.sessionStartedAt ?? null].filter((x): x is string => !!x).sort().at(-1) ?? null,
+      block: toolAccess.peek(a),
+      messages: dispatcher.list({ agentId: a.agentId }),
+      maxWakes: 3,
+    });
+  };
+  ctx.comms = { dispatcher, agents: agentRegistry2, controls, identityOf, refreshAgents, lifecycle, health };
   const channel = await ChannelService.load({
     store,
     comms: { dispatcher, identity: identityOf },
@@ -710,7 +739,7 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
     },
   };
   ctx.mountRaw((p) => p === CHANNEL_PATH, channelHandler(channel, store, undefined, channelMemory));
-  ctx.mountRaw((p) => p === HOOKS_PATH, hooksHandler({ channel, identity: identityOf, dispatcher, lifecycle, notify: (pid) => bus.notify(pid as ProjectIdT) }));
+  ctx.mountRaw((p) => p === HOOKS_PATH, hooksHandler({ channel, identity: identityOf, dispatcher, lifecycle, notify: (pid) => bus.notify(pid as ProjectIdT), control: (pid) => controls.state(pid), controlReason: (pid) => controls.get(pid)?.reason }));
 
   // Direct mode: the owner types into native Claude Code sessions; Commander is only the terminal.
   direct = await DirectService.load({
@@ -753,6 +782,25 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
     channelConfig,
     hooksConfig,
     onEnded: (rec) => channel.forget("commander", rec.name),
+    // Commander's lifecycle hooks for a native session (on per session by the owner): a fresh connection
+    // (rotated token, written to the session's 0600 token file) right before it starts with them.
+    nativeHooks: {
+      url: (source) => urlFor(source)?.replace(/\/mcp$/, "/hooks") ?? null,
+      prepare: async (pid, source, name, config, folder) => {
+        const m = channel.byTarget(pid, source, name);
+        const url = urlFor(source);
+        if (!m) return { ok: false as const, reason: "it is not connected to the Agent Channel yet" };
+        if (!url) return { ok: false as const, reason: "no channel address this session can reach" };
+        const token = await channel.prepareRotation(m.id);
+        const r = await direct!.installChannel(source, name, folder, url, token, config);
+        if (!r.ok) {
+          await channel.discardRotation(m.id);
+          return r;
+        }
+        await channel.promoteRotation(m.id);
+        return { ok: true as const };
+      },
+    },
     ...(deps.direct?.binaries ? { binaries: deps.direct.binaries } : {}),
     ...(deps.direct?.commanderSocket ? { commanderSocket: deps.direct.commanderSocket } : {}),
   });
@@ -844,7 +892,8 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
       }),
       paused: () => writePause.paused,
       // No push channel exists yet: the owner sees it on the next refresh of the project's views.
-      notifyOwner: (pid) => {
+      notifyOwner: (pid, incident) => {
+        push.notify({ title: `Needs attention: ${incident.title}`.slice(0, 120), body: `Responsible: ${incident.responsibleActor}.`, url: pid ? `/p/${encodeURIComponent(pid)}/work` : "/" });
         if (pid) bus.notify(pid as ProjectIdT);
         else void store.listProjects().then((ps) => ps.forEach((x) => bus.notify(x.id))).catch(() => undefined);
       },
@@ -853,6 +902,7 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
       githubEveryMs: Number.isFinite(ghMinutes) && ghMinutes >= 0 ? ghMinutes * 60_000 : 600_000,
     });
     registerObserve(app, ctx, observer);
+    registerPush(app, ctx, push);
     ctx.incidents = async (pid) => observer.incidentsView(pid);
     if (intervalMs > 0) {
       observer.start();

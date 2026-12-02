@@ -661,10 +661,12 @@ describe("advisor tools over Commander's services", () => {
     bottlenecks: async () => ({ data: { incidents: [] }, sources: [], unknowns: [] }),
     pendingApprovals: async () => ({ data: { approvals: [] }, sources: [], unknowns: [] }),
     messageStatus: async () => ({ data: {}, sources: [], unknowns: [] }),
+    cancelMessage: async (caller, input) => (calls.push({ fn: "cancel", caller, args: input }), { messageId: input.messageId, status: "cancelled" }),
+    myMessages: async (caller, input) => (calls.push({ fn: "mine", caller, args: input }), { data: { messages: [], total: 0, answered: 0, waiting: 0 }, sources: [], unknowns: [] }),
     sendToAgent: async (caller, input) => (calls.push({ fn: "send", caller, args: input }), { messageId: "cm_00000000000000000000000000", status: "stored", duplicate: false }),
     requestAccountSwitch: async (caller, input) => (calls.push({ fn: "switch", caller, args: input }), { operationId: "apr_000000000000000000000000", state: "pending", next: "owner decides", duplicate: false }),
   };
-  const READS = ["get_agent_status", "get_bottlenecks", "get_capabilities", "get_message_status", "get_pending_approvals", "get_project_status", "list_agents"];
+  const READS = ["get_agent_status", "get_bottlenecks", "get_capabilities", "get_message_status", "get_pending_approvals", "get_project_status", "list_agents", "list_my_messages"];
 
   it("read-only token: read tools with evidence, no write tools; annotations say read-only", async () => {
     const h = await start({ services, enableWriteTools: true });
@@ -680,6 +682,11 @@ describe("advisor tools over Commander's services", () => {
     const r = (await c.callTool({ name: "list_agents", arguments: { projectId: "prj_x" } })) as any;
     expect(r.structuredContent.unknowns).toEqual(["orch: terminal not observed yet"]);
     expect(r.structuredContent.confidence).toBe("inferred");
+    // Its own messages need no id, and the caller is the token's client, whatever the arguments say.
+    calls.length = 0;
+    await c.callTool({ name: "list_my_messages", arguments: { onlyAnswered: true, limit: 5 } });
+    expect(calls[0]).toMatchObject({ fn: "mine", args: { onlyAnswered: true, limit: 5 } });
+    expect(calls[0]!.caller.scopes).toEqual(["commander:read"]);
     const nf = (await c.callTool({ name: "get_agent_status", arguments: { projectId: "prj_x", agent: "ghost" } })) as any;
     expect(nf.isError).toBe(true);
     expect(nf.structuredContent.errors[0].code).toBe("not_found");

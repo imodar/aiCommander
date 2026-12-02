@@ -20,7 +20,7 @@ import type { ChannelService, MemberView } from "./service";
 
 export const HOOKS_PATH = "/agent-channel/hooks";
 const MAX_BODY = 64 * 1024;
-const EVENTS = ["SessionStart", "SessionEnd", "UserPromptSubmit", "Stop", "Notification", "SubagentStart", "SubagentStop", "PermissionRequest"] as const;
+const EVENTS = ["SessionStart", "SessionEnd", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop", "Notification", "SubagentStart", "SubagentStop", "PermissionRequest"] as const;
 
 export interface LifecycleState {
   agentId: string;
@@ -36,6 +36,10 @@ export interface LifecycleState {
   subagentsRunning: string[];
   subagentsDone: number;
   sessionEndedAt: string | null;
+  /** When the runtime reported its start (SessionStart), if it did. */
+  sessionStartedAt: string | null;
+  /** Its last tool call (PostToolUse): the runtime is alive and working. */
+  lastToolAt: string | null;
   source: "hook";
 }
 
@@ -48,13 +52,14 @@ export class Lifecycle {
 
   record(agentId: string, ev: Record<string, unknown>, at = new Date().toISOString()): LifecycleState {
     const name = String(ev.hook_event_name ?? "");
-    const s: LifecycleState = this.states.get(agentId) ?? { agentId, sessionId: null, lastEvent: name, lastEventAt: at, waitingSince: null, waitingFor: null, turnEndedAt: null, promptAt: null, subagentsRunning: [], subagentsDone: 0, sessionEndedAt: null, source: "hook" };
+    const s: LifecycleState = this.states.get(agentId) ?? { agentId, sessionId: null, lastEvent: name, lastEventAt: at, waitingSince: null, waitingFor: null, turnEndedAt: null, promptAt: null, subagentsRunning: [], subagentsDone: 0, sessionEndedAt: null, sessionStartedAt: null, lastToolAt: null, source: "hook" };
     s.lastEvent = name;
     s.lastEventAt = at;
     if (typeof ev.session_id === "string" && /^[0-9a-f-]{36}$/.test(ev.session_id)) s.sessionId = ev.session_id;
     const agent = typeof ev.agent_id === "string" ? ev.agent_id.slice(0, 80) : null;
     switch (name) {
       case "SessionStart":
+        s.sessionStartedAt = at;
         s.sessionEndedAt = null;
         s.waitingSince = null;
         s.subagentsRunning = [];
@@ -85,6 +90,11 @@ export class Lifecycle {
         s.waitingSince ??= at;
         s.waitingFor = `permission: ${typeof ev.tool_name === "string" ? ev.tool_name.slice(0, 80) : "a tool"}`;
         break;
+      case "PostToolUse":
+        s.lastToolAt = at;
+        s.waitingSince = null;
+        s.waitingFor = null;
+        break;
       case "SubagentStart":
         if (agent && !s.subagentsRunning.includes(agent)) s.subagentsRunning = [...s.subagentsRunning, agent].slice(-50);
         break;
@@ -104,7 +114,9 @@ export function hooksSettings(url: string, token: string): Record<string, unknow
   return { hooks: Object.fromEntries(EVENTS.map((e) => [e, [{ hooks: [hook] }]])) };
 }
 
-export function hooksHandler(deps: { channel: ChannelService; identity: (m: MemberView) => Promise<AgentIdentity>; dispatcher: Dispatcher; lifecycle: Lifecycle; notify?: (projectId: string) => void }) {
+export function hooksHandler(deps: { channel: ChannelService; identity: (m: MemberView) => Promise<AgentIdentity>; dispatcher: Dispatcher; lifecycle: Lifecycle; notify?: (projectId: string) => void; control?: (projectId: string) => "none" | "hold" | "freeze" | "stop"; controlReason?: (projectId: string) => string | undefined }) {
+  /** When each runtime was last told mid-turn that messages wait (rate per priority, in the dispatcher). */
+  const lastNotice = new Map<string, number>();
   const send = (res: ServerResponse, status: number, body?: unknown) => {
     res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" });
     res.end(body === undefined ? "" : JSON.stringify(body));
@@ -112,7 +124,8 @@ export function hooksHandler(deps: { channel: ChannelService; identity: (m: Memb
   return (req: IncomingMessage, res: ServerResponse): void => {
     void (async () => {
       const m = /^Bearer ([\x21-\x7e]{1,200})$/.exec(req.headers.authorization ?? "");
-      const me = m ? deps.channel.authenticate(m[1]!) : null;
+      // A hook call is not an inbox read: it does not count as the runtime's channel call.
+      const me = m ? deps.channel.authenticate(m[1]!, { record: false }) : null;
       if (!me) return send(res, 401, { error: "invalid or missing channel token" });
       if (req.method !== "POST") return send(res, 405, { error: "POST only" });
       const chunks: Buffer[] = [];
@@ -132,9 +145,33 @@ export function hooksHandler(deps: { channel: ChannelService; identity: (m: Memb
       deps.lifecycle.record(agent.agentId, ev);
       deps.notify?.(agent.projectId);
       const name = String(ev.hook_event_name ?? "");
-      const notice = await deps.dispatcher.turnEndNotice(agent);
-      if (name === "Stop" && notice && ev.stop_hook_active !== true) return send(res, 200, { decision: "block", reason: notice });
-      if ((name === "SessionStart" || name === "UserPromptSubmit") && notice) return send(res, 200, { hookSpecificOutput: { hookEventName: name, additionalContext: notice } });
+      const tool = typeof ev.tool_name === "string" ? ev.tool_name : "";
+      if (name === "PreToolUse") {
+        // The owner's STOP is enforced on the runtime itself: no tool runs, whatever the model decides. Its
+        // inbox stays open, so it can still read why and answer.
+        if (deps.control?.(agent.projectId) === "stop" && !tool.startsWith("mcp__commander__")) {
+          const why = deps.controlReason?.(agent.projectId);
+          return send(res, 200, { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: `Commander: the owner set STOP on this project${why ? ` (${why.slice(0, 200)})` : ""}. No tool runs until the owner lifts it. You can still read and answer your Commander inbox.` } });
+        }
+        return send(res, 200);
+      }
+      if (name === "PostToolUse") {
+        if (tool.startsWith("mcp__commander__")) return send(res, 200);
+        const last = lastNotice.get(agent.agentId);
+        const text = await deps.dispatcher.midTurnNotice(agent, last === undefined ? null : Date.now() - last);
+        if (!text) return send(res, 200);
+        lastNotice.set(agent.agentId, Date.now());
+        return send(res, 200, { hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: text } });
+      }
+      if (name === "Stop" && ev.stop_hook_active !== true) {
+        const notice = await deps.dispatcher.turnEndNotice(agent, "stop");
+        if (notice) return send(res, 200, { decision: "block", reason: notice });
+        return send(res, 200);
+      }
+      if (name === "SessionStart" || name === "UserPromptSubmit") {
+        const notice = await deps.dispatcher.turnEndNotice(agent, name === "SessionStart" ? "session_start" : "prompt");
+        if (notice) return send(res, 200, { hookSpecificOutput: { hookEventName: name, additionalContext: notice } });
+      }
       return send(res, 200);
     })().catch(() => {
       if (!res.headersSent) send(res, 500, { error: "internal" });

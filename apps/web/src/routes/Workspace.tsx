@@ -8,6 +8,7 @@ import { type IssueThread, type RemoteAgentView, remoteApi } from "../api/remote
 import { DirectTerminal } from "../components/DirectTerminal";
 import { commsApi, type SwitchOperation, switchApi } from "../api/comms";
 import { ControlBar, IncidentsPanel, MessagesPanel, OpenSwitches, SwitchProgress } from "../components/ProjectOps";
+import { NotifyCard } from "../components/NotifyCard";
 import { TransferPanel } from "../components/Transfer";
 import { Badge, Button, Icon, Loading, StateBox, type Tone } from "../components/ui";
 import type { IconName } from "../icons";
@@ -242,6 +243,7 @@ export function Workspace() {
           <Problems view={live.data} />
           <IncidentsPanel projectId={projectId} />
           <MessagesPanel projectId={projectId} paused={live.data.paused} msgs={comms} />
+          <NotifyCard />
           <ControlBar projectId={projectId} control={comms.data?.control ?? null} onChanged={comms.refresh} />
           <Channel view={live.data} />
           <Tasks tasks={tasks.data} error={tasks.error} projectId={projectId} />
@@ -766,7 +768,7 @@ function NativeLine({ s, projectId, onChanged }: { s: LiveSession; projectId: st
     directApi.startNative(projectId, target).then(
       (r) => {
         setBusy(false);
-        setNote(`${r.restarted ? "Restarted" : "Started"} ${resumesText[r.resumes]}, ${r.launch.length ? `with ${r.launch.join(" ")}` : r.launchKnown ? "with no launch flags" : "without launch flags: Commander had not read them yet"}.`);
+        setNote(`${r.restarted ? "Restarted" : "Started"} ${resumesText[r.resumes]}, ${r.launch.length ? `with ${r.launch.join(" ")}` : r.launchKnown ? "with no launch flags" : "without launch flags: Commander had not read them yet"}${r.hooks ? ", with Commander's hooks" : ""}.`);
         onChanged();
       },
       (e: unknown) => {
@@ -816,8 +818,49 @@ function NativeLine({ s, projectId, onChanged }: { s: LiveSession; projectId: st
           {error}
         </span>
       )}
+      <HooksLine s={s} projectId={projectId} onChanged={onChanged} />
       <AccountLine s={s} projectId={projectId} onChanged={onChanged} />
     </div>
+  );
+}
+
+/**
+ * Commander's hooks for this session (owner's choice; applies at its next start from Commander): it is told
+ * about waiting messages after any tool call while it works, and cannot run tools while STOP is set.
+ */
+function HooksLine({ s, projectId, onChanged }: { s: LiveSession; projectId: string; onChanged: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const on = !!s.native?.hooks;
+  const toggle = () => {
+    setBusy(true);
+    setError(null);
+    directApi.setNativeHooks(projectId, { source: s.source, session: s.name, on: !on }).then(
+      () => {
+        setBusy(false);
+        onChanged();
+      },
+      (e: unknown) => {
+        setBusy(false);
+        setError(e instanceof ApiRequestError ? e.message : String(e));
+      },
+    );
+  };
+  return (
+    <span className="flex flex-wrap items-center gap-gutter-xs" aria-label="Commander hooks">
+      <span>
+        Mid-turn messages and STOP: <strong>{on ? "on" : "off"}</strong>
+        {on ? " (applies from its next start or restart here)" : ""}
+      </span>
+      <Button className="py-0" disabled={busy} onClick={toggle} title="Commander's hooks: tells this session about waiting messages after any tool call while it works, and no tool runs while you set STOP. Takes effect when it next starts from Commander.">
+        {on ? "Turn off" : "Turn on"}
+      </Button>
+      {error && (
+        <span role="alert" className="text-error">
+          {error}
+        </span>
+      )}
+    </span>
   );
 }
 

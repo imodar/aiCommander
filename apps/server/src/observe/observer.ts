@@ -1,3 +1,4 @@
+import { isClosed } from "../comms/journal";
 import { createHash } from "node:crypto";
 import type { GitHubPull, Project, ProjectId } from "@aicommander/contracts";
 import type { CommanderStore } from "@aicommander/filestore";
@@ -8,6 +9,7 @@ import type { Sender } from "../comms/journal";
 import { classifyPane, type PaneClass } from "../comms/pane";
 import type { AgentIdentity } from "../comms/identity";
 import type { ToolBlock } from "../comms/tool-access";
+import type { CommHealth } from "../comms/health";
 import type { LaneView } from "../direct/glm-lane";
 import type { DirectService, LiveSession } from "../direct/service";
 import type { GitHubClient } from "../github/client";
@@ -69,6 +71,8 @@ export interface WorkerRow {
   unread: number | null;
   openRequests: number | null;
   channel: "connected" | "not connected" | null;
+  /** Can it read its inbox (verified / unverified / broken / not_connected), from evidence. */
+  communication: CommHealth | null;
   evidence: WorkerEvidence[];
 }
 
@@ -243,8 +247,8 @@ export class Observer {
     const work = (agentId: string | null) => {
       if (!agentId) return { unread: 0, openRequests: 0, activity: null as string | null, progress: null as string | null, oldestWait: null as string | null };
       const to = messages.filter((m) => m.to.agentId === agentId);
-      const unreadMsgs = to.filter((m) => !m.receivedAt && m.status !== "failed").sort((a, b) => a.submittedAt.localeCompare(b.submittedAt));
-      const openRequests = to.filter((m) => m.kind === "request" && m.status !== "failed" && m.actionState !== "done" && m.actionState !== "declined").length;
+      const unreadMsgs = to.filter((m) => !m.receivedAt && !isClosed(m)).sort((a, b) => a.submittedAt.localeCompare(b.submittedAt));
+      const openRequests = to.filter((m) => m.kind === "request" && !isClosed(m) && m.actionState !== "done" && m.actionState !== "declined").length;
       let activity: string | null = null;
       let progress: string | null = null;
       for (const m of messages) if (m.from.id === agentId) activity = latest(activity, m.submittedAt);
@@ -342,6 +346,7 @@ export class Observer {
         unread: ident ? w.unread : null,
         openRequests: ident ? w.openRequests : null,
         channel: ident?.channelMemberId ? "connected" : "not connected",
+        communication: ident ? (comms?.health?.(ident) ?? null) : null,
         evidence: [
           { field: "state", source: paneSource, observedAt: paneAt, confidence: conf },
           { field: "startedAt", source: "tmux session creation time / Commander's last start", observedAt: at, confidence: "verified" },
@@ -404,6 +409,7 @@ export class Observer {
         unread: w.unread,
         openRequests: w.openRequests,
         channel: a.channelMemberId ? "connected" : "not connected",
+        communication: comms?.health?.(a) ?? null,
         evidence: [{ field: "state", source: readable ? "tmux session list" : "session source", observedAt: at, confidence: readable ? "verified" : "inferred" }],
       });
     }
@@ -437,6 +443,7 @@ export class Observer {
         unread: null,
         openRequests: null,
         channel: null,
+        communication: null,
         evidence: [{ field: "lastHeartbeatAt", source: lane.evidence.heartbeat, observedAt: lane.observedAt, confidence: "inferred" }],
       });
       for (const r of lane.rounds.filter((x) => x.state === "working")) {
@@ -467,6 +474,7 @@ export class Observer {
           unread: null,
           openRequests: null,
           channel: null,
+        communication: null,
           evidence: [
             { field: "startedAt", source: "creation time of the round's clone", observedAt: lane.observedAt, confidence: "inferred" },
             { field: "lastProgressAt", source: "the clone's last commit or file change", observedAt: lane.observedAt, confidence: "inferred" },
@@ -656,7 +664,7 @@ export class Observer {
     const toAgents = messages.filter((m) => !m.to.agentId.startsWith("principal:"));
     const read = toAgents.filter((m) => m.receivedAt).map((m) => Date.parse(m.receivedAt!) - Date.parse(m.submittedAt));
     const replied = toAgents.filter((m) => m.repliedAt).map((m) => Date.parse(m.repliedAt!) - Date.parse(m.submittedAt));
-    const unread = toAgents.filter((m) => !m.receivedAt && m.status !== "failed").sort((a, b) => a.submittedAt.localeCompare(b.submittedAt));
+    const unread = toAgents.filter((m) => !m.receivedAt && !isClosed(m)).sort((a, b) => a.submittedAt.localeCompare(b.submittedAt));
     const rec = this.deps.book.recoveriesOf(project.id);
     const byRule: Record<string, ReturnType<typeof percentiles>> = {};
     for (const rule of new Set(rec.map((r) => r.rule))) byRule[rule] = percentiles(rec.filter((r) => r.rule === rule).map((r) => r.ms));
