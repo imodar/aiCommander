@@ -88,6 +88,20 @@ Real runtime (official Claude Code CLI 2.1.334 in tmux, in the build container; 
 
 Findings from the real runs that shaped the code: the channel instructions make sessions call `read_memory`/`save_memory`, so a launch profile that does not allow the commander tools stops at a permission prompt; Claude Code shows `❯` followed by a no-break space in its input box; `claude auth status` reports `loggedIn: true` in an empty config folder when the environment supplies the sign-in.
 
+## Independent review
+
+The whole change was reviewed by a separate reviewer with no shared context (Codex is not available in
+this environment, so this stood in for it). Its nine findings were fixed in one commit, each with a
+regression test, and both real-CLI canaries were run again afterwards:
+- with Commander's services present, the older `append_session_message` tool is gone (it bypassed the project allowlist and controls);
+- the switch finds Claude Code in any pane and confirms the recorded pid exited; a running session without an identified process is refused;
+- recovery options follow whether the stop began, not only the last completed step; one unfinished switch per agent;
+- rollback copies back whenever the conversation was transferred;
+- hidden-window results must name their own call;
+- idempotent submit is one locked step; FREEZE holds queued requests; answers to the owner pass under STOP;
+- unread messages expire and per-receiver queues are capped; compaction waits for growth;
+- read endpoints no longer write identities.
+
 ## Open items and owner actions
 
 1. **Docker helper refresh** (owner, root, once after deploying): `bash ~modarai/aicommander/src/deploy/account/docker-access.sh --refresh`. Without it the helper refuses the new switch lines and the new start line (the old switch is gone).

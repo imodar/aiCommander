@@ -8,7 +8,7 @@
     "final": {
       "message": {
         "id": "cm_0BVTFD07TBSJAT38K503Y6E24W",
-        "projectId": "prj_01M8TENE07HQJYPTYYVZP7RZT6",
+        "projectId": "prj_01M8TGQKKDJXF0JXD164VDTF0W",
         "from": {
           "kind": "owner",
           "id": "owner",
@@ -16,21 +16,21 @@
         },
         "authority": "owner-instruction",
         "to": {
-          "agentId": "ag_d79aefeea9f1b4a1",
+          "agentId": "ag_75f64dd2dcb1dd04",
           "name": "orch"
         },
         "kind": "message",
         "status": "replied",
-        "submittedAt": "2026-12-02T04:02:08.607Z",
-        "receivedAt": "2026-12-02T04:02:10.145Z",
-        "repliedAt": "2026-12-02T04:02:12.755Z",
+        "submittedAt": "2026-12-02T04:38:17.129Z",
+        "receivedAt": "2026-12-02T04:38:20.822Z",
+        "repliedAt": "2026-12-02T04:38:22.128Z",
         "replies": [
-          "cm_8D1FAD6PTF36NV5EQNRG4043NN"
+          "cm_9BJQCBREWXXSYZ479CHZF5H056"
         ],
         "wakes": 1,
         "lastWake": {
-          "wakeId": "wk_ccb55d2ca4e82cb7",
-          "at": "2026-12-02T04:02:08.640Z",
+          "wakeId": "wk_7339d081f067d3b0",
+          "at": "2026-12-02T04:38:17.237Z",
           "generation": 1,
           "result": "submitted",
           "reason": "the wake line was submitted"
@@ -39,11 +39,11 @@
       },
       "replies": [
         {
-          "id": "cm_8D1FAD6PTF36NV5EQNRG4043NN",
-          "projectId": "prj_01M8TENE07HQJYPTYYVZP7RZT6",
+          "id": "cm_9BJQCBREWXXSYZ479CHZF5H056",
+          "projectId": "prj_01M8TGQKKDJXF0JXD164VDTF0W",
           "from": {
             "kind": "agent",
-            "id": "ag_d79aefeea9f1b4a1",
+            "id": "ag_75f64dd2dcb1dd04",
             "name": "orch"
           },
           "authority": "peer-request",
@@ -54,10 +54,10 @@
           "kind": "message",
           "replyTo": "cm_0BVTFD07TBSJAT38K503Y6E24W",
           "status": "stored",
-          "submittedAt": "2026-12-02T04:02:12.742Z",
+          "submittedAt": "2026-12-02T04:38:22.113Z",
           "replies": [],
           "wakes": 0,
-          "text": "PONG /tmp/aic-canary-AcUjV7/repos/canary"
+          "text": "PONG /tmp/aic-canary-CcWiwN/repos/canary"
         }
       ]
     }
@@ -66,7 +66,6 @@
     "client": "local MCP SDK client over OAuth (not ChatGPT)",
     "scope": "commander:read commander:write",
     "tools": [
-      "append_session_message",
       "get_agent_status",
       "get_bottlenecks",
       "get_capabilities",
@@ -82,37 +81,37 @@
       "request_account_switch",
       "send_to_agent"
     ],
-    "messageId": "cm_RGAFF87D9EN5741K0GC0R32MW7",
+    "messageId": "cm_R1HMQAJP5P1R716ED8BR5TQ5J6",
     "final": {
-      "id": "cm_RGAFF87D9EN5741K0GC0R32MW7",
-      "projectId": "prj_01M8TENE07HQJYPTYYVZP7RZT6",
+      "id": "cm_R1HMQAJP5P1R716ED8BR5TQ5J6",
+      "projectId": "prj_01M8TGQKKDJXF0JXD164VDTF0W",
       "from": {
         "kind": "advisor",
-        "id": "mcp:55101fa4-4277-4b15-8950-5b97d542bac1",
+        "id": "mcp:cd4b2fc0-f06e-4aa8-9d96-d205ef8287ef",
         "name": "Canary advisor"
       },
       "authority": "advice",
       "to": {
-        "agentId": "ag_d79aefeea9f1b4a1",
+        "agentId": "ag_75f64dd2dcb1dd04",
         "name": "orch"
       },
       "kind": "message",
       "status": "replied",
-      "submittedAt": "2026-12-02T04:02:15.346Z",
-      "receivedAt": "2026-12-02T04:02:25.912Z",
-      "repliedAt": "2026-12-02T04:02:30.138Z",
+      "submittedAt": "2026-12-02T04:38:24.293Z",
+      "receivedAt": "2026-12-02T04:38:33.768Z",
+      "repliedAt": "2026-12-02T04:38:37.142Z",
       "replies": [
         {
-          "id": "cm_AYH5M53G62XDGEKD9GNNT8P5NV",
+          "id": "cm_V8NMTWSJZWBKQAMDRX6118JJT3",
           "from": "orch",
-          "at": "2026-12-02T04:02:30.127Z",
+          "at": "2026-12-02T04:38:37.136Z",
           "text": "0"
         }
       ],
       "wakes": 1,
       "lastWake": {
-        "wakeId": "wk_f3504580e3a4223a",
-        "at": "2026-12-02T04:02:24.522Z",
+        "wakeId": "wk_809a2a3b0a540863",
+        "at": "2026-12-02T04:38:32.450Z",
         "generation": 1,
         "result": "submitted",
         "reason": "the wake line was submitted"
@@ -144,7 +143,7 @@
   },
   "steps": [
     {
-      "at": "2026-12-02T04:02:07.565Z",
+      "at": "2026-12-02T04:38:16.040Z",
       "step": "started real Claude Code session",
       "detail": {
         "session": "orch-canary",
@@ -164,7 +163,7 @@
       }
     },
     {
-      "at": "2026-12-02T04:02:08.599Z",
+      "at": "2026-12-02T04:38:17.098Z",
       "step": "receiver terminal verified idle",
       "detail": {
         "cls": "claude-idle",
@@ -173,7 +172,7 @@
       }
     },
     {
-      "at": "2026-12-02T04:02:08.634Z",
+      "at": "2026-12-02T04:38:17.218Z",
       "step": "owner message persisted",
       "detail": {
         "http": 201,
@@ -182,7 +181,7 @@
       }
     },
     {
-      "at": "2026-12-02T04:02:08.639Z",
+      "at": "2026-12-02T04:38:17.229Z",
       "step": "same idempotency key again",
       "detail": {
         "duplicate": true,
@@ -190,25 +189,25 @@
       }
     },
     {
-      "at": "2026-12-02T04:02:13.538Z",
+      "at": "2026-12-02T04:38:22.171Z",
       "step": "correlated reply visible to the owner",
       "detail": {
         "status": "replied",
-        "receivedAt": "2026-12-02T04:02:10.145Z",
+        "receivedAt": "2026-12-02T04:38:20.822Z",
         "lastWake": {
-          "wakeId": "wk_ccb55d2ca4e82cb7",
-          "at": "2026-12-02T04:02:08.640Z",
+          "wakeId": "wk_7339d081f067d3b0",
+          "at": "2026-12-02T04:38:17.237Z",
           "generation": 1,
           "result": "submitted",
           "reason": "the wake line was submitted"
         },
         "replies": [
           {
-            "id": "cm_8D1FAD6PTF36NV5EQNRG4043NN",
-            "projectId": "prj_01M8TENE07HQJYPTYYVZP7RZT6",
+            "id": "cm_9BJQCBREWXXSYZ479CHZF5H056",
+            "projectId": "prj_01M8TGQKKDJXF0JXD164VDTF0W",
             "from": {
               "kind": "agent",
-              "id": "ag_d79aefeea9f1b4a1",
+              "id": "ag_75f64dd2dcb1dd04",
               "name": "orch"
             },
             "authority": "peer-request",
@@ -219,49 +218,49 @@
             "kind": "message",
             "replyTo": "cm_0BVTFD07TBSJAT38K503Y6E24W",
             "status": "stored",
-            "submittedAt": "2026-12-02T04:02:12.742Z",
+            "submittedAt": "2026-12-02T04:38:22.113Z",
             "replies": [],
             "wakes": 0,
-            "text": "PONG /tmp/aic-canary-AcUjV7/repos/canary"
+            "text": "PONG /tmp/aic-canary-CcWiwN/repos/canary"
           }
         ]
       }
     },
     {
-      "at": "2026-12-02T04:02:15.323Z",
+      "at": "2026-12-02T04:38:24.270Z",
       "step": "external advisor authorized through OAuth",
       "detail": {
         "scope": "commander:read commander:write"
       }
     },
     {
-      "at": "2026-12-02T04:02:15.361Z",
+      "at": "2026-12-02T04:38:24.304Z",
       "step": "advisor message stored",
       "detail": {
-        "messageId": "cm_RGAFF87D9EN5741K0GC0R32MW7",
+        "messageId": "cm_R1HMQAJP5P1R716ED8BR5TQ5J6",
         "status": "stored",
         "duplicate": false
       }
     },
     {
-      "at": "2026-12-02T04:02:30.459Z",
+      "at": "2026-12-02T04:38:37.357Z",
       "step": "advisor sees the correlated reply over MCP",
       "detail": {
         "status": "replied",
         "authority": "advice",
-        "receivedAt": "2026-12-02T04:02:25.912Z",
+        "receivedAt": "2026-12-02T04:38:33.768Z",
         "replies": [
           {
-            "id": "cm_AYH5M53G62XDGEKD9GNNT8P5NV",
+            "id": "cm_V8NMTWSJZWBKQAMDRX6118JJT3",
             "from": "orch",
-            "at": "2026-12-02T04:02:30.127Z",
+            "at": "2026-12-02T04:38:37.136Z",
             "text": "0"
           }
         ]
       }
     },
     {
-      "at": "2026-12-02T04:02:36.917Z",
+      "at": "2026-12-02T04:38:43.810Z",
       "step": "permission prompt: no paste, no Enter",
       "detail": {
         "verdict": {
@@ -276,7 +275,7 @@
       }
     },
     {
-      "at": "2026-12-02T04:02:38.807Z",
+      "at": "2026-12-02T04:38:45.712Z",
       "step": "shell: no paste, no Enter",
       "detail": {
         "command": "sh",
