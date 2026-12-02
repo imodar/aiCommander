@@ -108,7 +108,7 @@ export class Lifecycle {
   }
 }
 
-/** The per-session --settings that report these events to Commander (written 0600; the token is the channel's). */
+/** The per-session --settings that report these events to Commander (written 0600; a hook token, see hookToken). */
 export function hooksSettings(url: string, token: string): Record<string, unknown> {
   const hook = { type: "http", url, headers: { Authorization: `Bearer ${token}` }, timeout: 10 };
   return { hooks: Object.fromEntries(EVENTS.map((e) => [e, [{ hooks: [hook] }]])) };
@@ -124,8 +124,9 @@ export function hooksHandler(deps: { channel: ChannelService; identity: (m: Memb
   return (req: IncomingMessage, res: ServerResponse): void => {
     void (async () => {
       const m = /^Bearer ([\x21-\x7e]{1,200})$/.exec(req.headers.authorization ?? "");
-      // A hook call is not an inbox read: it does not count as the runtime's channel call.
-      const me = m ? deps.channel.authenticate(m[1]!, { record: false }) : null;
+      // The hook token (or the channel token of a session not yet reconnected). A hook call is not an inbox read:
+      // it does not count as the runtime's channel call.
+      const me = m ? deps.channel.authenticateHook(m[1]!) : null;
       if (!me) return send(res, 401, { error: "invalid or missing channel token" });
       if (req.method !== "POST") return send(res, 405, { error: "POST only" });
       const chunks: Buffer[] = [];

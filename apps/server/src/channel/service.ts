@@ -3,7 +3,7 @@ import { type ActorRef, type Message, MessageId, type ProjectId, type SessionId,
 import type { CommanderStore } from "@aicommander/filestore";
 import { z } from "zod";
 import { HttpError } from "../http/errors";
-import { NAME } from "../direct/tmux";
+import { HOOK_TOKEN, hookTokenFromHash, NAME } from "../direct/tmux";
 import type { Dispatcher, MessageView } from "../comms/dispatcher";
 import type { AgentIdentity } from "../comms/identity";
 import type { ActionState, MessageState } from "../comms/journal";
@@ -158,6 +158,20 @@ export class ChannelService {
   /** Records that the member's folder no longer uses Claude Code's own auto-memory. */
   async markMemoryOff(id: string): Promise<void> {
     await this.mutate((cur) => cur.map((m) => (m.id === id ? { ...m, memoryOffAt: nowTimestamp() } : m)));
+  }
+
+  /**
+   * A lifecycle hook call: the hook token derived from the member's channel token (or, until the session is
+   * connected again, the channel token itself). It proves the runtime has its token, not that it can use its
+   * inbox tools, so it is not recorded as the runtime's call.
+   */
+  authenticateHook(token: string): MemberView | null {
+    if (!HOOK_TOKEN.test(token)) return this.authenticate(token, { record: false });
+    for (const m of this.members) {
+      if (hookTokenFromHash(m.tokenHash) === token) return view(m);
+      if (m.pendingTokenHash && hookTokenFromHash(m.pendingTokenHash) === token) return { ...view(m), viaPending: true };
+    }
+    return null;
   }
 
   /** `record: false` for a lifecycle hook call: it proves the runtime has its token, not that it can use its inbox tools. */
