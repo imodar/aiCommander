@@ -272,6 +272,78 @@ describe("account switch: recoverable operation (simulated runtime)", () => {
   });
 });
 
+describe("verification after the launch (simulated runtime)", () => {
+  let root: string;
+  let store: CommanderStore;
+  let rt: FakeRuntime;
+  beforeEach(async () => {
+    root = await mkdtemp(path.join(os.tmpdir(), "switch-v-"));
+    store = await CommanderStore.open(root, { filesystemPolicy: "allow-untrusted-for-tests" });
+    rt = new FakeRuntime();
+  });
+  afterEach(async () => {
+    await store.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  const by = { kind: "owner", id: "owner", name: "Modar" };
+  async function setup() {
+    const agents = await AgentRegistry.load(store.files);
+    const journal = await CommsJournal.open(store.files);
+    const dispatcher = new Dispatcher({ journal, agents, transport: { observe: async () => ({ command: "claude", lines: rt.proc ? rt.screen : null }), paste: async () => {}, enter: async () => {} }, policy: { paused: () => false, projectStatus: async () => "active", control: () => "none" }, canReceive: () => true, sleep: async () => {} });
+    const a = await agents.observe({ projectId: "prj_1", name: "orch", origin: "native", source: "auto-lane1", session: "orch", host: { kind: "docker" }, nativeSessionId: ID, account: ".claude" });
+    await agents.setState(a.agentId, "active", "test");
+    const engine = await SwitchEngine.load({ files: store.files, agents, dispatcher, runtime: rt, paused: () => false, control: () => "none", sleep: async () => {}, verifyTimeoutMs: 50 });
+    return { engine, a: agents.get(a.agentId)! };
+  }
+  // What orch showed after its real switch: Claude Code's agents list instead of the input box.
+  const AGENTS_VIEW = ["  architect                      24%", "  spec-writer                     6%", "  reviewer                        5%", "  security-reviewer               3%                ↓"];
+
+  it("Claude Code showing another view after the launch (its agents list) is not a failed restoration", async () => {
+    const { engine, a } = await setup();
+    const realLaunch = rt.launch.bind(rt);
+    rt.launch = async (...args) => {
+      await realLaunch(...args);
+      rt.screen = AGENTS_VIEW;
+    };
+    const op = (await engine.settle((await engine.request({ agent: a, to: ".claude-b", by })).id))!;
+    expect(op.step).toBe("committed");
+    expect(op.history.find((h) => h.step === "verified" && h.outcome === "ok")?.detail).toMatch(/its screen shows another view/);
+  });
+
+  it("a sign-in prompt after the launch is a failed restoration", async () => {
+    const { engine, a } = await setup();
+    const realLaunch = rt.launch.bind(rt);
+    rt.launch = async (...args) => {
+      await realLaunch(...args);
+      rt.screen = [" Select login method:", " ❯ 1. Claude account with subscription", "   2. Anthropic Console account"];
+    };
+    const op = (await engine.settle((await engine.request({ agent: a, to: ".claude-b", by })).id))!;
+    expect(op.step).toBe("failed");
+    expect(op.failure?.reason).toMatch(/restoration not verified: its terminal shows/);
+  });
+
+  it("retry after the launch counts the channel call the new runtime made at its start", async () => {
+    const { engine, a } = await setup();
+    const realLaunch = rt.launch.bind(rt);
+    let launchedAt = 0;
+    rt.launch = async (...args) => {
+      await realLaunch(...args);
+      launchedAt = Date.now();
+      rt.channelCall = null; // not seen within the first verification window
+    };
+    const op = (await engine.settle((await engine.request({ agent: a, to: ".claude-b", by })).id))!;
+    expect(op.step).toBe("failed");
+    expect(op.reached).toBe("launched");
+    // The runtime's call at its start arrives (or is read back from disk after a Commander restart).
+    rt.channelCall = { at: launchedAt + 10, pending: false };
+    await new Promise((r) => setTimeout(r, 30));
+    await engine.recover(op.id, "retry", "Modar");
+    const done = (await engine.settle(op.id))!;
+    expect(done.step).toBe("committed");
+    expect(rt.calls.filter((c) => c.startsWith("launch"))).toHaveLength(1);
+  });
+});
+
 describe("launch settings carried over by a switch", () => {
   it("keeps tl's agent definition and a session name; refuses what it does not know", () => {
     expect(parseLaunchArgv(["claude", "--agent", "team-lead", "-n", "tl", "--model", "opus"])).toEqual({ flags: [["--agent", "team-lead"], ["--name", "tl"], ["--model", "opus"]] });
@@ -280,5 +352,27 @@ describe("launch settings carried over by a switch", () => {
     expect(parseLaunchArgv(["claude", "--append-system-prompt", "secret text", "--settings={\"k\":\"v\"}"])).toEqual({ unknown: ["--append-system-prompt", "--settings"] });
     const line = runCommand({ id: ID, config: ".claude-second" }, ".claude", [["--agent", "team-lead"], ["--name", "team lead"]]);
     expect(line).toMatch(/claude --resume [0-9a-f-]{36} --agent 'team-lead' --name 'team lead'$/);
+  });
+});
+
+describe("the channel remembers a runtime's last call across restarts", () => {
+  it("keeps the last call time on disk (throttled) and reads it back after a reload", async () => {
+    const { ChannelService } = await import("../src/channel/service");
+    const root = await mkdtemp(path.join(os.tmpdir(), "chan-"));
+    const store = await CommanderStore.open(root, { filesystemPolicy: "allow-untrusted-for-tests" });
+    try {
+      const deps = { store, paused: () => false, notify: () => {} };
+      const ch = await ChannelService.load(deps);
+      const { member, token } = await ch.connect({ projectId: "prj_1", name: "orch", source: "auto-lane1", session: "orch" });
+      expect(ch.authenticate(token)).not.toBeNull();
+      await new Promise((r) => setTimeout(r, 50));
+      const again = await ChannelService.load(deps);
+      const seen = again.lastCall(member.id);
+      expect(seen).not.toBeNull();
+      expect(Date.now() - seen!.at).toBeLessThan(10_000);
+    } finally {
+      await store.close();
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });

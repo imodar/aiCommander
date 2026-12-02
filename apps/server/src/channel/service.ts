@@ -39,6 +39,8 @@ export const ChannelMember = z.strictObject({
    * before the source stops). It becomes the token when the old runtime is confirmed stopped.
    */
   pendingTokenHash: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+  /** Last authenticated call of the session's runtime (kept at most once a minute; survives restarts). */
+  lastCallAt: z.string().optional(),
 });
 export type ChannelMember = z.infer<typeof ChannelMember>;
 const MembersFile = z.strictObject({ schemaVersion: z.literal(1), members: z.array(ChannelMember).max(500) });
@@ -162,12 +164,20 @@ export class ChannelService {
     if (!m) return null;
     const call = { at: (this.deps.now ?? Date.now)(), pending: m.pendingTokenHash === h };
     this.calls.set(m.id, call);
+    // Kept on disk (at most once a minute) so a check after a Commander restart still sees the runtime's call.
+    if (!m.lastCallAt || call.at - Date.parse(m.lastCallAt) > 60_000) {
+      const at = new Date(call.at).toISOString();
+      void this.mutate((cur) => cur.map((x) => (x.id === m.id ? { ...x, lastCallAt: at } : x))).catch(() => undefined);
+    }
     return { ...view(m), ...(call.pending ? { viaPending: true } : {}) };
   }
 
   /** The last authenticated call of a member's runtime (in this process), and whether it used the prepared token. */
   lastCall(memberId: string): { at: number; pending: boolean } | null {
-    return this.calls.get(memberId) ?? null;
+    const mem = this.calls.get(memberId);
+    if (mem) return mem;
+    const saved = this.members.find((m) => m.id === memberId)?.lastCallAt;
+    return saved ? { at: Date.parse(saved), pending: false } : null;
   }
 
   /** Prepares a token for the member's next runtime; the current one keeps working until promote(). */
