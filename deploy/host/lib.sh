@@ -320,13 +320,17 @@ write_cpanel_include() {
   cat > "$d/aicommander.conf" <<CONF
 $marker
 # Proxies https://$DOMAIN to Commander on 127.0.0.1:$PORT. AutoSSL keeps the certificate;
-# /.well-known stays on the document root so AutoSSL can renew it.
+# /.well-known stays on the document root so AutoSSL can renew it, except the two OAuth
+# discovery documents of the MCP endpoint (ChatGPT reads them before it can connect).
 <IfModule proxy_http_module>
 	ProxyRequests Off
 	ProxyPreserveHost On
 	<IfModule headers_module>
 		RequestHeader set X-Forwarded-Proto "https"
 	</IfModule>
+	# The first matching ProxyPass wins: these two must stay above the /.well-known/ exclusion.
+	ProxyPass /.well-known/oauth-authorization-server http://127.0.0.1:$PORT/.well-known/oauth-authorization-server
+	ProxyPass /.well-known/oauth-protected-resource http://127.0.0.1:$PORT/.well-known/oauth-protected-resource
 	ProxyPass /.well-known/ !
 	# Live updates are server-sent events: flush at once, allow long reads.
 	ProxyPass / http://127.0.0.1:$PORT/ flushpackets=on timeout=3600 keepalive=On

@@ -42,7 +42,7 @@ const mcp = await createMcpEndpoint(store, {
 });
 app.use(mcp.app); // at the root: it owns /.well-known/*, /authorize, /token, /register, /revoke, /oauth/consent, /mcp
 ```
-`mcp.oauth.listGrants(ownerId)` and `revokeGrantForOwner(ownerId, grantId)` are there for a settings screen. Behind a reverse proxy, forward the original `Host` header.
+`mcp.oauth.listGrants(ownerId)` and `revokeGrantForOwner(ownerId, grantId)` are there for a settings screen. Behind a reverse proxy, forward the original `Host` header. A proxy that keeps `/.well-known/` for its own certificate checks (cPanel AutoSSL) must still pass `/.well-known/oauth-authorization-server` and `/.well-known/oauth-protected-resource` to Commander, or ChatGPT reports that it cannot discover the OAuth settings; deploy/host writes those two rules above the exclusion.
 
 ## Connecting ChatGPT (owner steps)
 
