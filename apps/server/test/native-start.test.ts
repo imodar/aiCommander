@@ -34,7 +34,7 @@ afterEach(async () => {
   }
 });
 
-const pane = (sock: string, name: string) => execFileSync("tmux", ["-L", sock, "capture-pane", "-p", "-t", `=${name}:`]).toString();
+const pane = (sock: string, name: string) => execFileSync("tmux", ["-L", sock, "capture-pane", "-p", "-J", "-t", `=${name}:`]).toString();
 async function waitFor<T>(fn: () => Promise<T> | T, ok: (v: T) => boolean, ms = 8000): Promise<T> {
   const t0 = Date.now();
   let v = await fn();
@@ -61,7 +61,8 @@ describe.skipIf(!hasTmux)("native sessions: start and restart from the project s
     const own = `aic-native-own-${process.pid}`;
     sockets.push(lab, own);
     const env = { ...process.env, HOME: home };
-    execFileSync("tmux", ["-L", lab, "new-session", "-d", "-s", "orch", "-x", "120", "-y", "30", "-c", work, "sh", "-c", `"$HOME/.local/bin/claude"; sh`], { env });
+    // Started the way the project starts it: as an agent, with its model.
+    execFileSync("tmux", ["-L", lab, "new-session", "-d", "-s", "orch", "-x", "160", "-y", "30", "-c", work, "sh", "-c", `"$HOME/.local/bin/claude" --agent orchestrator --model opus; sh`], { env });
     execFileSync("tmux", ["-L", lab, "new-session", "-d", "-s", "shell", "-c", work, "sh"], { env });
     try {
       s = await startServer({ direct: { commanderSocket: own } });
@@ -72,25 +73,38 @@ describe.skipIf(!hasTmux)("native sessions: start and restart from the project s
       const live = async () => ((await s!.app.inject({ method: "GET", url: `/api/direct/projects/${p.id}/live`, headers: b.headers() })).json() as { sessions: Row[] }).sessions;
 
       // Seen once, then its own conversation id is found (in the background).
-      await waitFor(() => pane(lab, "orch"), (x) => /ARGS\[\]/.test(x));
+      await waitFor(() => pane(lab, "orch"), (x) => x.includes("ARGS[--agent orchestrator --model opus]"));
       const rows = await waitFor(live, (r) => r.find((x) => x.name === "orch")?.native?.resumes === "own");
       expect(rows.find((x) => x.name === "orch")?.native).toEqual({ resumes: "own", account: ".claude" });
       expect(rows.find((x) => x.name === "shell")?.native).toBeUndefined(); // not Claude Code
 
-      // Restart: same tmux session, Claude Code again with --resume <its id>.
+      // Restart: same tmux session, Claude Code again with --resume <its id> and its own launch flags
+      // (without --agent it would run as another agent, outside its definition's limits).
       const re = await s.app.inject({ method: "POST", url: `/api/direct/projects/${p.id}/native/start`, headers: b.headers(), payload: { source: "lab", session: "orch" } });
       expect(re.statusCode).toBe(200);
-      expect(re.json()).toEqual({ restarted: true, resumes: "own" });
-      expect(await waitFor(() => pane(lab, "orch"), (x) => x.includes(`ARGS[--resume ${ID}]`))).toContain(`ARGS[--resume ${ID}]`);
+      expect(re.json()).toEqual({ restarted: true, resumes: "own", launch: ["--agent orchestrator", "--model opus"], launchKnown: true });
+      const withFlags = `ARGS[--resume ${ID} --agent orchestrator --model opus]`;
+      expect(await waitFor(() => pane(lab, "orch"), (x) => x.includes(withFlags))).toContain(withFlags);
 
       // Stopped: still listed, and Start brings it back under its name, in its folder.
       execFileSync("tmux", ["-L", lab, "kill-session", "-t", "=orch"]);
       const stopped = (await live()).find((x) => x.name === "orch");
       expect(stopped).toMatchObject({ running: false, state: "stopped", native: { resumes: "own", account: ".claude" } });
       const st = await s.app.inject({ method: "POST", url: `/api/direct/projects/${p.id}/native/start`, headers: b.headers(), payload: { source: "lab", session: "orch" } });
-      expect(st.json()).toEqual({ restarted: false, resumes: "own" });
-      expect(await waitFor(() => pane(lab, "orch"), (x) => x.includes(`ARGS[--resume ${ID}]`))).toContain(`ARGS[--resume ${ID}]`);
+      // A stopped session starts with the flags last read from its process.
+      expect(st.json()).toEqual({ restarted: false, resumes: "own", launch: ["--agent orchestrator", "--model opus"], launchKnown: true });
+      expect(await waitFor(() => pane(lab, "orch"), (x) => x.includes(withFlags))).toContain(withFlags);
       expect(execFileSync("tmux", ["-L", lab, "display-message", "-p", "-t", "=orch:", "#{pane_current_path}"]).toString().trim()).toBe(work);
+
+      // Launch settings that cannot be carried exactly: nothing is restarted, and the reason names the flag only.
+      execFileSync("tmux", ["-L", lab, "kill-session", "-t", "=orch"]);
+      execFileSync("tmux", ["-L", lab, "new-session", "-d", "-s", "orch", "-x", "160", "-y", "30", "-c", work, "sh", "-c", `"$HOME/.local/bin/claude" --agent orchestrator --append-system-prompt secret-text; sh`], { env });
+      await waitFor(() => pane(lab, "orch"), (x) => x.includes("--append-system-prompt"));
+      const odd = await s.app.inject({ method: "POST", url: `/api/direct/projects/${p.id}/native/start`, headers: b.headers(), payload: { source: "lab", session: "orch" } });
+      expect(odd.statusCode).toBe(409);
+      expect(odd.body).toMatch(/not restarted: its launch settings cannot be carried over exactly \(--append-system-prompt\)/);
+      expect(odd.body).not.toContain("secret-text");
+      expect(pane(lab, "orch")).not.toContain("--resume");
 
       // Unknown sessions are refused; a stopped one can be forgotten.
       expect((await s.app.inject({ method: "POST", url: `/api/direct/projects/${p.id}/native/start`, headers: b.headers(), payload: { source: "lab", session: "shell" } })).statusCode).toBe(404);

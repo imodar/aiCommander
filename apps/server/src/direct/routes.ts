@@ -139,7 +139,7 @@ export function registerDirect(
     const body = NativeTarget.parse(req.body ?? {});
     const r = await direct.startNative(pid, body.source, body.session);
     const how = r.resumes === "own" ? "continuing its own conversation" : r.resumes === "latest" ? "continuing the folder's latest conversation" : "with a new conversation";
-    await audit(req, "direct.session_started", `${body.source}/${body.session} ${r.restarted ? "restarted" : "started"} ${how}`, pid);
+    await audit(req, "direct.session_started", `${body.source}/${body.session} ${r.restarted ? "restarted" : "started"} ${how}; launch flags: ${r.launch.join(" ") || (r.launchKnown ? "none" : "not known")}`, pid);
     return r;
   });
 

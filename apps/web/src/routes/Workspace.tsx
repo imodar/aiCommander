@@ -766,7 +766,7 @@ function NativeLine({ s, projectId, onChanged }: { s: LiveSession; projectId: st
     directApi.startNative(projectId, target).then(
       (r) => {
         setBusy(false);
-        setNote(`${r.restarted ? "Restarted" : "Started"} ${resumesText[r.resumes]}.`);
+        setNote(`${r.restarted ? "Restarted" : "Started"} ${resumesText[r.resumes]}, ${r.launch.length ? `with ${r.launch.join(" ")}` : r.launchKnown ? "with no launch flags" : "without launch flags: Commander had not read them yet"}.`);
         onChanged();
       },
       (e: unknown) => {
