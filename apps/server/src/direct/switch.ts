@@ -388,7 +388,21 @@ export class SwitchEngine {
     // Only a channel call made after the launch counts as the new runtime's (the old token was revoked at
     // the stop). A retry after the launch keeps the launch's own time: the runtime connected back then.
     const launchedEntry = op.history.filter((h) => h.step === "launched" && h.outcome === "ok").at(-1);
-    const launchedAt = STEPS.indexOf(op.reached) >= STEPS.indexOf("launched") && launchedEntry ? Date.parse(launchedEntry.at) - 1000 : this.now();
+    let launchedAt = STEPS.indexOf(op.reached) >= STEPS.indexOf("launched") && launchedEntry ? Date.parse(launchedEntry.at) - 1000 : this.now();
+    if (STEPS.indexOf(op.reached) >= STEPS.indexOf("launched") && member) {
+      const call = rt.channel!.lastCall(member.id);
+      if (!(call && call.at >= launchedAt)) {
+        // A retry with no sign that the new runtime ever reached the channel (an idle session does not call
+        // again by itself; a Commander restart lost the call from its start): start it once more, on the
+        // same account and conversation, so it connects now. Not while it is working.
+        const now = await this.pane(op);
+        if (now.cls === "claude-busy") return this.fail(op, "verified", "the new runtime has not reached the Agent Channel yet and is working now; retry when it is idle (it is then started again once so it connects)");
+        await this.mark(op, "launched", "started", "its channel connection was not seen: starting it again on the same account and conversation so it connects");
+        launchedAt = this.now();
+        await rt.launch(...P, id, op.to, flags);
+        await this.mark(op, "launched", "ok", `claude --resume ${id} in ${op.to} started again with ${flags.length} kept flag(s); no shell after it`);
+      }
+    }
     if (STEPS.indexOf(op.reached) < STEPS.indexOf("launched")) {
       await rt.launch(...P, id, op.to, flags);
       await this.mark(op, "launched", "ok", `claude --resume ${id} in ${op.to} with ${flags.length} kept flag(s); no shell after it`);
@@ -448,6 +462,12 @@ export class SwitchEngine {
     if (!allowed.includes(action)) throw new HttpError(409, "conflict", `possible now: ${allowed.join(", ")}`);
     if (this.deps.paused()) throw new HttpError(423, "unavailable", "AI actions are paused (Backup & Recovery).", true);
     await this.mark(op, op.reached, "started", `recovery "${action}" by ${by}`);
+    if (action !== "abandon") {
+      // Running again: no longer "failed", so the owner's screen follows it instead of offering the buttons again.
+      op.step = op.reached;
+      delete op.failure;
+      await this.save();
+    }
     if (action === "abandon") {
       await this.release(op, `switch ${op.id} abandoned before the session changed`);
       op.step = "abandoned";

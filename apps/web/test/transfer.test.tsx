@@ -28,6 +28,14 @@ beforeEach(() => {
       const method = init.method ?? "GET";
       if (p === "/api/direct/projects/prj_1/native/accounts")
         return json(200, { accounts: [{ config: ".claude", signedIn: true, email: "first@example.com" }, { config: ".claude-second", signedIn: true, email: "second@example.com" }] });
+      if (p === "/api/direct/projects/prj_1/native/processes")
+        return json(200, {
+          processes: [
+            { config: ".claude", pid: 101, sessionId: null, tmuxSession: "orch", cwd: "/srv/app" },
+            { config: ".claude", pid: 102, sessionId: null, tmuxSession: "tl", cwd: "/srv/app" },
+            { config: ".claude", pid: 4242, sessionId: null, tmuxSession: null, cwd: "/srv/other" },
+          ],
+        });
       if (method === "POST" && p === "/api/direct/projects/prj_1/native/switch") {
         const body = JSON.parse(String(init.body)) as { session: string; account: string };
         events.push(`start ${body.session} -> ${body.account}`);
@@ -52,7 +60,10 @@ describe("Transfer", () => {
     render(<TransferPanel projectId="prj_1" sessions={[live("orch", ".claude"), live("tl", ".claude")]} paused={false} onChanged={() => {}} />);
     await userEvent.click(screen.getByRole("button", { name: /Transfer accounts/ }));
     const dialog = screen.getByRole("dialog", { name: /Transfer sessions/ });
-    expect(await within(dialog).findByText(/On first@example\.com \(default sign-in\)/)).toBeTruthy();
+    // Everything on the account, also a Claude Code process Commander does not manage.
+    expect(await within(dialog).findByText(/On first@example\.com \(default sign-in\) · 3 running/)).toBeTruthy();
+    expect(within(dialog).getByText(/Also uses this account: runs outside tmux/)).toBeTruthy();
+    expect(within(dialog).getByText(/pid 4242 · \/srv\/other/)).toBeTruthy();
     await userEvent.click(within(dialog).getByRole("button", { name: "Select all" }));
     await userEvent.click(await within(dialog).findByRole("radio", { name: /second@example\.com/ }));
     await userEvent.click(within(dialog).getByRole("button", { name: "Move 2 sessions" }));
@@ -68,6 +79,9 @@ describe("Transfer", () => {
     fetchFn.mockImplementation(async (url: string, init: RequestInit = {}) => {
       const p = new URL(url, "http://x").pathname;
       if (/^\/api\/direct\/switch\/sw_0000000000000001$/.test(p)) return json(200, { operation: op("orch", "refused", { failure: { step: "preflight", reason: "the session is not idle", recovery: [] } }) });
+      // What actually runs decides the account shown: tl's process runs on the second account.
+      if (p === "/api/direct/projects/prj_1/native/processes")
+        return json(200, { processes: [{ config: ".claude", pid: 101, sessionId: null, tmuxSession: "orch", cwd: "/srv/app" }, { config: ".claude-second", pid: 102, sessionId: null, tmuxSession: "tl", cwd: "/srv/app" }] });
       return base(url, init);
     });
     render(<TransferPanel projectId="prj_1" sessions={[live("orch", ".claude"), live("tl", ".claude-second")]} paused={false} onChanged={() => {}} />);

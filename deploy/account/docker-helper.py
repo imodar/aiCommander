@@ -205,6 +205,12 @@ def alive_command(pid):
     return "if [ -d /proc/%(p)d ] && tr '\\000' ' ' < /proc/%(p)d/cmdline 2>/dev/null | grep -q claude; then r=1; else r=0; fi; tmux set-option -g @achan-alive $r" % {"p": pid}
 
 
+PROCS_BUFFER = "achan-00000000a0c0"
+# Every Claude Code process of the container user with its account folder (read-only). Exactly PROCS_COMMAND in
+# apps/server/src/direct/tmux.ts.
+PROCS_COMMAND = r'''o=$(mktemp) || exit 1; echo procs > "$o"; P=" $(tmux list-panes -a -F '#{pane_pid}:#{session_name}' 2>/dev/null | tr '\n' ' ')"; for f in "$HOME"/.claude*/sessions/[0-9]*.json; do [ -f "$f" ] || continue; p=${f##*/}; p=${p%.json}; [ -d /proc/$p ] || continue; c=${f%/sessions/*}; c=${c##*/}; s=$(sed -n 's/.*"sessionId": *"\([0-9a-f-]\{36\}\)".*/\1/p' "$f" | head -n 1); w=$(readlink /proc/$p/cwd 2>/dev/null); t=-; q=$p; n=0; while [ -n "$q" ] && [ "$q" != 0 ] && [ $n -lt 8 ]; do for e in $P; do if [ "${e%%:*}" = "$q" ]; then t=${e#*:}; break 2; fi; done; q=$(sed 's/.*) //' /proc/$q/stat 2>/dev/null | cut -d' ' -f2); n=$((n+1)); done; echo "proc $c $p ${s:--} $t ${w:--}" >> "$o"; done; tmux load-buffer -b achan-00000000a0c0 "$o"; r=$?; rm -f "$o"; tmux set-option -g @achan-procs $r'''
+
+
 ACCOUNTS_BUFFER = "achan-00000000acc0"
 # Lists the Claude account folders of the container user (name, signed in or not, email). Never reads
 # the sign-in itself. Exactly ACCOUNTS_COMMAND in apps/server/src/direct/tmux.ts.
@@ -282,7 +288,7 @@ def tmux_command(args, channels=frozenset()):
         # Copy the session's existing memory into Commander's buffer: only this exact, fixed line.
         ok = len(rest) == 8 and rest[3] == "-c" and bool(WORKDIR.match(rest[4])) and rest[5] == "-t" and target(rest[6], True) and rest[7] == IMPORT_COMMAND
     elif cmd == "show-buffer":
-        ok = rest in (["-b", IMPORT_BUFFER], ["-b", ACCOUNTS_BUFFER], ["-b", AUTH_BUFFER], ["-b", SNAP_BUFFER], ["-b", XFER_BUFFER])
+        ok = rest in (["-b", IMPORT_BUFFER], ["-b", ACCOUNTS_BUFFER], ["-b", AUTH_BUFFER], ["-b", SNAP_BUFFER], ["-b", XFER_BUFFER], ["-b", PROCS_BUFFER])
     elif cmd == "new-window" and rest[:3] == ["-d", "-n", "achan-memory"]:
         # Auto-memory off in the session's folder: only this exact, fixed line, never free text.
         ok = len(rest) == 8 and rest[3] == "-c" and bool(WORKDIR.match(rest[4])) and rest[5] == "-t" and target(rest[6], True) and rest[7] == MEMORY_COMMAND
@@ -316,6 +322,9 @@ def tmux_command(args, channels=frozenset()):
         # Is the old Claude Code process gone (account switch): only this fixed line for one pid.
         m = re.match(r"^if \[ -d /proc/([0-9]{1,8}) \]", rest[5]) if len(rest) == 6 else None
         ok = bool(m) and rest[3] == "-t" and target(rest[4], True) and int(m.group(1)) >= 2 and rest[5] == alive_command(int(m.group(1)))
+    elif cmd == "new-window" and rest[:3] == ["-d", "-n", "achan-procs"]:
+        # Which Claude Code processes run under which account folder: only this exact, fixed line.
+        ok = len(rest) == 6 and rest[3] == "-t" and target(rest[4], True) and rest[5] == PROCS_COMMAND
     elif cmd == "new-window" and rest[:3] == ["-d", "-n", "achan-accounts"]:
         # Which Claude accounts are signed in there: only this exact, fixed line.
         ok = len(rest) == 6 and rest[3] == "-t" and target(rest[4], True) and rest[5] == ACCOUNTS_COMMAND
@@ -336,9 +345,9 @@ def tmux_command(args, channels=frozenset()):
     elif cmd == "set-option" and rest[:2] == ["-u", "-t"]:
         ok = len(rest) == 4 and target(rest[2], True) and rest[3] in ("@achan-sid", "@achan-snap")
     elif cmd == "show-options":
-        ok = rest in (["-gv", "@achan-ok"], ["-gv", "@achan-mem"], ["-gv", "@achan-imp"], ["-gv", "@achan-acc"], ["-gv", "@achan-auth"], ["-gv", "@achan-xfer"], ["-gv", "@achan-alive"])
+        ok = rest in (["-gv", "@achan-ok"], ["-gv", "@achan-mem"], ["-gv", "@achan-imp"], ["-gv", "@achan-acc"], ["-gv", "@achan-auth"], ["-gv", "@achan-xfer"], ["-gv", "@achan-alive"], ["-gv", "@achan-procs"])
     elif cmd == "set-option":
-        ok = rest in (["-gu", "@achan-ok"], ["-gu", "@achan-mem"], ["-gu", "@achan-imp"], ["-gu", "@achan-acc"], ["-gu", "@achan-auth"], ["-gu", "@achan-xfer"], ["-gu", "@achan-alive"])
+        ok = rest in (["-gu", "@achan-ok"], ["-gu", "@achan-mem"], ["-gu", "@achan-imp"], ["-gu", "@achan-acc"], ["-gu", "@achan-auth"], ["-gu", "@achan-xfer"], ["-gu", "@achan-alive"], ["-gu", "@achan-procs"])
     return cmd if ok else None
 
 

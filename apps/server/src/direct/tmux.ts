@@ -336,6 +336,38 @@ export function xferCommand(id: string, from: string, to: string): string {
 export const ACCOUNTS_BUFFER = "achan-00000000acc0";
 export const ACCOUNTS_COMMAND = "o=$(mktemp) || exit 1; echo accounts > \"$o\"; for d in \"$HOME\"/.claude \"$HOME\"/.claude-*; do if [ -d \"$d\" ] && [ ! -L \"$d\" ]; then s=${d##*/}; j=\"$d/.claude.json\"; [ \"$s\" = .claude ] && j=\"$HOME/.claude.json\"; e=$(sed -n 's/.*\"emailAddress\": *\"\\([^\" ]*\\)\".*/\\1/p' \"$j\" 2>/dev/null | head -n 1); c=0; [ -f \"$d/.credentials.json\" ] && c=1; echo \"$s $c ${e:--}\" >> \"$o\"; fi; done; tmux load-buffer -b achan-00000000acc0 \"$o\"; r=$?; rm -f \"$o\"; tmux set-option -g @achan-acc $r";
 
+/**
+ * Every Claude Code process of the container user, with the account folder it runs under. Claude Code
+ * registers each running process in <its config folder>/sessions/<pid>.json; a file whose process is gone
+ * is skipped. For each: config folder, pid, conversation id, the tmux session it runs in on this tmux
+ * server ("-" when none), and its working folder. Read-only.
+ */
+export const PROCS_BUFFER = "achan-00000000a0c0";
+export const PROCS_COMMAND =
+  `o=$(mktemp) || exit 1; echo procs > "$o"; P=" $(tmux list-panes -a -F '#{pane_pid}:#{session_name}' 2>/dev/null | tr '\\n' ' ')"; ` +
+  `for f in "$HOME"/.claude*/sessions/[0-9]*.json; do [ -f "$f" ] || continue; p=\${f##*/}; p=\${p%.json}; [ -d /proc/$p ] || continue; c=\${f%/sessions/*}; c=\${c##*/}; s=$(sed -n 's/.*"sessionId": *"\\([0-9a-f-]\\{36\\}\\)".*/\\1/p' "$f" | head -n 1); w=$(readlink /proc/$p/cwd 2>/dev/null); t=-; q=$p; n=0; while [ -n "$q" ] && [ "$q" != 0 ] && [ $n -lt 8 ]; do for e in $P; do if [ "\${e%%:*}" = "$q" ]; then t=\${e#*:}; break 2; fi; done; q=$(sed 's/.*) //' /proc/$q/stat 2>/dev/null | cut -d' ' -f2); n=$((n+1)); done; echo "proc $c $p \${s:--} $t \${w:--}" >> "$o"; done; ` +
+  `tmux load-buffer -b ${PROCS_BUFFER} "$o"; r=$?; rm -f "$o"; tmux set-option -g @achan-procs $r`;
+
+export interface AccountProcess {
+  config: string;
+  pid: number;
+  sessionId: string | null;
+  /** tmux session on that server; null = not in a tmux session there. */
+  tmuxSession: string | null;
+  cwd: string | null;
+}
+
+/** Parses PROCS_COMMAND's buffer. */
+export function parseProcs(text: string): AccountProcess[] {
+  const out: AccountProcess[] = [];
+  for (const line of text.split("\n").slice(1)) {
+    const m = /^proc (\S+) (\d{1,8}) (\S+) (\S+) (.*)$/.exec(line.trim());
+    if (!m || !CONFIG_SUFFIX.test(m[1]!)) continue;
+    out.push({ config: m[1]!, pid: Number(m[2]), sessionId: NATIVE_ID.test(m[3]!) ? m[3]! : null, tmuxSession: m[4] !== "-" ? m[4]!.slice(0, 64) : null, cwd: m[5] && m[5] !== "-" ? m[5].slice(0, 500) : null });
+  }
+  return out.slice(0, 200);
+}
+
 /** A sign-in session's tmux name for the account folder ".claude-<slug>". */
 export const SIGNIN_PREFIX = "signin-";
 export const ACCOUNT_SLUG = /^[a-z0-9]{1,20}$/;

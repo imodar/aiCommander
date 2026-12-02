@@ -88,9 +88,20 @@ export const directApi = {
     request<{ accounts: NativeAccount[] }>(`/api/direct/projects/${seg(projectId)}/native/accounts?source=${encodeURIComponent(source)}${fresh ? "&fresh=1" : ""}`).then((r) => r.data.accounts),
   nativeSignin: (projectId: string, body: { source: string; account: string }) =>
     request<{ session: string; config: string }>(`/api/direct/projects/${seg(projectId)}/native/signin`, { method: "POST", body }).then((r) => r.data),
+  nativeProcesses: (projectId: string, source: string) =>
+    request<{ processes: AccountProcess[] }>(`/api/direct/projects/${seg(projectId)}/native/processes?source=${encodeURIComponent(source)}`).then((r) => r.data.processes),
   forgetNative: (projectId: string, body: { source: string; session: string }) => request<void>(`/api/direct/projects/${seg(projectId)}/native/forget`, { method: "POST", body }),
   streamUrl: (id: string) => `/api/direct/attach/${seg(id)}/stream`,
 };
+
+/** A running Claude Code process where a source's sessions run, and the account folder it uses. */
+export interface AccountProcess {
+  config: string;
+  pid: number;
+  sessionId: string | null;
+  tmuxSession: string | null;
+  cwd: string | null;
+}
 
 /** A Claude account signed in where a session runs: its config folder there (".claude" = the default sign-in). */
 export interface NativeAccount {
