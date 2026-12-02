@@ -258,7 +258,7 @@ describe("account switch: recoverable operation (simulated runtime)", () => {
     };
     const op = (await engine.settle((await engine.request({ agent: a, to: ".claude-b", by })).id))!;
     expect(op.step).toBe("failed");
-    expect(op.failure?.reason).toMatch(/not verified: the new runtime has not reached the Agent Channel/);
+    expect(op.failure?.reason).toMatch(/not verified: the new runtime never called the Agent Channel/);
     expect(agents.get(a.agentId)!.binding.state).toBe("switching");
     rt.launch = realLaunch;
     await engine.recover(op.id, "rollback", "Modar");
@@ -320,6 +320,48 @@ describe("verification after the launch (simulated runtime)", () => {
     const op = (await engine.settle((await engine.request({ agent: a, to: ".claude-b", by })).id))!;
     expect(op.step).toBe("failed");
     expect(op.failure?.reason).toMatch(/restoration not verified: its terminal shows/);
+  });
+
+  it("when only the channel is missing, the reason says which way it failed and the owner may accept the switch as is", async () => {
+    const { engine, a } = await setup();
+    const realLaunch = rt.launch.bind(rt);
+    rt.launch = async (...args) => {
+      await realLaunch(...args);
+      rt.channelCall = null; // the runtime never connects under the new account
+    };
+    const op = (await engine.settle((await engine.request({ agent: a, to: ".claude-b", by })).id))!;
+    expect(op.step).toBe("failed");
+    expect(op.failure?.reason).toMatch(/never called the Agent Channel: under \.claude-b Claude Code did not connect to it\. Type \/mcp/);
+    expect(op.failure?.recovery).toEqual(["retry", "rollback", "accept"]);
+    const kept = await engine.recover(op.id, "accept", "Modar");
+    expect(kept.step).toBe("committed");
+    expect(kept.warning).toMatch(/without the Agent Channel/);
+  });
+
+  it("a call with the session's replaced token is diagnosed as a stale channel setting", async () => {
+    const { engine, a } = await setup();
+    const realLaunch = rt.launch.bind(rt);
+    let staleAt: number | null = null;
+    (rt.channel as { lastStaleCall?: (id: string) => number | null }).lastStaleCall = () => staleAt;
+    rt.launch = async (...args) => {
+      await realLaunch(...args);
+      rt.channelCall = null;
+      staleAt = Date.now() + 5;
+    };
+    const op = (await engine.settle((await engine.request({ agent: a, to: ".claude-b", by })).id))!;
+    expect(op.failure?.reason).toMatch(/called the Agent Channel with an old token: the channel setting in \.claude-b is stale/);
+  });
+
+  it("a failure that is not only the channel cannot be accepted", async () => {
+    const { engine, a } = await setup();
+    const realLaunch = rt.launch.bind(rt);
+    rt.launch = async (...args) => {
+      await realLaunch(...args);
+      rt.screen = [" Select login method:", " ❯ 1. Claude account with subscription"];
+    };
+    const op = (await engine.settle((await engine.request({ agent: a, to: ".claude-b", by })).id))!;
+    expect(op.failure?.recovery).toEqual(["retry", "rollback"]);
+    await expect(engine.recover(op.id, "accept", "Modar")).rejects.toThrow(/possible now/);
   });
 
   it("retry with no sign of a channel call starts the runtime once more so it connects, and shows as running meanwhile", async () => {
@@ -391,6 +433,27 @@ describe("the channel remembers a runtime's last call across restarts", () => {
       const seen = again.lastCall(member.id);
       expect(seen).not.toBeNull();
       expect(Date.now() - seen!.at).toBeLessThan(10_000);
+    } finally {
+      await store.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("a runtime presenting a replaced channel token", () => {
+  it("is refused and remembered as a stale channel setting of that session", async () => {
+    const { ChannelService } = await import("../src/channel/service");
+    const root = await mkdtemp(path.join(os.tmpdir(), "chan-stale-"));
+    const store = await CommanderStore.open(root, { filesystemPolicy: "allow-untrusted-for-tests" });
+    try {
+      const ch = await ChannelService.load({ store, paused: () => false, notify: () => {} });
+      const { member, token: oldToken } = await ch.connect({ projectId: "prj_1", name: "orch", source: "auto-lane1", session: "orch" });
+      const newToken = await ch.prepareRotation(member.id);
+      await ch.promoteRotation(member.id);
+      expect(ch.authenticate(newToken)).not.toBeNull();
+      expect(ch.lastStaleCall(member.id)).toBeNull();
+      expect(ch.authenticate(oldToken)).toBeNull();
+      expect(ch.lastStaleCall(member.id)).not.toBeNull();
     } finally {
       await store.close();
       await rm(root, { recursive: true, force: true });

@@ -69,7 +69,9 @@ const SwitchOp = z.strictObject({
   quota: z.literal("unknown"),
   transfer: z.strictObject({ code: z.string().max(4), manifest: z.array(z.string().max(300)).max(50) }).optional(),
   workers: z.array(z.strictObject({ name: z.string().max(120), kind: z.string().max(40), state: z.enum(["surviving", "completed", "interrupted", "unknown"]), evidence: z.string().max(300) })).max(50).optional(),
-  failure: z.strictObject({ step: z.string().max(40), reason: z.string().max(600), recovery: z.array(z.enum(["retry", "rollback", "abandon"])) }).optional(),
+  failure: z.strictObject({ step: z.string().max(40), reason: z.string().max(600), recovery: z.array(z.enum(["retry", "rollback", "abandon", "accept"])) }).optional(),
+  /** Set when the owner accepted a switch whose only missing evidence was the Agent Channel. */
+  warning: z.string().max(600).optional(),
   generationBefore: z.int().min(0),
   generationAfter: z.int().min(0).optional(),
   finishedAt: z.string().optional(),
@@ -99,6 +101,8 @@ export interface SwitchRuntime {
     /** Reinstalls the current token in an account folder (rollback). */
     reinstall(agent: AgentIdentity, path: string, config: string): Promise<{ ok: true } | { ok: false; reason: string }>;
     lastCall(memberId: string): { at: number; pending: boolean } | null;
+    /** A refused call with one of this session's replaced tokens (a stale channel setting), if any. */
+    lastStaleCall?(memberId: string): number | null;
   };
   /** Independent workers that do not depend on this runtime (for example the GLM lane), for the report. */
   independentWorkers?(projectId: string): Promise<Array<{ name: string; kind: string; evidence: string }>>;
@@ -191,8 +195,8 @@ export class SwitchEngine {
     this.deps.audit?.(op, `${step} ${outcome}: ${detail}`.slice(0, 300));
   }
 
-  private async fail(op: SwitchOp, step: string, reason: string): Promise<void> {
-    op.failure = { step, reason: reason.slice(0, 600), recovery: this.recoveryFor(op) };
+  private async fail(op: SwitchOp, step: string, reason: string, extra: Array<"accept"> = []): Promise<void> {
+    op.failure = { step, reason: reason.slice(0, 600), recovery: [...this.recoveryFor(op), ...extra] };
     await this.mark(op, step as SwitchStep, "failed", reason);
     if (this.pastStop(op)) return;
     // Before the stop began nothing changed: the session is released again.
@@ -411,7 +415,9 @@ export class SwitchEngine {
     // ---- verify: conversation, account folder, flags, terminal, channel ----
     const deadline = this.now() + (this.deps.verifyTimeoutMs ?? 90_000);
     let why = "not checked yet";
+    let onlyChannel = false;
     for (;;) {
+      onlyChannel = false;
       const s = await rt.snapshot(...P).catch(() => null);
       const v = await this.pane(op);
       const call = member ? rt.channel!.lastCall(member.id) : null;
@@ -422,12 +428,19 @@ export class SwitchEngine {
       // The screen only fails the check when Claude Code is not what runs there, or it asks to sign in.
       // Another view (its agents list, a resumed summary) is Claude Code running: the process evidence above decides.
       else if (v.cls === "shell" || v.cls === "dead" || (v.cls === "claude-dialog" && LOGIN.test(v.screen ?? ""))) why = `its terminal shows: ${v.reason}`;
-      else if (member && !(call && call.at >= launchedAt)) why = "the new runtime has not reached the Agent Channel yet";
+      else if (member && !(call && call.at >= launchedAt)) {
+        onlyChannel = true;
+        const stale = rt.channel!.lastStaleCall?.(member.id) ?? null;
+        why =
+          stale !== null && stale >= launchedAt
+            ? `the new runtime called the Agent Channel with an old token: the channel setting in ${op.to} is stale (retry sets it again)`
+            : `the new runtime never called the Agent Channel: under ${op.to} Claude Code did not connect to it. Type /mcp in the session to see why (the account's organization may block custom MCP servers, or the server waits for approval)`;
+      }
       else {
         why = "";
         break;
       }
-      if (this.now() > deadline) return this.fail(op, "verified", `restoration not verified: ${why}`);
+      if (this.now() > deadline) return this.fail(op, "verified", `restoration not verified: ${why}`, onlyChannel ? ["accept"] : []);
       await this.sleep(1000);
     }
     const seen = await this.pane(op);
@@ -451,7 +464,7 @@ export class SwitchEngine {
   }
 
   /** The owner's choice for a failed or interrupted switch. */
-  async recover(id: string, action: "retry" | "rollback" | "abandon", by: string): Promise<SwitchOp> {
+  async recover(id: string, action: "retry" | "rollback" | "abandon" | "accept", by: string): Promise<SwitchOp> {
     const op = this.get(id);
     if (!op) throw new HttpError(404, "not_found", "no such switch");
     if (this.running.has(id)) throw new HttpError(409, "conflict", "that switch is still running");
@@ -462,11 +475,24 @@ export class SwitchEngine {
     if (!allowed.includes(action)) throw new HttpError(409, "conflict", `possible now: ${allowed.join(", ")}`);
     if (this.deps.paused()) throw new HttpError(423, "unavailable", "AI actions are paused (Backup & Recovery).", true);
     await this.mark(op, op.reached, "started", `recovery "${action}" by ${by}`);
-    if (action !== "abandon") {
+    if (action === "retry" || action === "rollback") {
       // Running again: no longer "failed", so the owner's screen follows it instead of offering the buttons again.
       op.step = op.reached;
       delete op.failure;
       await this.save();
+    }
+    if (action === "accept") {
+      // The owner's decision: everything was verified except the Agent Channel. Commit, and say so.
+      const id = op.snapshot!.nativeSessionId;
+      await this.deps.runtime.commit(op.projectId, op.source, op.session, id, op.to);
+      await this.deps.agents.rebind(op.agentId, { state: "active", account: op.to, nativeSessionId: id, verifiedAt: nowTimestamp(), evidence: `switch ${op.id} accepted without the Agent Channel` }, false);
+      op.warning = `Accepted by ${by} without the Agent Channel: the session runs ${id} under ${op.to}, but it does not reach Commander's channel, so messages cannot be delivered to it until that is fixed.`.slice(0, 600);
+      op.step = "committed";
+      op.reached = "committed";
+      op.finishedAt = nowTimestamp();
+      await this.mark(op, "committed", "ok", "accepted by the owner without the Agent Channel");
+      void this.deps.dispatcher.kick(op.agentId);
+      return op;
     }
     if (action === "abandon") {
       await this.release(op, `switch ${op.id} abandoned before the session changed`);

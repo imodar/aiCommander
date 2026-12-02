@@ -76,6 +76,17 @@ describe("account switch progress", () => {
   });
 });
 
+describe("a switch whose only missing evidence is the Agent Channel", () => {
+  it("offers keeping it on the new account, and shows the warning after", async () => {
+    const failed = op({ step: "failed", reached: "launched", failure: { step: "verified", reason: "restoration not verified: the new runtime never called the Agent Channel", recovery: ["retry", "rollback", "accept"] } });
+    routes["POST /api/direct/switch/sw_0000000000000001/recover"] = () => json(200, { operation: op({ step: "committed", reached: "committed", warning: "Accepted by Modar without the Agent Channel: messages cannot be delivered to it until that is fixed." }) });
+    render(<SwitchProgress initial={failed} accountName={name} />);
+    await userEvent.click(screen.getByRole("button", { name: "Keep it on b without the Agent Channel" }));
+    expect(calls.find((c) => c.method === "POST")?.body).toEqual({ action: "accept" });
+    expect(await screen.findByText(/without the Agent Channel: messages cannot be delivered/)).toBeTruthy();
+  });
+});
+
 describe("messages to sessions", () => {
   const msg = (over: Partial<CommsMessage>): CommsMessage => ({
     id: "cm_00000000000000000000000001",

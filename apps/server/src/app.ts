@@ -792,6 +792,7 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
         discard: (id) => channel.discardRotation(id),
         reinstall: (a, path, config) => installRotation(a, path, config, true),
         lastCall: (id) => channel.lastCall(id),
+        lastStaleCall: (id) => channel.lastStaleCall(id),
       },
       independentWorkers: async (pid) => {
         const lane = await d.glmLane(pid as ProjectIdT).catch(() => null);

@@ -17,9 +17,11 @@ const op = (session: string, step: string, extra: Record<string, unknown> = {}) 
   ...extra,
 });
 let events: string[];
+let blockedOps: unknown[] = [];
 
 beforeEach(() => {
   events = [];
+  blockedOps = [];
   const state: Record<string, number> = {};
   vi.stubGlobal(
     "fetch",
@@ -36,6 +38,7 @@ beforeEach(() => {
             { config: ".claude", pid: 4242, sessionId: null, tmuxSession: null, cwd: "/srv/other" },
           ],
         });
+      if (p === "/api/direct/projects/prj_1/switches") return json(200, { operations: blockedOps });
       if (method === "POST" && p === "/api/direct/projects/prj_1/native/switch") {
         const body = JSON.parse(String(init.body)) as { session: string; account: string };
         events.push(`start ${body.session} -> ${body.account}`);
@@ -96,4 +99,18 @@ describe("Transfer", () => {
     expect(within(dialog).getByText("already on that account")).toBeTruthy();
     expect(within(dialog).getAllByText("the session is not idle").length).toBeGreaterThan(0);
   }, 15_000);
+});
+
+describe("Transfer and an unfinished switch", () => {
+  it("a session whose switch stopped part-way is shown but cannot be selected", async () => {
+    blockedOps = [op("orch", "failed", { failure: { step: "verified", reason: "x", recovery: ["retry", "rollback"] } })];
+    render(<TransferPanel projectId="prj_1" sessions={[live("orch", ".claude"), live("tl", ".claude")]} paused={false} onChanged={() => {}} />);
+    await userEvent.click(screen.getByRole("button", { name: /Transfer accounts/ }));
+    const dialog = screen.getByRole("dialog");
+    expect(await within(dialog).findByText(/has a switch that is not finished/)).toBeTruthy();
+    expect((within(dialog).getByRole("checkbox", { name: /orch/ }) as HTMLInputElement).disabled).toBe(true);
+    await userEvent.click(within(dialog).getByRole("button", { name: "Select all" }));
+    expect((within(dialog).getByRole("checkbox", { name: /tl/ }) as HTMLInputElement).checked).toBe(true);
+    expect((within(dialog).getByRole("checkbox", { name: /orch/ }) as HTMLInputElement).checked).toBe(false);
+  });
 });

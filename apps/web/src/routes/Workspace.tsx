@@ -859,6 +859,15 @@ function AccountLine({ s, projectId, onChanged }: { s: LiveSession; projectId: s
     directApi.nativeAccounts(projectId, s.source, fresh).then(setList, fail);
   };
   const others = (list ?? []).filter((a) => a.signedIn && a.config !== current);
+  // A switch that stopped part-way is finished here first: its recovery, not a new switch.
+  const unfinished = last && (last.step === "failed" || last.step === "interrupted") ? last : null;
+  if (unfinished && !op)
+    return (
+      <div className="flex flex-col gap-1">
+        <span>Account: {accountName(current, list)}. A switch to {accountName(unfinished.to, list)} stopped part-way: recover it first.</span>
+        <SwitchProgress initial={unfinished} accountName={(c) => accountName(c, list)} onFinished={() => onChanged()} />
+      </div>
+    );
   return (
     <div className="flex flex-col gap-1">
       <span>

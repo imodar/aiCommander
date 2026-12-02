@@ -63,6 +63,7 @@ export function TransferPanel({ projectId, sessions, paused, onChanged }: { proj
 function TransferDialog({ projectId, all, sessions, onClose }: { projectId: string; all: LiveSession[]; sessions: LiveSession[]; onClose: () => void }) {
   const [accounts, setAccounts] = useState<Record<string, NativeAccount[]>>({});
   const [procs, setProcs] = useState<Record<string, AccountProcess[] | string>>({});
+  const [blocked, setBlocked] = useState<Map<string, SwitchOperation>>(new Map());
   const [loadError, setLoadError] = useState<string | null>(null);
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [target, setTarget] = useState<string | null>(null);
@@ -86,6 +87,15 @@ function TransferDialog({ projectId, all, sessions, onClose }: { projectId: stri
         (e: unknown) => alive.current && setProcs((p) => ({ ...p, [src]: errText(e) })),
       );
     }
+    // A session with a switch that is not finished cannot start another one: shown, not selectable.
+    switchApi.list(projectId).then(
+      (ops) => {
+        const m = new Map<string, SwitchOperation>();
+        for (const o of ops) if (!switchIsDone(o)) m.set(`${o.source}/${o.session}`, o);
+        if (alive.current) setBlocked(m);
+      },
+      () => undefined,
+    );
     dialog.current?.focus();
     return () => {
       alive.current = false;
@@ -225,17 +235,18 @@ function TransferDialog({ projectId, all, sessions, onClose }: { projectId: stri
                       <button
                         type="button"
                         className="text-primary hover:underline font-label text-label-md"
-                        onClick={() => setPicked((p) => (all2 ? new Set([...p].filter((k) => !list.some((r) => keyOf(r.s) === k))) : new Set([...p, ...list.map((r) => keyOf(r.s))])))}
+                        onClick={() => setPicked((p) => (all2 ? new Set([...p].filter((k) => !list.some((r) => keyOf(r.s) === k))) : new Set([...p, ...list.filter((r) => !blocked.has(keyOf(r.s))).map((r) => keyOf(r.s))])))}
                       >
                         {all2 ? "Clear" : "Select all"}
                       </button>
                     )}
                   </div>
                   {list.map((r) => (
-                    <label key={keyOf(r.s)} className="flex items-center gap-gutter-sm py-0.5">
-                      <input type="checkbox" checked={picked.has(keyOf(r.s))} onChange={() => toggle(keyOf(r.s))} />
+                    <label key={keyOf(r.s)} className="flex flex-wrap items-center gap-gutter-sm py-0.5">
+                      <input type="checkbox" disabled={blocked.has(keyOf(r.s))} checked={picked.has(keyOf(r.s))} onChange={() => toggle(keyOf(r.s))} />
                       <span className="font-semibold">{r.s.name}</span>
                       <span className="text-on-surface-variant">{r.s.sourceLabel}</span>
+                      {blocked.has(keyOf(r.s)) && <span className="text-warning basis-full ps-gutter-lg">has a switch that is not finished: recover it on its card first</span>}
                       <Badge tone={r.s.state === "working" ? "primary" : r.s.state === "waiting" ? "warning" : r.s.running ? "success" : "neutral"}>{r.s.running ? r.s.state : "stopped"}</Badge>
                     </label>
                   ))}
