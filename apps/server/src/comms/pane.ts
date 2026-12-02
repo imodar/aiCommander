@@ -42,7 +42,19 @@ export interface PaneVerdict {
 }
 
 const SHELLS = new Set(["bash", "sh", "zsh", "dash", "ash", "fish", "ksh", "tcsh", "csh", "login"]);
-const RULE = /^\s*[─━]{8,}\s*$/;
+/**
+ * A horizontal border line of Claude Code's input box. Besides a plain rule it may carry text inside it
+ * (a named session shows its name in the top border: "──── orch ─"), and older versions draw a rounded
+ * box ("╭────╮", "╰────╯"). A border is mostly box-drawing characters and starts or ends with one.
+ */
+export function isRule(line: string): boolean {
+  const t = line.trim();
+  if (t.length < 8) return false;
+  const box = (t.match(/[─━═╌]/g) ?? []).length;
+  const visible = t.replace(/\s/g, "").length;
+  return box >= 8 && box / visible >= 0.6 && /^[─━═╭╰┌└]/.test(t) && /[─━═╮╯┐┘]$/.test(t);
+}
+const RULE = { test: isRule };
 const PROMPT = /^\s*(?:│\s*)?[❯>][\s ]?(.*?)\s*(?:│\s*)?$/;
 const CLAUDE_UI = /Claude Code|\? for shortcuts|esc to interrupt|bypass permissions|accept edits on|auto-accept edits|plan mode on|manual mode on|auto mode on|shift\+tab to cycle|\/effort/i;
 const BUSY = /esc to interrupt|ctrl\+c to interrupt/i;
@@ -81,7 +93,12 @@ export function classifyPane(o: PaneObservation): PaneVerdict {
   if (PERMISSION.test(text)) return { cls: "claude-permission", reason: "Claude Code is waiting on a permission prompt" };
   const box = inputBox(tail);
   if (DIALOG.test(tail.slice(-25).join("\n")) && !box.found) return { cls: "claude-dialog", reason: "Claude Code shows a question or dialog" };
-  if (!box.found) return { cls: "unknown", reason: "Claude Code's input box is not visible" };
+  if (!box.found) {
+    // What was seen, without screen content: enough to tell a layout Commander does not know from a busy screen.
+    const borders = tail.filter((l) => RULE.test(l)).length;
+    const prompt = tail.some((l) => PROMPT.test(l.replace(/\u00a0/g, " ")) && /^\s*(?:│\s*)?[❯>]/.test(l));
+    return { cls: "unknown", reason: `Claude Code's input box is not visible (border lines seen: ${borders}, prompt line seen: ${prompt ? "yes" : "no"})` };
+  }
   if (box.text) return { cls: "claude-typing", reason: "there is text in Claude Code's input box", input: box.text };
   if (!CLAUDE_UI.test(text)) return { cls: "unknown", reason: "an input box is visible but Claude Code's status line is not" };
   return { cls: "claude-idle", reason: "Claude Code is ready for input", input: "" };

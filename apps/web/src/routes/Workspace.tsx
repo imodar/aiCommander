@@ -837,7 +837,17 @@ function AccountLine({ s, projectId, onChanged }: { s: LiveSession; projectId: s
   const [error, setError] = useState<string | null>(null);
   const [op, setOp] = useState<SwitchOperation | null>(null);
   const [interrupt, setInterrupt] = useState(false);
+  const [last, setLast] = useState<SwitchOperation | null>(null);
   const current = s.native!.account;
+  // The last switch of this session stays visible (a refusal is not "nothing happened").
+  useEffect(() => {
+    const ac = new AbortController();
+    switchApi.list(projectId, ac.signal).then(
+      (ops) => setLast(ops.filter((o) => o.source === s.source && o.session === s.name).at(-1) ?? null),
+      () => undefined,
+    );
+    return () => ac.abort();
+  }, [projectId, s.source, s.name, op?.step]);
   const fail = (e: unknown) => {
     setBusy(false);
     setError(e instanceof ApiRequestError ? e.message : String(e));
@@ -910,9 +920,9 @@ function AccountLine({ s, projectId, onChanged }: { s: LiveSession; projectId: s
               <span>
                 Move {s.name} to {accountName(pick.config, list)}? Claude Code {s.running ? "starts again" : "starts"} there with the same conversation and the same settings. Commander checks the account first and reports success only after it has verified the result.
               </span>
-              {s.running && s.state !== "idle" && (
+              {s.running && (
                 <label className="flex items-center gap-gutter-xs">
-                  <input type="checkbox" checked={interrupt} onChange={(e) => setInterrupt(e.target.checked)} /> It is busy: interrupt what it is doing (otherwise wait until it is idle)
+                  <input type="checkbox" checked={interrupt} onChange={(e) => setInterrupt(e.target.checked)} /> If it is busy or Commander cannot tell, interrupt it (otherwise the switch waits for a clearly idle session)
                 </label>
               )}
               <span className="flex flex-wrap gap-gutter-xs">
@@ -961,6 +971,11 @@ function AccountLine({ s, projectId, onChanged }: { s: LiveSession; projectId: s
         </div>
       )}
       {note && <span role="status">{note}</span>}
+      {!open && last && (last.step === "refused" || last.step === "failed" || last.step === "interrupted") && (
+        <span className={last.step === "refused" ? "text-on-surface-variant" : "text-error"}>
+          Last switch to {accountName(last.to, list)} {relativeTime(last.finishedAt ?? last.requestedAt)}: {last.step === "refused" ? "refused, nothing changed" : last.step}. {last.failure?.reason}
+        </span>
+      )}
       {error && (
         <span role="alert" className="text-error">
           {error}

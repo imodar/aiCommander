@@ -30,6 +30,32 @@ describe("pane classifier on real Claude Code 2.1.334 screens", () => {
     const lines = [...fixture("claude-idle"), "user@lane1:/srv/app$ "];
     expect(classifyPane({ command: "bash", lines }).cls).toBe("shell");
   });
+  it("recognises a real named session's input box (claude -n orch: the name sits in the top border)", () => {
+    expect(classifyPane({ command: "claude", lines: fixture("claude-idle-named") }).cls).toBe("claude-idle");
+  });
+
+  it("recognises the input box of a named session (its name in the top border) and the older rounded box", () => {
+    const idle = fixture("claude-idle");
+    const top = idle.findIndex((l) => /^─{8,}/.test(l));
+    const named = [...idle];
+    named[top] = `${"─".repeat(130)} orch ──`;
+    expect(classifyPane({ command: "claude", lines: named }).cls).toBe("claude-idle");
+    const typing = [...named];
+    typing[top + 1] = "❯ half a sentence";
+    expect(classifyPane({ command: "claude", lines: typing })).toMatchObject({ cls: "claude-typing", input: "half a sentence" });
+    const rounded = ["╭──────────────────────────────────────────╮", "│ >                                        │", "╰──────────────────────────────────────────╯", "  ? for shortcuts"];
+    expect(classifyPane({ command: "claude", lines: rounded }).cls).toBe("claude-idle");
+    const roundedTyping = ["╭──────────────────────────────────────────╮", "│ > fix the build                          │", "╰──────────────────────────────────────────╯", "  ? for shortcuts"];
+    expect(classifyPane({ command: "claude", lines: roundedTyping })).toMatchObject({ cls: "claude-typing", input: "fix the build" });
+    // A line of text that merely contains dashes is not a border.
+    expect(classifyPane({ command: "claude", lines: ["Claude Code", "see the notes -- and ── this", "❯ ", "  ? for shortcuts"] }).cls).toBe("unknown");
+  });
+
+  it("an unrecognised screen says what was seen (no content), so the cause can be found", () => {
+    const v = classifyPane({ command: "claude", lines: ["Claude Code", "something new", "  ? for shortcuts"] });
+    expect(v.reason).toMatch(/border lines seen: 0, prompt line seen: no/);
+  });
+
   it("unknown is never idle", () => {
     expect(classifyPane({ command: "claude", lines: null }).cls).toBe("unknown");
     expect(classifyPane({ command: "vim", lines: ["~", "~"] }).cls).toBe("unknown");

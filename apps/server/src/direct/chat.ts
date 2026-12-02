@@ -1,3 +1,4 @@
+import { isRule } from "../comms/pane";
 /*
  * The conversation of a Claude Code session, read from its own screen (tmux scrollback). No model
  * reads or rewrites anything: the owner's lines are the lines after Claude Code's prompt mark, the
@@ -11,8 +12,9 @@ export interface ChatMessage {
   text: string;
 }
 
-const RULE = /^\s*─{8,}\s*$/;
-const PROMPT = /^[>❯]\s?(.*)$/;
+// The input box's border, also with a session name in it or with rounded corners (comms/pane.ts).
+const RULE = { test: isRule };
+const PROMPT = /^(?:│\s*)?[>❯][\s\u00a0]?(.*?)\s*│?$/;
 const BULLET = /^●\s?(.*)$/;
 const OUTPUT = /^\s*⎿\s*(.*)$/;
 const TOOL = /^[A-Z][A-Za-z0-9_.:-]*(?:\(.*\)?)?\s*(?:…)?$/;
