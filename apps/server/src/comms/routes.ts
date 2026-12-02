@@ -48,7 +48,7 @@ export function registerComms(app: FastifyInstance, ctx: AppContext, deps: { dis
     const m = deps.dispatcher.get((req.params as { id: string }).id);
     if (!m) throw new HttpError(404, "not_found", "no such message");
     const replies = m.replies.map((r) => deps.dispatcher.get(r)).filter((x) => x !== null).map((r) => ({ ...deps.dispatcher.view(r), text: r.text }));
-    return { message: { ...deps.dispatcher.view(m), text: m.text }, replies };
+    return { message: { ...deps.dispatcher.view(m), text: m.text }, replies, timeline: deps.dispatcher.timeline(m.id) ?? [] };
   });
 
   /** The owner sends a message to an existing session. It is the owner's own instruction (authority from the login). */

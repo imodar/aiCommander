@@ -157,7 +157,7 @@ export function mcpServices(ctx: AppContext, opts: McpServiceOptions): Commander
       const replies = m.replies.map((r) => d.get(r)).filter((x) => x !== null).map((r) => ({ id: r.id, from: r.from.name, at: r.submittedAt, text: r.text }));
       const v = d.view(m);
       return {
-        data: { ...v, text: m.text, replies },
+        data: { ...v, text: m.text, replies, timeline: d.timeline(m.id) ?? [] },
         sources: [{ source: "commander:message-journal", observedAt: now(), confidence: "verified" }],
         unknowns: v.status === "uncertain" ? ["the outcome of the last wake is not known; Commander reconciles it against the receiver's screen before typing anything again"] : [],
       } satisfies Evidence<unknown>;

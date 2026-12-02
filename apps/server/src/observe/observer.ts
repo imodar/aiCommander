@@ -73,6 +73,8 @@ export interface WorkerRow {
   channel: "connected" | "not connected" | null;
   /** Can it read its inbox (verified / unverified / broken / not_connected), from evidence. */
   communication: CommHealth | null;
+  /** Its messages, from the journal: last read, read latency, read requests not started, actions in flight. */
+  messaging: MessagingStats | null;
   evidence: WorkerEvidence[];
 }
 
@@ -82,6 +84,72 @@ export interface AgentDefinition {
   path: string;
   description: string;
   declaredModel: string | null;
+}
+
+export interface MessagingStats {
+  /** Its own last read (check_inbox) of a message. */
+  lastAckAt: string | null;
+  /** Median and slowest time from stored to its read, over its messages still in the journal. */
+  readLatencyP50Ms: number | null;
+  readLatencyMaxMs: number | null;
+  /** Requests it read but did not accept, start or decline yet. */
+  readNotStarted: number;
+  /** Requests accepted, in progress or blocked. */
+  actionsInFlight: number;
+  /** Notices given through its hooks (no typing) and typed wakes, over its unread messages. */
+  notices: number;
+  wakes: number;
+}
+
+/** What a GLM lane can do now and why capacity is idle (from its own files: inferred, not reported by it). */
+export function glmCapacity(lane: LaneView, tlActivityAt: string | null, now: number) {
+  const result = (r: LaneView["rounds"][number]) => /\bresult=(\S+)/.exec(r.outcome ?? "")?.[1] ?? null;
+  const day = now - 86_400_000;
+  const hour = now - 3_600_000;
+  const working = lane.rounds.filter((r) => r.state === "working");
+  const queued = lane.rounds.filter((r) => r.state === "queued");
+  const answered = lane.rounds.filter((r) => r.state === "answered" && r.outcomeAt);
+  const lanes = lane.parallel;
+  const idle = lanes !== null ? Math.max(0, lanes - working.length) : null;
+  const reasons: string[] = [];
+  if (idle) {
+    if (lane.paused) reasons.push(`paused: ${lane.paused}`);
+    if (lane.alive === false) reasons.push("its heartbeat is lost (the lane service may not run)");
+    if (lane.dailyCap !== null && lane.startedToday >= lane.dailyCap) reasons.push(`daily cap reached (${lane.startedToday}/${lane.dailyCap})`);
+    if (!queued.length && !reasons.length) reasons.push("no request waits for it (nothing was sent to the lane)");
+    if (queued.length && !reasons.length) reasons.push(`${queued.length} request(s) wait but are not started yet`);
+  }
+  return {
+    lanes,
+    active: working.length,
+    idle,
+    running: working.map((r) => ({ id: r.id, role: r.role, branch: r.branch, startedAt: r.startedAt })),
+    queued: queued.map((r) => ({ id: r.id, requestedAt: r.requestedAt })),
+    completedToday: answered.filter((r) => Date.parse(r.outcomeAt!) >= day && result(r) === "done").length,
+    failedToday: answered.filter((r) => Date.parse(r.outcomeAt!) >= day && result(r) !== null && result(r) !== "done").length,
+    // An answered round newer than the Team Lead's last observed activity: its result waits to be picked up.
+    awaitingReview: answered.filter((r) => tlActivityAt === null || r.outcomeAt! > tlActivityAt).map((r) => ({ id: r.id, result: result(r), at: r.outcomeAt })),
+    throughput: { lastHour: answered.filter((r) => Date.parse(r.outcomeAt!) >= hour).length, last24h: answered.filter((r) => Date.parse(r.outcomeAt!) >= day).length },
+    idleReasons: reasons,
+    startedToday: lane.startedToday,
+    dailyCap: lane.dailyCap,
+  };
+}
+
+export function messagingStats(agentId: string, messages: MessageView[]): MessagingStats {
+  const to = messages.filter((m) => m.to.agentId === agentId);
+  const read = to.filter((m) => m.receivedAt);
+  const lat = percentiles(read.map((m) => Date.parse(m.receivedAt!) - Date.parse(m.submittedAt)));
+  const unread = to.filter((m) => !m.receivedAt && !isClosed(m));
+  return {
+    lastAckAt: read.map((m) => m.receivedAt!).sort().at(-1) ?? null,
+    readLatencyP50Ms: lat.p50Ms,
+    readLatencyMaxMs: lat.maxMs,
+    readNotStarted: to.filter((m) => m.kind === "request" && m.receivedAt && !m.actionState && !isClosed(m)).length,
+    actionsInFlight: to.filter((m) => m.kind === "request" && (m.actionState === "accepted" || m.actionState === "in_progress" || m.actionState === "blocked")).length,
+    notices: unread.reduce((n, m) => n + (m.notices ?? 0), 0),
+    wakes: unread.reduce((n, m) => n + m.wakes, 0),
+  };
 }
 
 interface Track {
@@ -129,6 +197,9 @@ export interface ObserverDeps {
   /** Owner notification for an incident (at most once per unchanged incident state; decided by the book). */
   notifyOwner: (projectId: string | null, incident: Incident) => void;
   thresholds?: Thresholds;
+  /** The owner's thresholds for a project, and for messages to one of its agents (observe/thresholds.ts). */
+  thresholdsFor?: (projectId: string) => Thresholds;
+  agentThresholds?: (projectId: string, name: string) => Thresholds;
   /** Loop interval: also what "live" / "fresh" / "stale" mean for its observations. */
   intervalMs: number;
   /** How often GitHub is asked for open PRs per project (default 10 min; 0 = never). */
@@ -315,6 +386,7 @@ export class Observer {
         unread: w.unread,
         openRequests: w.openRequests,
         ...(inboxBlock !== undefined ? { inboxBlock } : {}),
+        ...(ident && comms?.health ? { communication: comms.health(ident) } : {}),
       });
       const startedAt = latest(s.createdAt, s.native?.startedAt);
       const activity = latest(iso(tr.activityAt), w.activity);
@@ -347,6 +419,7 @@ export class Observer {
         openRequests: ident ? w.openRequests : null,
         channel: ident?.channelMemberId ? "connected" : "not connected",
         communication: ident ? (comms?.health?.(ident) ?? null) : null,
+        messaging: ident ? messagingStats(ident.agentId, messages) : null,
         evidence: [
           { field: "state", source: paneSource, observedAt: paneAt, confidence: conf },
           { field: "startedAt", source: "tmux session creation time / Commander's last start", observedAt: at, confidence: "verified" },
@@ -410,6 +483,7 @@ export class Observer {
         openRequests: w.openRequests,
         channel: a.channelMemberId ? "connected" : "not connected",
         communication: comms?.health?.(a) ?? null,
+        messaging: messagingStats(a.agentId, messages),
         evidence: [{ field: "state", source: readable ? "tmux session list" : "session source", observedAt: at, confidence: readable ? "verified" : "inferred" }],
       });
     }
@@ -444,6 +518,7 @@ export class Observer {
         openRequests: null,
         channel: null,
         communication: null,
+        messaging: null,
         evidence: [{ field: "lastHeartbeatAt", source: lane.evidence.heartbeat, observedAt: lane.observedAt, confidence: "inferred" }],
       });
       for (const r of lane.rounds.filter((x) => x.state === "working")) {
@@ -475,6 +550,7 @@ export class Observer {
           openRequests: null,
           channel: null,
         communication: null,
+        messaging: null,
           evidence: [
             { field: "startedAt", source: "creation time of the round's clone", observedAt: lane.observedAt, confidence: "inferred" },
             { field: "lastProgressAt", source: "the clone's last commit or file change", observedAt: lane.observedAt, confidence: "inferred" },
@@ -550,12 +626,13 @@ export class Observer {
       lane: snap.lane,
       tlActivityAt: snap.tlActivityAt,
       github: snap.github ? { observedAt: snap.github.observedAt, pulls: snap.github.pulls.length } : null,
+      ...(this.deps.agentThresholds ? { agentThresholds: (name: string) => this.deps.agentThresholds!(pid, name) } : {}),
     };
   }
 
   /** Runs the rules on a snapshot and takes the allowed actions (the loop only; a GET never acts). */
   async evaluate(pid: string, snap: Snapshot): Promise<Incident[]> {
-    const results = evaluateProject(this.input(pid, snap), this.t);
+    const results = evaluateProject(this.input(pid, snap), this.deps.thresholdsFor?.(pid) ?? this.t);
     this.coverage.set(pid, { at: iso(this.now())!, rules: coverageOf(results) });
     const comms = this.deps.comms();
     return this.deps.book.step(pid, results, {
@@ -716,6 +793,7 @@ export class Observer {
             queueWait: percentiles(lane.rounds.filter((r) => r.requestedAt && r.startedAt).map((r) => Date.parse(r.startedAt!) - Date.parse(r.requestedAt!))),
             roundTime: percentiles(lane.rounds.filter((r) => r.startedAt && r.outcomeAt).map((r) => Date.parse(r.outcomeAt!) - Date.parse(r.startedAt!))),
             queuedNow: lane.rounds.filter((r) => r.state === "queued").length,
+            capacity: glmCapacity(lane, snap?.tlActivityAt ?? null, this.now()),
           }
         : null,
       reviewWait: null,

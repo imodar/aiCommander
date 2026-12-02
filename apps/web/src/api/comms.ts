@@ -135,7 +135,8 @@ export function newKey(prefix: string): string {
 export const commsApi = {
   messages: (projectId: string, signal?: AbortSignal) =>
     request<{ messages: CommsMessage[]; control: ControlEntry }>(`/api/comms/projects/${seg(projectId)}/messages`, signal ? { signal } : {}).then((r) => r.data),
-  message: (id: string) => request<{ message: CommsMessage & { text: string }; replies: Array<CommsMessage & { text: string }> }>(`/api/comms/messages/${seg(id)}`).then((r) => r.data),
+  message: (id: string) =>
+    request<{ message: CommsMessage & { text: string }; replies: Array<CommsMessage & { text: string }>; timeline?: Array<{ at: string; step: string; detail: string }> }>(`/api/comms/messages/${seg(id)}`).then((r) => r.data),
   cancel: (id: string, reason?: string) => request<{ message: CommsMessage }>(`/api/comms/messages/${seg(id)}/cancel`, { method: "POST", body: reason ? { reason } : {} }).then((r) => r.data.message),
   send: (projectId: string, body: { to: string; text: string; action?: string; idempotencyKey: string; priority?: Priority }) =>
     request<{ message: CommsMessage; duplicate: boolean }>(`/api/comms/projects/${seg(projectId)}/messages`, { method: "POST", body }).then((r) => r.data),
