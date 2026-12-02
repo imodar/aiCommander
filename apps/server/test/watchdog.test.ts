@@ -59,6 +59,24 @@ describe("watchdog rules for communication and execution", () => {
     expect(ruleActionStalled(input({ now: T0 + 70 * 60_000, messages: [running] }), DEFAULT_THRESHOLDS).findings).toHaveLength(1);
   });
 
+  it("both close once the condition is gone: the urgent message is read, the stalled request is reported or withdrawn", () => {
+    const read = msg({ priority: "high", status: "received", receivedAt: iso(T0 + 90_000) });
+    const u = ruleUrgentUnread(input({ now: T0 + 5 * 3_600_000, messages: [read] }), DEFAULT_THRESHOLDS);
+    expect(u.findings).toEqual([]);
+    expect(u.clear.map((c) => c.subject)).toEqual([`message:${read.id}`]);
+    const held = msg({ priority: "high", waitReason: "the project is under FREEZE" });
+    expect(ruleUrgentUnread(input({ now: T0 + 70_000, messages: [held] }), DEFAULT_THRESHOLDS).clear).toHaveLength(1);
+    // Still unread: neither a finding before its target nor a clear.
+    expect(ruleUrgentUnread(input({ now: T0 + 50_000, messages: [msg({ priority: "high" })] }), DEFAULT_THRESHOLDS).clear).toEqual([]);
+    for (const actionState of ["blocked", "done", "declined"] as const) {
+      const r = ruleActionStalled(input({ now: T0 + 5 * 3_600_000, messages: [msg({ status: "received", actionState, actionAt: iso(T0), acks: { transport: iso(T0), agent: iso(T0), execution: iso(T0), completion: null } })] }), DEFAULT_THRESHOLDS);
+      expect(r.findings).toEqual([]);
+      expect(r.clear).toHaveLength(1);
+    }
+    const fresh = msg({ status: "received", actionState: "in_progress", actionAt: iso(T0 + 69 * 60_000), acks: { transport: iso(T0), agent: iso(T0), execution: iso(T0), completion: null } });
+    expect(ruleActionStalled(input({ now: T0 + 70 * 60_000, messages: [fresh] }), DEFAULT_THRESHOLDS).clear).toHaveLength(1);
+  });
+
   it("an agent that cannot read its inbox while messages wait is the owner's; a hidden-tools case has its own incident", () => {
     const broken = { state: "broken" as const, reason: "woken 3 times, never read", runtimeStartedAt: iso(T0), lastCallAt: null, unread: 2, oldestUnreadAt: iso(T0) };
     expect(ruleCommunicationBroken(input({ agents: [obs({ communication: broken })] })).findings[0]).toMatchObject({ subject: "agent:ag_tl", title: "tl cannot read its inbox (2 waiting)", responsibleActor: "owner" });

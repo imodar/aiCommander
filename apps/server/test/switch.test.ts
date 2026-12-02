@@ -8,7 +8,7 @@ import { Dispatcher } from "../src/comms/dispatcher";
 import { type AgentIdentity, AgentRegistry } from "../src/comms/identity";
 import { CommsJournal } from "../src/comms/journal";
 import { SwitchEngine, type SwitchRuntime } from "../src/direct/switch";
-import { type LaunchFlag, parseLaunchArgv, runCommand } from "../src/direct/tmux";
+import { type LaunchFlag, nativeHooksSettings, parseLaunchArgv, runCommand } from "../src/direct/tmux";
 
 /*
  * The switch operation against a simulated runtime (no tmux, no Claude Code): every step's evidence
@@ -446,6 +446,13 @@ describe("launch settings carried over by a switch", () => {
     expect(parseLaunchArgv(["claude", "--agent=team-lead"])).toEqual({ flags: [["--agent", "team-lead"]] });
     expect(parseLaunchArgv(["claude", "--agent", "../x"])).toEqual({ unknown: ["--agent (value not allowed)"] });
     expect(parseLaunchArgv(["claude", "--append-system-prompt", "secret text", "--settings={\"k\":\"v\"}"])).toEqual({ unknown: ["--append-system-prompt", "--settings"] });
+    // A session Commander started with its hooks: its own --settings is not carried (the start adds it again when the
+    // hooks are on); a changed or foreign one is still refused.
+    const own = nativeHooksSettings("https://ai.example/agent-channel/hooks");
+    expect(parseLaunchArgv(["claude", "--resume", "0f0f0f0f-1111-2222-3333-444444444444", "--agent", "team-lead", "--settings", own])).toEqual({ flags: [["--agent", "team-lead"]] });
+    expect(parseLaunchArgv(["claude", "--agent", "team-lead", `--settings=${own}`])).toEqual({ flags: [["--agent", "team-lead"]] });
+    expect(parseLaunchArgv(["claude", "--settings", own.replace('"timeout":10', '"timeout":10,"x":1')])).toEqual({ unknown: ["--settings"] });
+    expect(parseLaunchArgv(["claude", "--settings", own.replaceAll("https://ai.example/", "https://evil.example/").replace("agent-channel/hooks", "x")])).toEqual({ unknown: ["--settings"] });
     const line = runCommand({ id: ID, config: ".claude-second" }, ".claude", [["--agent", "team-lead"], ["--name", "team lead"]]);
     expect(line).toMatch(/claude --resume [0-9a-f-]{36} --agent 'team-lead' --name 'team lead'$/);
   });
