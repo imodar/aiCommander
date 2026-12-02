@@ -263,7 +263,19 @@ export class SwitchEngine {
     return this.get(id);
   }
 
-  private pane = async (op: SwitchOp): Promise<PaneVerdict> => classifyPane(await this.deps.runtime.pane(op.projectId, op.source, op.session).catch(() => ({ command: "", lines: null })));
+  /**
+   * What the session's terminal shows. An unrecognised screen is read again a few times first: Claude
+   * Code briefly covers its input box (a notice, a redraw), and one reading should not decide.
+   */
+  private pane = async (op: SwitchOp): Promise<PaneVerdict> => {
+    let v: PaneVerdict = { cls: "unknown", reason: "not read" };
+    for (let i = 0; i < 4; i++) {
+      v = classifyPane(await this.deps.runtime.pane(op.projectId, op.source, op.session).catch(() => ({ command: "", lines: null })));
+      if (v.cls !== "unknown") return v;
+      if (i < 3) await this.sleep(1200);
+    }
+    return v;
+  };
 
   private async forward(op: SwitchOp): Promise<void> {
     const rt = this.deps.runtime;

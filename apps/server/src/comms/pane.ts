@@ -78,11 +78,56 @@ function inputBox(lines: string[]): { found: boolean; text: string } {
   return { found: false, text: "" };
 }
 
+/**
+ * Some tmux versions print a pane's text for a client they do not take for UTF-8 (docker exec passes no
+ * locale, and some versions ignore -u for printed output) with every non-ASCII character replaced by "_":
+ * the input box then arrives as "_____ orch _" / "_ " / "_____". Only when the whole screen has no
+ * non-ASCII character at all (the sign of that replacement) are such lines read back as the box they were.
+ */
+export function restoreSanitized(lines: string[]): { lines: string[]; sanitized: boolean } {
+  if (lines.some((l) => /[^\x00-\x7f]/.test(l))) return { lines, sanitized: false };
+  const under = (l: string) => {
+    const t = l.trim();
+    const n = (t.match(/_/g) ?? []).length;
+    return t.length >= 8 && n >= 8 && n / t.replace(/\s/g, "").length >= 0.6 && t.startsWith("_") && t.endsWith("_");
+  };
+  if (!lines.some(under)) return { lines, sanitized: false };
+  const out = lines.map((l) => (under(l) ? l.replace(/_/g, "─") : l));
+  // The prompt mark is the first character of the line right after a border; Claude Code follows it with
+  // a no-break space, which arrives as a second "_".
+  for (let i = 1; i < out.length; i++) {
+    const m = /^(\s*)_(?:_ ?| |$)(.*)$/.exec(out[i]!);
+    if (isRule(out[i - 1]!) && m) out[i] = `${m[1]}❯ ${m[2]}`;
+  }
+  return { lines: out, sanitized: true };
+}
+
+/**
+ * The shape of the last lines of a screen, without its text: box-drawing and symbol characters kept,
+ * runs of letters as "a", of digits as "9", long runs compressed. Enough to see why a screen was not
+ * recognised (where the borders and the prompt mark are), with nothing of what was written there.
+ */
+export function screenShape(lines: string[], keep = 6): string {
+  const nonBlank = lines.filter((l) => l.trim());
+  return nonBlank
+    .slice(-keep)
+    .map((l) =>
+      l
+        .trim()
+        .replace(/\p{L}+/gu, "a")
+        .replace(/\p{N}+/gu, "9")
+        .replace(/(.)\1{4,}/gu, (m, c: string) => `${c}×${m.length}`)
+        .slice(0, 80),
+    )
+    .join(" | ");
+}
+
 export function classifyPane(o: PaneObservation): PaneVerdict {
   if (o.dead) return { cls: "dead", reason: "the session's process has ended" };
   const cmd = (o.command || "").trim().toLowerCase();
   if (o.lines === null) return { cls: "unknown", reason: "the session's screen could not be read" };
-  const lines = o.lines.map((l) => l.replace(/\r/g, ""));
+  const restored = restoreSanitized(o.lines.map((l) => l.replace(/\r/g, "")));
+  const lines = restored.lines;
   while (lines.length && !lines[lines.length - 1]!.trim()) lines.pop();
   const tail = lines.slice(-40);
   const text = tail.join("\n");
@@ -97,7 +142,9 @@ export function classifyPane(o: PaneObservation): PaneVerdict {
     // What was seen, without screen content: enough to tell a layout Commander does not know from a busy screen.
     const borders = tail.filter((l) => RULE.test(l)).length;
     const prompt = tail.some((l) => PROMPT.test(l.replace(/\u00a0/g, " ")) && /^\s*(?:│\s*)?[❯>]/.test(l));
-    return { cls: "unknown", reason: `Claude Code's input box is not visible (border lines seen: ${borders}, prompt line seen: ${prompt ? "yes" : "no"})` };
+    const ascii = !tail.some((l) => /[^\x00-\x7f]/.test(l));
+    const nonBlank = tail.filter((l) => l.trim()).length;
+    return { cls: "unknown", reason: `Claude Code's input box is not visible (border lines seen: ${borders}, prompt line seen: ${prompt ? "yes" : "no"}, lines read: ${nonBlank}, ${ascii ? "plain ASCII only" : "with UTF-8"}${restored.sanitized ? ", symbols arrived as _" : ""}, command: ${cmd || "?"}; last lines' shape: ${screenShape(tail) || "(none)"})` };
   }
   if (box.text) return { cls: "claude-typing", reason: "there is text in Claude Code's input box", input: box.text };
   if (!CLAUDE_UI.test(text)) return { cls: "unknown", reason: "an input box is visible but Claude Code's status line is not" };
