@@ -7,9 +7,10 @@ import { readProjectEvents, summarize } from "./events";
 
 /*
  * Analytics and live activity, computed on request from the event logs.
- * Only what the events actually record is counted. Runtime concurrency and
- * wait times need runtime status reporting, which nothing emits yet, so they
- * are listed as not observable instead of being estimated.
+ * Only what the events actually record is counted. The observer (observe/)
+ * shows what runs now and measures the waits it can see (message delivery,
+ * incident recovery, sampled CI, GLM queue); everything else is listed as
+ * not observable instead of being estimated.
  */
 
 const DAY = 86_400_000;
@@ -94,9 +95,11 @@ export async function projectAnalytics(store: CommanderStore, pid: ProjectId, da
     actors: [...actors.values()].sort((x, y) => y.events - x.events).slice(0, 20),
     operationDurations: { count: durations.length, p50Ms: percentile(durations, 50), p90Ms: percentile(durations, 90), maxMs: durations.length ? durations[durations.length - 1]! : null },
     busiestHourUtc: maxHour > 0 ? hours.indexOf(maxHour) : null,
+    // What runs now and the measurable waits come from the observer (observe/), not from these event logs.
     notObservable: [
-      "Concurrent execution intervals (no runtime reports start/stop yet)",
-      "Wait time for review, CI, approval and capacity",
+      "Concurrent execution history: the observer shows which agents run now (Observe: agents), but keeps no samples, so past concurrency is not counted",
+      "Review wait and gate wait: PR reviews, branch protection and required checks are not read",
+      "Approval and capacity wait: not recorded (message delivery latency, incident recovery time, sampled CI wait and GLM queue wait are in Observe: metrics)",
       "Verified outcomes and rework (needs linked task, review and CI evidence)",
       "Token usage and cost per provider",
     ],

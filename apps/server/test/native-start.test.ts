@@ -116,7 +116,7 @@ describe.skipIf(!hasTmux)("native sessions: start and restart from the project s
     await writeFile(path.join(home, ".claude", "projects", "-app", `${ID}.jsonl`), '{"type":"user"}\n');
     await writeFile(
       path.join(home, ".local", "bin", "claude"),
-      `#!/bin/sh\nc="\${CLAUDE_CONFIG_DIR:-$HOME/.claude}"\n[ "$1" = mcp ] && { echo "$c|$*" >> "$HOME/calls"; exit 0; }\nmkdir -p "$c/sessions"\nprintf '{"pid":%s,"sessionId":"${ID}"}' $$ > "$c/sessions/$$.json"\necho "Claude Code ARGS[$*] CFG[$c]"\nwhile IFS= read -r l; do echo "got[$l]"; done\n`,
+      `#!/bin/sh\nc="\${CLAUDE_CONFIG_DIR:-$HOME/.claude}"\n[ "$1" = mcp ] && { echo "$c|$*" >> "$HOME/calls"; exit 0; }\n[ "$1" = auth ] && { echo '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty"}'; exit 0; }\nmkdir -p "$c/sessions"\nprintf '{"pid":%s,"sessionId":"${ID}"}' $$ > "$c/sessions/$$.json"\necho "Claude Code ARGS[$*] CFG[$c]"\nwhile IFS= read -r l; do echo "got[$l]"; done\n`,
     );
     await chmod(path.join(home, ".local", "bin", "claude"), 0o755);
     const lab = `aic-acct-${process.pid}`;
@@ -132,7 +132,12 @@ describe.skipIf(!hasTmux)("native sessions: start and restart from the project s
       type Row = { name: string; running: boolean; native?: { resumes: string; account: string | null }; channel: { state: string } };
       const live = async () => ((await s!.app.inject({ method: "GET", url: `/api/direct/projects/${p.id}/live`, headers: b.headers() })).json() as { sessions: Row[] }).sessions;
       await waitFor(() => pane(lab, "orch"), (x) => /ARGS\[\]/.test(x));
-      const seen = await waitFor(live, (r) => { const o = r.find((x) => x.name === "orch"); return o?.native?.account === ".claude" && o.channel.state === "connected"; });
+      // GET /live only reads; the owner's reconcile connects it to the agent channel.
+      const reconcile = async () => {
+        await s!.app.inject({ method: "POST", url: `/api/direct/projects/${p.id}/channel/reconcile`, headers: b.headers() });
+        return live();
+      };
+      const seen = await waitFor(reconcile, (r) => { const o = r.find((x) => x.name === "orch"); return o?.native?.account === ".claude" && o.channel.state === "connected"; });
       expect(seen.find((x) => x.name === "orch")).toMatchObject({ native: { resumes: "own", account: ".claude" }, channel: { state: "connected" } });
 
       const acc = await s.app.inject({ method: "GET", url: `/api/direct/projects/${p.id}/native/accounts?source=lab`, headers: b.headers() });
@@ -146,18 +151,19 @@ describe.skipIf(!hasTmux)("native sessions: start and restart from the project s
       expect(si.json()).toEqual({ session: "signin-c", config: ".claude-c" });
       expect(await waitFor(() => pane(lab, "signin-c"), (x) => x.includes("CFG["))).toContain(`ARGS[] CFG[${home}/.claude-c]`);
       expect((await s.app.inject({ method: "POST", url: `/api/direct/projects/${p.id}/native/signin`, headers: b.headers(), payload: { source: "lab", account: "../x" } })).statusCode).toBe(400);
-      // Not signed in yet: refused.
-      expect((await s.app.inject({ method: "POST", url: `/api/direct/projects/${p.id}/native/switch`, headers: b.headers(), payload: { source: "lab", session: "orch", account: ".claude-c" } })).statusCode).toBe(409);
-
-      // Move orch to b: its conversation file is copied there, the channel is added there first, then it resumes there.
+      // Moving orch to another account is a recoverable operation now: switch.test.ts (every step and
+      // failure) and switch-tmux.test.ts (end to end through tmux and the fixed lines). Here: this
+      // stand-in is a shell script, not Claude Code's input box, so the switch is refused before anything changes.
       const sw = await s.app.inject({ method: "POST", url: `/api/direct/projects/${p.id}/native/switch`, headers: b.headers(), payload: { source: "lab", session: "orch", account: ".claude-b" } });
-      expect(sw.statusCode).toBe(200);
-      expect(sw.json()).toEqual({ restarted: true, from: ".claude", to: ".claude-b" });
-      expect(await waitFor(() => pane(lab, "orch"), (x) => x.includes(`ARGS[--resume ${ID}] CFG[${home}/.claude-b]`))).toContain(`ARGS[--resume ${ID}] CFG[${home}/.claude-b]`);
-      expect(await readFile(path.join(home, ".claude-b", "projects", "-app", `${ID}.jsonl`), "utf8")).toBe('{"type":"user"}\n');
-      expect(await readFile(path.join(home, "calls"), "utf8")).toMatch(new RegExp(`${home}/\\.claude-b\\|mcp add --scope local --transport http commander http://127\\.0\\.0\\.1:\\d+/agent-channel/mcp`));
-      const after = await waitFor(live, (r) => r.find((x) => x.name === "orch")?.native?.account === ".claude-b");
-      expect(after.find((x) => x.name === "orch")?.native?.account).toBe(".claude-b");
+      expect(sw.statusCode).toBe(202);
+      const opId = (sw.json() as { operation: { id: string } }).operation.id;
+      const op = await waitFor(
+        async () => ((await s!.app.inject({ method: "GET", url: `/api/direct/switch/${opId}`, headers: b.headers() })).json() as { operation: { step: string; failure?: { reason: string } } }).operation,
+        (o) => o.step === "failed" || o.step === "committed",
+      );
+      expect(op.step).toBe("failed");
+      const after = await live();
+      expect(after.find((x) => x.name === "orch")?.native?.account).toBe(".claude");
       expect(after.find((x) => x.name === "signin-c")?.native).toBeUndefined();
     } finally {
       await rm(home, { recursive: true, force: true });

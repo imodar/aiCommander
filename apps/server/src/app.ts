@@ -60,6 +60,10 @@ import { Dispatcher } from "./comms/dispatcher";
 import { ProjectControls } from "./comms/controls";
 import { registerComms } from "./comms/routes";
 import { SwitchEngine } from "./direct/switch";
+import { ChannelReconciler } from "./observe/reconcile";
+import { Observer } from "./observe/observer";
+import { IncidentBook, thresholdsFromEnv } from "./observe/incidents";
+import { registerObserve } from "./observe/routes";
 import { listProjectAgents } from "./agents/project-agents";
 import { mkdir, writeFile } from "node:fs/promises";
 import { cliCommand } from "./runtimes/registry";
@@ -776,7 +780,47 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
       },
     },
   });
-  registerDirect(app, ctx, direct, { channel, channelUrls, autoConnect: process.env.AICOMMANDER_DIRECT_AUTOCONNECT !== "0", switches });
+  // The observer (observe/): watches the agent factory from the server, raises incidents, and runs the
+  // Agent Channel auto-connect that GET /live used to start. AICOMMANDER_OBSERVE_SECONDS=0 turns it off.
+  {
+    const observeSeconds = Number(process.env.AICOMMANDER_OBSERVE_SECONDS ?? 30);
+    const intervalMs = Number.isFinite(observeSeconds) && observeSeconds > 0 ? Math.max(5, observeSeconds) * 1000 : 0;
+    const reconciler = new ChannelReconciler({ ctx, direct, channel, channelUrls, autoConnect: process.env.AICOMMANDER_DIRECT_AUTOCONNECT !== "0", loopActive: () => intervalMs > 0 });
+    registerDirect(app, ctx, direct, { channel, channelUrls, reconciler, switches });
+    const ghMinutes = Number(process.env.AICOMMANDER_OBSERVE_GITHUB_MINUTES ?? 10);
+    const observer = new Observer({
+      store,
+      direct,
+      comms: () => ctx.comms,
+      reconciler,
+      infra: () => ctx.infra,
+      github: async (project) => {
+        const r = await githubBindings.resolve(project);
+        return r ? { repo: r.repo, client: r.client } : null;
+      },
+      definitions: async (pid) => (await listProjectAgents(ctx.brain, deps.runtimeLookup, pid)).view.agents.map((a) => ({ name: a.name, subagent: a.subagent, path: a.path, description: a.description, declaredModel: a.declaredModel })),
+      book: await IncidentBook.load(store.files, {
+        maxAttempts: Number(process.env.AICOMMANDER_OBSERVE_NOTIFY_MAX ?? 3) || 3,
+        cooldownMs: (Number(process.env.AICOMMANDER_OBSERVE_NOTIFY_COOLDOWN_MINUTES ?? 30) || 30) * 60_000,
+        retainMs: (Number(process.env.AICOMMANDER_OBSERVE_RETAIN_DAYS ?? 14) || 14) * 86_400_000,
+      }),
+      paused: () => writePause.paused,
+      // No push channel exists yet: the owner sees it on the next refresh of the project's views.
+      notifyOwner: (pid) => {
+        if (pid) bus.notify(pid as ProjectIdT);
+        else void store.listProjects().then((ps) => ps.forEach((x) => bus.notify(x.id))).catch(() => undefined);
+      },
+      thresholds: thresholdsFromEnv(),
+      intervalMs,
+      githubEveryMs: Number.isFinite(ghMinutes) && ghMinutes >= 0 ? ghMinutes * 60_000 : 600_000,
+    });
+    registerObserve(app, ctx, observer);
+    ctx.incidents = async (pid) => observer.incidentsView(pid);
+    if (intervalMs > 0) {
+      observer.start();
+      app.addHook("onClose", async () => observer.stop());
+    }
+  }
   registerSteering(app, ctx);
   registerWorkspace(app, ctx);
   const discovery = new ProjectDiscovery(workspace, ctx.brain);
