@@ -1,4 +1,4 @@
-import { isRule } from "../comms/pane";
+import { isRule, restoreSanitized } from "../comms/pane";
 /*
  * The conversation of a Claude Code session, read from its own screen (tmux scrollback). No model
  * reads or rewrites anything: the owner's lines are the lines after Claude Code's prompt mark, the
@@ -26,7 +26,7 @@ const GROUP = /^ {2}(?:Ran|Did not run|Read|Edited|Wrote|Searched|Fetched|Listed
 
 /** Messages on a captured Claude Code screen, oldest first. Pure, for tests. */
 export function parseClaudeScreen(raw: string[]): ChatMessage[] {
-  let lines = raw.map((l) => l.replace(/\s+$/, ""));
+  let lines = restoreSanitized(raw.map((l) => l.replace(/\s+$/, ""))).lines;
   // The bottom of the screen is Claude Code's own: the input box (between two rules) or a question
   // (after one rule). The input box is left out; a question is kept, as what the agent asks now.
   let ask: string | null = null;

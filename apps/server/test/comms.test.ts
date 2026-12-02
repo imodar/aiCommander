@@ -51,9 +51,28 @@ describe("pane classifier on real Claude Code 2.1.334 screens", () => {
     expect(classifyPane({ command: "claude", lines: ["Claude Code", "see the notes -- and ── this", "❯ ", "  ? for shortcuts"] }).cls).toBe("unknown");
   });
 
+  it("a screen whose symbols arrived as _ (tmux without UTF-8 for the client) is read back as the box it was", () => {
+    const sanitize = (lines: string[]) => lines.map((l) => l.replace(/[^\x00-\x7f]/g, "_"));
+    const named = fixture("claude-idle-named");
+    expect(classifyPane({ command: "claude", lines: sanitize(named) }).cls).toBe("claude-idle");
+    const box = named.findIndex((l) => l.startsWith("❯"));
+    const typing = [...named];
+    typing[box] = "❯ fix the build";
+    expect(classifyPane({ command: "claude", lines: sanitize(typing) })).toMatchObject({ cls: "claude-typing", input: "fix the build" });
+    typing[box] = "❯\u00a0fix the build"; // Claude Code's no-break space after the mark arrives as a second "_"
+    expect(classifyPane({ command: "claude", lines: sanitize(typing) })).toMatchObject({ cls: "claude-typing", input: "fix the build" });
+    expect(classifyPane({ command: "claude", lines: sanitize(fixture("claude-permission")) }).cls).toBe("claude-permission");
+    expect(classifyPane({ command: "claude", lines: sanitize(fixture("claude-busy")) }).cls).toBe("claude-busy");
+    // With real UTF-8 on screen, underscores stay underscores.
+    expect(classifyPane({ command: "claude", lines: ["Claude Code ✓", "__________", "_ ", "__________", "  ? for shortcuts"] }).cls).toBe("unknown");
+  });
+
   it("an unrecognised screen says what was seen (no content), so the cause can be found", () => {
     const v = classifyPane({ command: "claude", lines: ["Claude Code", "something new", "  ? for shortcuts"] });
-    expect(v.reason).toMatch(/border lines seen: 0, prompt line seen: no/);
+    expect(v.reason).toContain("border lines seen: 0, prompt line seen: no, lines read: 3, plain ASCII only, command: claude; last lines' shape: a a | a a | ? a a)");
+    // The shape keeps symbols and structure, never the words.
+    const shape = classifyPane({ command: "claude", lines: ["secret plan 42", "───────── orch ─", "❯ password123", "─────────"] }).reason;
+    expect(shape).not.toMatch(/secret|plan|password|42|123/);
   });
 
   it("unknown is never idle", () => {
