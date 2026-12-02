@@ -132,7 +132,12 @@ describe.skipIf(!hasTmux)("native sessions: start and restart from the project s
       type Row = { name: string; running: boolean; native?: { resumes: string; account: string | null }; channel: { state: string } };
       const live = async () => ((await s!.app.inject({ method: "GET", url: `/api/direct/projects/${p.id}/live`, headers: b.headers() })).json() as { sessions: Row[] }).sessions;
       await waitFor(() => pane(lab, "orch"), (x) => /ARGS\[\]/.test(x));
-      const seen = await waitFor(live, (r) => { const o = r.find((x) => x.name === "orch"); return o?.native?.account === ".claude" && o.channel.state === "connected"; });
+      // GET /live only reads; the owner's reconcile connects it to the agent channel.
+      const reconcile = async () => {
+        await s!.app.inject({ method: "POST", url: `/api/direct/projects/${p.id}/channel/reconcile`, headers: b.headers() });
+        return live();
+      };
+      const seen = await waitFor(reconcile, (r) => { const o = r.find((x) => x.name === "orch"); return o?.native?.account === ".claude" && o.channel.state === "connected"; });
       expect(seen.find((x) => x.name === "orch")).toMatchObject({ native: { resumes: "own", account: ".claude" }, channel: { state: "connected" } });
 
       const acc = await s.app.inject({ method: "GET", url: `/api/direct/projects/${p.id}/native/accounts?source=lab`, headers: b.headers() });

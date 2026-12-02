@@ -180,6 +180,7 @@ when there is no `python3`). `deploy/account/check.sh` reports both. Optional ov
 | `DELETE /api/direct/attach/:id` | detach (the session keeps running) |
 | `GET /api/direct/projects/:pid/channel` | agent channel members and the URLs a session can use |
 | `POST /api/direct/projects/:pid/channel` | `{source, session, name}` connect an existing session → token (shown once) and commands |
+| `POST /api/direct/projects/:pid/channel/reconcile` | connect every session that can be connected now (and move its auto-memory into Commander) → `{results}` |
 | `DELETE /api/direct/channel/:id` | disconnect (revokes the token) |
 | `POST /agent-channel/mcp` | the MCP endpoint (Streamable HTTP, bearer channel token) |
 
@@ -216,7 +217,10 @@ own tmux server, which runs `claude mcp add --scope local` in the session's fold
 own user, then closes. Nothing is typed into the session; its tools load at its next start. Sessions
 that share a folder share local scope, so only one of them (orch first) is connected there.
 `AICOMMANDER_DIRECT_AUTOCONNECT=0` turns this off. Docker sessions need a public https origin in
-`AICOMMANDER_ALLOWED_ORIGINS`.
+`AICOMMANDER_ALLOWED_ORIGINS`. The connect (and the auto-memory move below) runs in Commander's
+observer loop (every `AICOMMANDER_OBSERVE_SECONDS`, not while AI actions are paused) or when the owner
+calls `POST /api/direct/projects/:pid/channel/reconcile`; `GET .../live` only shows where it stands
+(see "Observation and incidents" in MONITORING.md).
 
 `docker exec` passes no LANG into the container, so Commander runs `tmux -u` there; without it tmux
 printed `_` for the tab separators and no session was ever listed.

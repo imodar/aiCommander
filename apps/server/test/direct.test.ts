@@ -275,8 +275,15 @@ describe.skipIf(!hasTmux)("project screen: live sessions and automatic channel c
 
       expect(orch.claude).toBe(true);
       {
-        // The pane runs "claude": Commander connects it by itself, in a background window of its own tmux server.
+        // The pane runs "claude": the next reconcile connects it, in a background window of its own tmux server.
+        // GET /live only reports that; the observer loop or the owner's reconcile does the work.
         expect(orch.channel.state).toBe("connecting");
+        expect((await get()).sessions.find((x: { name: string }) => x.name === "orch").channel.state).toBe("connecting");
+        expect(execFileSync("tmux", ["-L", sock, "list-windows", "-t", "=orch:", "-F", "#{window_name}"]).toString()).not.toContain("achan");
+        const rec = await s.app.inject({ method: "POST", url: `/api/direct/projects/${p.id}/channel/reconcile`, headers: b.headers() });
+        expect(rec.statusCode).toBe(200);
+        expect(rec.json().results).toEqual([{ source: "lab", session: "orch", step: "connect", outcome: "done" }]);
+        v = await get();
         for (let i = 0; i < 40 && v.sessions.find((x: { name: string }) => x.name === "orch").channel.state !== "connected"; i++) {
           await new Promise((r) => setTimeout(r, 250));
           v = await get();

@@ -97,3 +97,79 @@ Adding a server is kept safe this way:
 - Each add and remove is in the security log (`monitoring.server_added`, `monitoring.server_removed`).
 
 On a remote server, run the bridge listening on its VPN address, for example `BRIDGE_LISTEN=tcp:100.101.1.2:9300` (see `packages/hostbridge/src/main.ts` for the variables), and give it a token file as above.
+
+## Observation and incidents
+
+Commander watches the existing agent factory from the server, independent of any browser
+(`apps/server/src/observe/`). Every `AICOMMANDER_OBSERVE_SECONDS` (default 30, `0` turns it off) it
+reads, for each project that is not archived: the Direct sessions and their last screen lines, the
+dispatcher's queue and its last wake checks, the agent identities, the GLM lane's files, the host
+bridge (when one is configured) and, at most every `AICOMMANDER_OBSERVE_GITHUB_MINUTES` (default 10,
+`0` = never), the project's open PRs and their check runs (only when the project has a GitHub client).
+It only observes and reports: it never schedules product work (the orchestrator, Team Lead and GLM
+lane own dispatch), never types into a session, and the only messages it sends are incident notices.
+
+Every value carries its source and when it was observed. Terminal text and file timestamps (worktree
+creation, `FETCH_HEAD`, `.outcome` files) are `inferred`; anything not observed stays `null` /
+`unknown` and is never shown as idle, healthy or done. Samples are not stored: only the last value and
+a few aggregates per agent live in memory. Container logs stay off.
+
+The same loop runs the Agent Channel auto-connect and the auto-memory move that `GET .../live` used
+to start as a side effect (only with `AICOMMANDER_DIRECT_AUTOCONNECT` on and AI actions not paused).
+`GET .../live` is now read-only; `POST /api/direct/projects/:pid/channel/reconcile` does it on request.
+
+### Endpoints (owner only, read-only)
+
+| Route | |
+|---|---|
+| `GET /api/observe/projects/:pid/agents` | agents that actually run: sessions, GLM rounds at work, the GLM lane service. Name, role (GLM rounds), parent (GLM rounds), runtime, account, where it runs, task/branch/PR/SHA where observable, `startedAt`/`elapsedMs`, `lastHeartbeatAt` (seen present and readable), `lastActivityAt` (screen or messages changed), `lastProgressAt` (an action it reported in progress/done, a GLM commit), current wait reason and who can end it, evidence with source, time and confidence, and the snapshot's freshness. Agent files (`.claude/agents`) are listed apart under `definitions`, never as running |
+| `GET /api/observe/projects/:pid/incidents` | open incidents, recently resolved ones, host incidents, and per rule its coverage (`observed`, `partial: ...` or `not observable: ...`) |
+| `GET /api/observe/projects/:pid/metrics` | message delivery latency (submitted → read by the receiver, → replied) from the journal; recovery time (incident open → resolved, by rule); CI wait of PR heads (sampled); GLM queue wait and round time (file times); everything else listed under `notObservable` |
+
+### Incidents
+
+Deterministic rules, no model call. Each incident has a stable id (hash of rule, project and subject),
+an evidence list (source, observedAt, value, confidence), scope, impact, the responsible actor, the
+only follow-up Commander may take (`none`, `notify_responsible_agent`, `owner_decision`), its attempts,
+`firstSeen` / `lastSeen` / `resolvedAt` and the evidence it was resolved on. An incident is resolved only
+on positive evidence that the condition is gone; one whose subject could not be evaluated stays open
+and, after 3 days unseen, is closed as `unobservable` (outcome unknown, not counted as a recovery).
+
+| Rule | Fires when | Responsible, next action | Threshold |
+|---|---|---|---|
+| `message-queued` | messages to an agent unread longer than the threshold, or woken N times without a read (messages held by the owner's HOLD/STOP/pause are left out) | owner, `owner_decision`; the receiver itself (`none`) when it is only busy | `AICOMMANDER_OBSERVE_QUEUE_MINUTES` 15, `AICOMMANDER_OBSERVE_MAX_WAKES` 3 |
+| `blocked-prompt` | a session shows a permission prompt or dialog continuously longer than the threshold | owner, `owner_decision` | `AICOMMANDER_OBSERVE_PROMPT_MINUTES` 10 |
+| `runtime-down` | a shell runs in the pane or the session is gone, while it has unread messages or open requested actions | owner (restart is owner-authorized), `owner_decision` | `AICOMMANDER_OBSERVE_DOWN_MINUTES` 2 |
+| `glm-idle-with-work` | the GLM lane is alive and not paused, below its daily cap, requests wait in `.doc/requests/code` and no round is at work | `tl`, `notify_responsible_agent` (Commander never starts a round) | `AICOMMANDER_OBSERVE_GLM_IDLE_MINUTES` 20 |
+| `result-waiting` | GLM `.outcome` files newer than tl's last observed activity; a request whose receiver replied but never reported on the action | `tl` / the receiver, `notify_responsible_agent` | `AICOMMANDER_OBSERVE_RESULT_MINUTES` 30 |
+| `lost-heartbeat` | an agent bound as active whose screen cannot be read longer than the threshold while it has open requested actions; the GLM lane's heartbeat lost with rounds at work | owner, `owner_decision` | `AICOMMANDER_OBSERVE_HEARTBEAT_MINUTES` 10 |
+| `host-pressure` | host bridge metrics (not stale): disk or memory used, or load per core, at or over the threshold | owner, `owner_decision` | `AICOMMANDER_OBSERVE_DISK_PERCENT` 90, `..._MEM_PERCENT` 90, `..._LOAD_PER_CORE` 2 |
+| `account-limit` | the screen shows Claude Code's own usage-limit or sign-in error (the line is quoted); a network error, overload or timeout does not count | owner (switching accounts), `owner_decision` | none |
+| `pr-gate-waiting` | never fires yet: see below | | |
+
+Actions: a notice to an agent goes through the shared dispatcher as the service sender
+`commander-observer`, kind `message`, with the idempotency key `obs-<incident>-<episode>-<attempt>`;
+at most `AICOMMANDER_OBSERVE_NOTIFY_MAX` (3) attempts, `AICOMMANDER_OBSERVE_NOTIFY_COOLDOWN_MINUTES`
+(30) apart; once used up, the incident escalates to the owner. A responsible agent that does not exist
+in the project makes it `owner_decision`. Under STOP no agent is notified; under HOLD only the owner;
+while AI actions are paused no agent either (the incident records why). The owner is notified at most
+once per unchanged incident state (a hash of rule, subject, responsible actor, action, escalation,
+suppression and the rule's state). There is no push channel yet: an owner notification marks the
+incident (`ownerNotifiedAt`) and refreshes the project's live views.
+
+Storage: `system/observe/incidents.json` (one writer, keyed mutex). Open incidents are always kept;
+resolved ones for `AICOMMANDER_OBSERVE_RETAIN_DAYS` (14), at most 500; recovery times for the same
+window, at most 2000.
+
+### Not observable yet
+
+- PR gate: Commander reads open PRs and their check runs, not branch protection, required checks or
+  review state, so a PR is never judged ready for its gate (merge eligibility is never inferred from
+  green CI alone). Review wait and gate wait are therefore not measured.
+- Whether the backlog holds eligible work for the GLM lane, or its prerequisites are ready: that is in
+  the orchestrator's plan. Only requests already written to the lane's folder are seen.
+- A Claude Code session's model, branch, PR, task and parent (its folder may be in a container); the
+  subagents a session starts with its own Agent tool.
+- Past concurrency (no samples are kept), approval and capacity waits, tokens and cost.
+- tl's activity is inferred from its screen changing and its own journal events; before the first
+  change is seen it is unknown, and GLM outcomes are then not judged as waiting.
