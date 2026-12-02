@@ -83,7 +83,7 @@ export const directApi = {
     request<ChannelConnect>(`/api/direct/projects/${seg(projectId)}/channel`, { method: "POST", body }).then((r) => r.data),
   disconnect: (id: string) => request<void>(`/api/direct/channel/${seg(id)}`, { method: "DELETE" }),
   startNative: (projectId: string, body: { source: string; session: string }) =>
-    request<{ restarted: boolean; resumes: "own" | "latest" | "new" }>(`/api/direct/projects/${seg(projectId)}/native/start`, { method: "POST", body }).then((r) => r.data),
+    request<{ restarted: boolean; resumes: "own" | "latest" | "new"; launch: string[]; launchKnown: boolean }>(`/api/direct/projects/${seg(projectId)}/native/start`, { method: "POST", body }).then((r) => r.data),
   nativeAccounts: (projectId: string, source: string, fresh = false) =>
     request<{ accounts: NativeAccount[] }>(`/api/direct/projects/${seg(projectId)}/native/accounts?source=${encodeURIComponent(source)}${fresh ? "&fresh=1" : ""}`).then((r) => r.data.accounts),
   nativeSignin: (projectId: string, body: { source: string; account: string }) =>

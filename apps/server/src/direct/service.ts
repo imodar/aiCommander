@@ -45,6 +45,8 @@ import {
   authCommand,
   AUTH_BUFFER,
   type LaunchFlag,
+  parseLaunchArgv,
+  validFlags,
   PARK_COMMAND,
   snapCommand,
   SNAP_BUFFER,
@@ -103,6 +105,8 @@ export const NativeRecord = z.strictObject({
   seenAt: z.string(),
   /** Last started or restarted from Commander. */
   startedAt: z.string().optional(),
+  /** Its Claude Code launch flags as last read from the running process (--agent, --model, ...), carried by Start and Restart. */
+  flags: z.array(z.strictObject({ f: z.string().max(60), v: z.string().max(300).optional() })).max(20).optional(),
 });
 export type NativeRecord = z.infer<typeof NativeRecord>;
 const NativeFile = z.strictObject({ schemaVersion: z.literal(1), sessions: z.array(NativeRecord).max(100) });
@@ -888,7 +892,7 @@ export class DirectService {
    * server, under its name, in its folder, continuing its own conversation where Commander knows it.
    * A running one is restarted in place (tmux respawn-pane: attached terminals stay attached).
    */
-  async startNative(projectId: ProjectId, source: string, name: string): Promise<{ restarted: boolean; resumes: "own" | "latest" | "new" }> {
+  async startNative(projectId: ProjectId, source: string, name: string): Promise<{ restarted: boolean; resumes: "own" | "latest" | "new"; launch: string[]; launchKnown: boolean }> {
     if (this.deps.paused()) throw new HttpError(423, "unavailable", "AI actions are paused (Backup & Recovery). Resume them to start a session.", true);
     const rec = this.natives.find((r) => r.projectId === projectId && r.source === source && r.name === name);
     if (!rec) throw new HttpError(404, "not_found", "Commander has not seen a Claude Code session by that name in this project");
@@ -902,8 +906,26 @@ export class DirectService {
       this.sidLookups.delete(`${projectId}|${source}|${name}`);
       await this.lookupSid(rec).catch(() => {});
     }
+    // Its launch flags (--agent, --model, permission mode, ...) are carried exactly: a restart without them would
+    // run the session as another agent, without its definition's limits. Read from the running process; for a
+    // stopped one, the flags last read. When they cannot be read or carried exactly, nothing is restarted.
+    let flags: LaunchFlag[];
+    if (running) {
+      let snap: Awaited<ReturnType<DirectService["snapshot"]>>;
+      try {
+        snap = await this.snapshot(projectId, source, name);
+      } catch (e) {
+        throw new HttpError(409, "conflict", `${name} was not restarted: its launch settings could not be read (${e instanceof Error ? e.message.slice(0, 160) : "error"}), and a restart without them could drop --agent and its limits`);
+      }
+      if (!snap) throw new HttpError(409, "conflict", `${name} was not restarted: no Claude Code process was identified in its session, so its launch settings are not known`);
+      const parsed = parseLaunchArgv(snap.argv);
+      if ("unknown" in parsed) throw new HttpError(409, "conflict", `${name} was not restarted: its launch settings cannot be carried over exactly (${parsed.unknown.join(", ")}). Restart it in its own terminal.`);
+      flags = parsed.flags;
+      rec.flags = flags.map(([f, v]) => (v === undefined ? { f } : { f, v }));
+    } else flags = (rec.flags ?? []).map((x) => (x.v === undefined ? [x.f] : [x.f, x.v]) as LaunchFlag);
+    if (!validFlags(flags)) throw new HttpError(409, "conflict", `${name} was not started: its remembered launch settings are not ones Commander can pass on`);
     const resumes = this.nativeResumes(rec);
-    const cmd = runCommand(resumes === "own" ? { id: rec.resumeId!, config: rec.config ?? ".claude" } : resumes === "latest" ? "continue" : "new", rec.config ?? ".claude");
+    const cmd = runCommand(resumes === "own" ? { id: rec.resumeId!, config: rec.config ?? ".claude" } : resumes === "latest" ? "continue" : "new", rec.config ?? ".claude", flags);
     const r = await this.run(
       tmuxArgv(src, this.bin, running ? ["respawn-pane", "-k", "-t", `=${name}:`, "-c", rec.path, cmd] : ["new-session", "-d", "-s", name, "-c", rec.path, cmd]),
     );
@@ -912,7 +934,7 @@ export class DirectService {
     rec.startedAt = rec.seenAt;
     rec.idAt = null; // look again once it runs
     await this.saveNatives().catch(() => {});
-    return { restarted: running, resumes };
+    return { restarted: running, resumes, launch: flags.map(([f, v]) => (v === undefined ? f : `${f} ${v}`)), launchKnown: running || rec.flags !== undefined };
   }
 
   /** The remembered session's account folder (".claude" when not known), for the agent channel's connect line. */
@@ -1156,6 +1178,7 @@ export class DirectService {
   async launchNative(projectId: string, source: string, name: string, id: string, config: string, flags: LaunchFlag[]): Promise<void> {
     const { rec, src } = this.nativeSource(projectId, source, name);
     const cmd = runCommand({ id, config }, config, flags);
+    rec.flags = flags.map(([f, v]) => (v === undefined ? { f } : { f, v }));
     const list = await this.tmuxSessions(src);
     const running = "sessions" in list && list.sessions.some((t) => t.name === name);
     const r = await this.run(tmuxArgv(src, this.bin, running ? ["respawn-pane", "-k", "-t", `=${name}:`, "-c", rec.path, cmd] : ["new-session", "-d", "-s", name, "-c", rec.path, cmd]));
