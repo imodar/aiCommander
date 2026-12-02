@@ -114,6 +114,8 @@ LAUNCH_FLAGS = {
     "--disallowed-tools": TOOLS,
     "--add-dir": r"^/[A-Za-z0-9._/@+-]{0,500}$",
     "--dangerously-skip-permissions": None,
+    "--agent": r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$",
+    "--name": r"^[A-Za-z0-9][A-Za-z0-9._ -]{0,63}$",
 }
 
 
