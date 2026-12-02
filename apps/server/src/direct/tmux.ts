@@ -217,7 +217,13 @@ export const LAUNCH_FLAGS: Record<string, RegExp | null> = {
   "--disallowed-tools": TOOLS,
   "--add-dir": /^\/[A-Za-z0-9._/@+-]{0,500}$/,
   "--dangerously-skip-permissions": null,
+  /** The agent definition the session runs as (.claude/agents/<name>.md), for example tl's "team-lead". */
+  "--agent": /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/,
+  /** The session's display name (shown in its input box border). "-n" is read as this. */
+  "--name": /^[A-Za-z0-9][A-Za-z0-9._ -]{0,63}$/,
 };
+/** Short forms read as their long flag (the relaunch line always uses the long one). */
+const SHORT_FLAGS: Record<string, string> = { "-n": "--name" };
 export type LaunchFlag = [flag: string, value?: string];
 
 export function validFlags(flags: LaunchFlag[]): boolean {
@@ -239,13 +245,15 @@ export function parseLaunchArgv(argv: string[]): { flags: LaunchFlag[] } | { unk
     let v: string | undefined;
     const eq = /^(--[A-Za-z-]+)=(.*)$/.exec(a);
     if (eq) [a, v] = [eq[1]!, eq[2]!];
+    a = SHORT_FLAGS[a] ?? a;
     if (a === "--resume" || a === "-r" || a === "--session-id") {
       if (v === undefined && argv[i + 1] && !argv[i + 1]!.startsWith("-")) i++;
       continue;
     }
     if (a === "--continue" || a === "-c") continue;
     if (!(a in LAUNCH_FLAGS)) {
-      unknown.push(a.slice(0, 40));
+      // Only flag names are reported: a value (a prompt, a JSON setting, a key) never goes into a reason.
+      if (a.startsWith("-")) unknown.push(a.replace(/=.*$/, "").slice(0, 40));
       continue;
     }
     if (LAUNCH_FLAGS[a] === null) out.push([a]);

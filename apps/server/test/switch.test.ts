@@ -8,7 +8,7 @@ import { Dispatcher } from "../src/comms/dispatcher";
 import { type AgentIdentity, AgentRegistry } from "../src/comms/identity";
 import { CommsJournal } from "../src/comms/journal";
 import { SwitchEngine, type SwitchRuntime } from "../src/direct/switch";
-import type { LaunchFlag } from "../src/direct/tmux";
+import { type LaunchFlag, parseLaunchArgv, runCommand } from "../src/direct/tmux";
 
 /*
  * The switch operation against a simulated runtime (no tmux, no Claude Code): every step's evidence
@@ -269,5 +269,16 @@ describe("account switch: recoverable operation (simulated runtime)", () => {
     expect(rt.calls).toContain("reinstall .claude");
     expect(rt.proc).toMatchObject({ config: ".claude", sessionId: ID });
     expect(agents.get(a.agentId)!.binding).toMatchObject({ state: "active", account: ".claude" });
+  });
+});
+
+describe("launch settings carried over by a switch", () => {
+  it("keeps tl's agent definition and a session name; refuses what it does not know", () => {
+    expect(parseLaunchArgv(["claude", "--agent", "team-lead", "-n", "tl", "--model", "opus"])).toEqual({ flags: [["--agent", "team-lead"], ["--name", "tl"], ["--model", "opus"]] });
+    expect(parseLaunchArgv(["claude", "--agent=team-lead"])).toEqual({ flags: [["--agent", "team-lead"]] });
+    expect(parseLaunchArgv(["claude", "--agent", "../x"])).toEqual({ unknown: ["--agent (value not allowed)"] });
+    expect(parseLaunchArgv(["claude", "--append-system-prompt", "secret text", "--settings={\"k\":\"v\"}"])).toEqual({ unknown: ["--append-system-prompt", "--settings"] });
+    const line = runCommand({ id: ID, config: ".claude-second" }, ".claude", [["--agent", "team-lead"], ["--name", "team lead"]]);
+    expect(line).toMatch(/claude --resume [0-9a-f-]{36} --agent 'team-lead' --name 'team lead'$/);
   });
 });
