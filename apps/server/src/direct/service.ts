@@ -34,6 +34,10 @@ import {
   sudoersFor,
   helperSetupFor,
   aliveCommand,
+  type AccountProcess,
+  parseProcs,
+  PROCS_BUFFER,
+  PROCS_COMMAND,
   authCommand,
   AUTH_BUFFER,
   type LaunchFlag,
@@ -1094,6 +1098,26 @@ export class DirectService {
     const r = await this.hidden(src, { window: "achan-alive", target, cmd: aliveCommand(pid), option: "@achan-alive", global: true, timeoutMs: 10_000 });
     if (r.code !== "0" && r.code !== "1") throw new HttpError(502, "unavailable", "could not check the old process");
     return r.code === "1";
+  }
+
+  /**
+   * Every Claude Code process of the source's user, with the account folder it runs under, read from
+   * Claude Code's own process registry (PROCS_COMMAND). Read-only; includes processes Commander does not
+   * manage (another tmux window, no tmux at all), so the owner sees everything that uses an account.
+   */
+  async accountProcesses(projectId: ProjectId, source: string): Promise<AccountProcess[]> {
+    if (source === COMMANDER_SOURCE_ID || !this.hasSource(source, projectId)) throw new HttpError(404, "not_found", "no such session source in this project");
+    const src = this.sourceById(source)!;
+    const list = await this.tmuxSessions(src);
+    const anchor = "sessions" in list ? list.sessions[0]?.name : undefined;
+    if (!anchor) return [];
+    try {
+      const r = await this.hidden(src, { window: "achan-procs", target: anchor, cmd: PROCS_COMMAND, option: "@achan-procs", global: true, buffer: PROCS_BUFFER, timeoutMs: 15_000, check: (t) => (t ?? "").startsWith("procs") });
+      if (r.code !== "0" || !r.text) throw new Error("could not list the Claude Code processes");
+      return parseProcs(r.text);
+    } catch (e) {
+      throw new HttpError(502, "unavailable", e instanceof Error ? e.message : String(e));
+    }
   }
 
   /** Ends the session's runtime: its pane is respawned on a parked placeholder (tmux kills the old process). */

@@ -322,6 +322,27 @@ describe("verification after the launch (simulated runtime)", () => {
     expect(op.failure?.reason).toMatch(/restoration not verified: its terminal shows/);
   });
 
+  it("retry with no sign of a channel call starts the runtime once more so it connects, and shows as running meanwhile", async () => {
+    const { engine, a } = await setup();
+    const realLaunch = rt.launch.bind(rt);
+    let launches = 0;
+    rt.launch = async (...args) => {
+      await realLaunch(...args);
+      launches++;
+      if (launches === 1) rt.channelCall = null; // the call at its start was lost (Commander restarted)
+    };
+    const op = (await engine.settle((await engine.request({ agent: a, to: ".claude-b", by })).id))!;
+    expect(op.step).toBe("failed");
+    const running = await engine.recover(op.id, "retry", "Modar");
+    expect(running.step).not.toBe("failed");
+    expect(running.failure).toBeUndefined();
+    await expect(engine.recover(op.id, "retry", "Modar")).rejects.toThrow(/still running/);
+    const done = (await engine.settle(op.id))!;
+    expect(done.step).toBe("committed");
+    expect(launches).toBe(2);
+    expect(done.history.some((h) => /starting it again on the same account and conversation/.test(h.detail))).toBe(true);
+  });
+
   it("retry after the launch counts the channel call the new runtime made at its start", async () => {
     const { engine, a } = await setup();
     const realLaunch = rt.launch.bind(rt);

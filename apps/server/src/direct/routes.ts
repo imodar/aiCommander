@@ -152,6 +152,15 @@ export function registerDirect(
     return { accounts: await direct.accounts(pid, q.source, q.fresh === "1") };
   });
 
+  /** Every Claude Code process where a source's sessions run, with its account folder (read-only). */
+  app.get("/api/direct/projects/:pid/native/processes", async (req) => {
+    owner(req);
+    const pid = await project(req);
+    const q = req.query as { source?: unknown };
+    if (typeof q.source !== "string") throw new HttpError(400, "invalid_input", "source is required");
+    return { processes: await direct.accountProcesses(pid, q.source) };
+  });
+
   /** Opens a session there in which the owner signs another Claude account in, once. */
   app.post("/api/direct/projects/:pid/native/signin", async (req, reply) => {
     owner(req);

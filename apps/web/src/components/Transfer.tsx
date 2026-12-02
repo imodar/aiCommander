@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ApiRequestError } from "../api/client";
 import { type SwitchOperation, switchApi } from "../api/comms";
-import { directApi, type LiveSession, type NativeAccount } from "../api/direct";
+import { type AccountProcess, directApi, type LiveSession, type NativeAccount } from "../api/direct";
 import { Badge, Button, Icon, type Tone } from "./ui";
 import { stepStates, switchIsDone } from "./ProjectOps";
 
@@ -15,6 +15,8 @@ const errText = (e: unknown) => (e instanceof ApiRequestError ? e.message : Stri
 const keyOf = (s: Pick<LiveSession, "source" | "name">) => `${s.source}/${s.name}`;
 
 type Row = { s: LiveSession; account: string };
+/** A Claude Code process Commander found on an account that is not one of the sessions it can move. */
+type Other = { source: string; sourceLabel: string; p: AccountProcess; why: string };
 type Run = { key: string; name: string; state: "waiting" | "running" | "done"; op?: SwitchOperation; error?: string; skipped?: string };
 
 export function accountLabel(config: string, list: NativeAccount[] | undefined): string {
@@ -46,6 +48,7 @@ export function TransferPanel({ projectId, sessions, paused, onChanged }: { proj
       {open && (
         <TransferDialog
           projectId={projectId}
+          all={sessions}
           sessions={movable}
           onClose={() => {
             setOpen(false);
@@ -57,8 +60,9 @@ export function TransferPanel({ projectId, sessions, paused, onChanged }: { proj
   );
 }
 
-function TransferDialog({ projectId, sessions, onClose }: { projectId: string; sessions: LiveSession[]; onClose: () => void }) {
+function TransferDialog({ projectId, all, sessions, onClose }: { projectId: string; all: LiveSession[]; sessions: LiveSession[]; onClose: () => void }) {
   const [accounts, setAccounts] = useState<Record<string, NativeAccount[]>>({});
+  const [procs, setProcs] = useState<Record<string, AccountProcess[] | string>>({});
   const [loadError, setLoadError] = useState<string | null>(null);
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [target, setTarget] = useState<string | null>(null);
@@ -70,11 +74,16 @@ function TransferDialog({ projectId, sessions, onClose }: { projectId: string; s
 
   useEffect(() => {
     alive.current = true;
-    const sources = [...new Set(sessions.map((s) => s.source))];
+    const sources = [...new Set(all.filter((s) => s.sourceKind !== "commander").map((s) => s.source))];
     for (const src of sources) {
       directApi.nativeAccounts(projectId, src, true).then(
         (list) => alive.current && setAccounts((a) => ({ ...a, [src]: list })),
         (e: unknown) => alive.current && setLoadError(errText(e)),
+      );
+      // Every Claude Code process there, from Claude Code's own registry: also what Commander does not manage.
+      directApi.nativeProcesses(projectId, src).then(
+        (list) => alive.current && setProcs((p) => ({ ...p, [src]: list })),
+        (e: unknown) => alive.current && setProcs((p) => ({ ...p, [src]: errText(e) })),
       );
     }
     dialog.current?.focus();
@@ -91,13 +100,42 @@ function TransferDialog({ projectId, sessions, onClose }: { projectId: string; s
     return () => window.removeEventListener("keydown", onKey);
   }, [running, onClose]);
 
-  const rows: Row[] = sessions.map((s) => ({ s, account: s.native?.account ?? ".claude" }));
+  // The account a session runs on now: what its running process uses (the registry), else what Commander recorded.
+  const procOf = (s: LiveSession) => {
+    const list = procs[s.source];
+    return Array.isArray(list) ? list.find((p) => p.tmuxSession === s.name) : undefined;
+  };
+  const rows: Row[] = sessions.map((s) => ({ s, account: procOf(s)?.config ?? s.native?.account ?? ".claude" }));
+  const others: Other[] = [];
+  for (const [src, list] of Object.entries(procs)) {
+    if (!Array.isArray(list)) continue;
+    const label = all.find((s) => s.source === src)?.sourceLabel ?? src;
+    for (const p of list) {
+      if (sessions.some((s) => s.source === src && s.name === p.tmuxSession)) continue;
+      const inTmux = p.tmuxSession ? all.find((s) => s.source === src && s.name === p.tmuxSession) : undefined;
+      others.push({
+        source: src,
+        sourceLabel: label,
+        p,
+        why: p.tmuxSession
+          ? inTmux
+            ? `runs in tmux session "${p.tmuxSession}", which Commander does not track as a Claude Code session yet`
+            : `runs in tmux session "${p.tmuxSession}" on another tmux server or window`
+          : "runs outside tmux (a terminal of its own)",
+      });
+    }
+  }
   const groups = useMemo(() => {
-    const g = new Map<string, Row[]>();
-    for (const r of rows) g.set(r.account, [...(g.get(r.account) ?? []), r]);
+    const g = new Map<string, { rows: Row[]; others: Other[]; source: string }>();
+    const at = (account: string, source: string) => g.get(account) ?? (g.set(account, { rows: [], others: [], source }), g.get(account)!);
+    for (const r of rows) at(r.account, r.s.source).rows.push(r);
+    for (const o of others) at(o.p.config, o.source).others.push(o);
     return [...g.entries()];
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sessions]);
+  }, [sessions, procs]);
+  const scanning = Object.keys(procs).length < new Set(all.filter((s) => s.sourceKind !== "commander").map((s) => s.source)).size;
+  const scanErrors = Object.entries(procs).filter(([, v]) => typeof v === "string") as Array<[string, string]>;
+  const fromCommander = all.filter((s) => s.sourceKind === "commander" && s.direct);
   const chosen = rows.filter((r) => picked.has(keyOf(r.s)));
   // Accounts signed in where every chosen session runs (an account is a folder in that container user's home).
   const targets = useMemo(() => {
@@ -167,19 +205,31 @@ function TransferDialog({ projectId, sessions, onClose }: { projectId: string; s
           <>
             <p className="text-on-surface-variant">Every session and the account it runs on now. Tick the ones to move.</p>
             {loadError && <p className="text-error">Could not read the accounts: {loadError}</p>}
-            {groups.map(([account, list]) => {
-              const all = list.every((r) => picked.has(keyOf(r.s)));
+            {scanning && <p className="text-on-surface-variant">Looking for every Claude Code process on these accounts…</p>}
+            {scanErrors.map(([src, e]) => (
+              <p key={src} className="text-on-surface-variant">
+                Could not list every process in {src} ({e}). Only the sessions Commander knows are shown there; after an update, run docker-access.sh --refresh as root.
+              </p>
+            ))}
+            {groups.map(([account, g]) => {
+              const list = g.rows;
+              const all2 = list.length > 0 && list.every((r) => picked.has(keyOf(r.s)));
+              const label = labelFor(account, g.source);
               return (
-                <fieldset key={account} className="flex flex-col gap-1 rounded bg-surface-container-low p-gutter-sm" aria-label={`On ${labelFor(account, list[0]!.s.source)}`}>
+                <fieldset key={account} className="flex flex-col gap-1 rounded bg-surface-container-low p-gutter-sm" aria-label={`On ${label}`}>
                   <div className="flex items-center justify-between gap-gutter-sm">
-                    <span className="font-title text-title-sm">On {labelFor(account, list[0]!.s.source)}</span>
-                    <button
-                      type="button"
-                      className="text-primary hover:underline font-label text-label-md"
-                      onClick={() => setPicked((p) => (all ? new Set([...p].filter((k) => !list.some((r) => keyOf(r.s) === k))) : new Set([...p, ...list.map((r) => keyOf(r.s))])))}
-                    >
-                      {all ? "Clear" : "Select all"}
-                    </button>
+                    <span className="font-title text-title-sm">
+                      On {label} · {list.length + g.others.length} running
+                    </span>
+                    {list.length > 0 && (
+                      <button
+                        type="button"
+                        className="text-primary hover:underline font-label text-label-md"
+                        onClick={() => setPicked((p) => (all2 ? new Set([...p].filter((k) => !list.some((r) => keyOf(r.s) === k))) : new Set([...p, ...list.map((r) => keyOf(r.s))])))}
+                      >
+                        {all2 ? "Clear" : "Select all"}
+                      </button>
+                    )}
                   </div>
                   {list.map((r) => (
                     <label key={keyOf(r.s)} className="flex items-center gap-gutter-sm py-0.5">
@@ -189,9 +239,23 @@ function TransferDialog({ projectId, sessions, onClose }: { projectId: string; s
                       <Badge tone={r.s.state === "working" ? "primary" : r.s.state === "waiting" ? "warning" : r.s.running ? "success" : "neutral"}>{r.s.running ? r.s.state : "stopped"}</Badge>
                     </label>
                   ))}
+                  {g.others.map((o) => (
+                    <div key={`${o.source}/${o.p.pid}`} className="flex flex-col py-0.5 ps-gutter-lg text-body-sm">
+                      <span>
+                        <span className="font-semibold">{o.p.tmuxSession ?? `process ${o.p.pid}`}</span> <span className="text-on-surface-variant">{o.sourceLabel} · pid {o.p.pid}{o.p.cwd ? ` · ${o.p.cwd}` : ""}</span>
+                      </span>
+                      <span className="text-on-surface-variant">Also uses this account: {o.why}. It cannot be moved from here.</span>
+                    </div>
+                  ))}
                 </fieldset>
               );
             })}
+            {fromCommander.length > 0 && (
+              <p className="text-on-surface-variant text-body-sm">
+                Sessions started from Commander ({fromCommander.map((s) => `${s.title}: ${s.direct!.account}`).join(", ")}) run on Commander&apos;s own accounts and are not moved here.
+              </p>
+            )}
+            <p className="text-on-surface-variant text-body-sm">Subagents run inside their session and move with it.</p>
 
             {chosen.length > 0 && (
               <div className="flex flex-col gap-gutter-xs rounded bg-surface-container p-gutter-sm">
