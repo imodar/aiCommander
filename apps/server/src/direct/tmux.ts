@@ -1,3 +1,4 @@
+import { createHash, createHmac } from "node:crypto";
 import { z } from "zod";
 
 /*
@@ -277,8 +278,8 @@ export function parseLaunchArgv(argv: string[]): { flags: LaunchFlag[] } | { unk
  * Commander's lifecycle hooks for a native session (the owner turns them on per session): the runtime
  * reports its turns and tool calls to Commander, which can tell a busy session about waiting messages after
  * any tool call (PostToolUse) and refuse tool calls while the owner's STOP is set (PreToolUse). The
- * settings carry no secret: the header takes the session's channel token from COMMANDER_CHANNEL_TOKEN,
- * which the start line reads from a 0600 file written when the session was connected to the channel.
+ * settings carry no secret: the header takes the session's hook token (hookToken, valid only for the hooks)
+ * from COMMANDER_CHANNEL_TOKEN, which the start line reads from a 0600 file written when the session was connected.
  */
 export const HOOK_TOKEN_ENV = "COMMANDER_CHANNEL_TOKEN";
 export const NATIVE_HOOK_EVENTS = ["SessionStart", "SessionEnd", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop", "Notification", "SubagentStart", "SubagentStop", "PermissionRequest"] as const;
@@ -288,7 +289,21 @@ export function nativeHooksSettings(url: string): string {
   const hook = { type: "http", url, headers: { Authorization: `Bearer $${HOOK_TOKEN_ENV}` }, allowedEnvVars: [HOOK_TOKEN_ENV], timeout: 10 };
   return JSON.stringify({ hooks: Object.fromEntries(NATIVE_HOOK_EVENTS.map((e) => [e, [e === "PreToolUse" || e === "PostToolUse" ? { matcher: "*", hooks: [hook] } : { hooks: [hook] }]])) });
 }
-/** The 0600 file in the account folder that holds a session's channel token (read by the start line). */
+/** The 0600 file in the account folder that holds a session's hook token (read by the start line). */
+/*
+ * The token Commander's hooks send is not the channel token: it is derived one way from it (HMAC keyed by the
+ * channel token's SHA-256) and is accepted only by /agent-channel/hooks. The hooks need it in the runtime's
+ * environment and in a 0600 file, where a command the agent runs can read it; with it, such a command can only
+ * report lifecycle events of that same session, never read the inbox, send, reply or act as the agent.
+ */
+export const HOOK_TOKEN = /^achk_[A-Za-z0-9_-]{43}$/;
+export function hookTokenFromHash(channelTokenSha256: string): string {
+  return `achk_${createHmac("sha256", channelTokenSha256).update("aicommander-hook-v1").digest("base64url")}`;
+}
+export function hookToken(channelToken: string): string {
+  return hookTokenFromHash(createHash("sha256").update(channelToken).digest("hex"));
+}
+
 export function tokenFile(config: string, name: string): string {
   if (!CONFIG_SUFFIX.test(config) || !NAME.test(name)) throw new Error("invalid token file");
   return `$HOME/${config}/commander-channel-${name}.token`;

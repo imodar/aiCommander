@@ -42,7 +42,7 @@ describe("busy-agent delivery and STOP through Commander's hooks", () => {
       canReceive: () => true,
     });
     const recorded: Array<boolean | undefined> = [];
-    const channel = { authenticate: (t: string, o: { record?: boolean }) => (recorded.push(o?.record), t === "acht_ok" ? { id: "am_1", projectId: "prj_1", name: "tl", source: "lane1", session: "tl" } : null) } as never;
+    const channel = { authenticateHook: (t: string) => (recorded.push(false), t === "acht_ok" ? { id: "am_1", projectId: "prj_1", name: "tl", source: "lane1", session: "tl" } : null) } as never;
     const handler = hooksHandler({ channel, identity: async () => agents.get(tl.agentId)!, dispatcher: d, lifecycle: new Lifecycle(), control: () => control, controlReason: () => "release day" });
     server = createServer(handler);
     await new Promise<void>((r) => server!.listen(0, "127.0.0.1", r));

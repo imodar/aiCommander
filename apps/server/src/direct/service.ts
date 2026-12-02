@@ -47,6 +47,7 @@ import {
   type LaunchFlag,
   parseLaunchArgv,
   tokenFile,
+  hookToken,
   validFlags,
   PARK_COMMAND,
   snapCommand,
@@ -701,9 +702,9 @@ export class DirectService {
       // A window started from docker exec gets docker's default PATH: Claude Code's native installer uses ~/.local/bin.
       // The session's account (config folder): local scope lives in that folder's .claude.json.
       const env = config === ".claude" ? "" : `export CLAUDE_CONFIG_DIR="$HOME/${config}"; `;
-      // The same token also goes into a 0600 file next to the account's settings, for Commander's lifecycle hooks
-      // (the start line reads it into the environment; it is never put on a command line there).
-      const file = withTokenFile ? ` r=$?; (umask 077; mkdir -p "$HOME/${config}" && printf '%s' '${token}' > "${tokenFile(config, session)}") 2>/dev/null; tmux set-option -g @achan-ok $r` : " tmux set-option -g @achan-ok $?";
+      // The hook token (derived from the channel token, valid only for Commander's hooks) goes into a 0600 file next
+      // to the account's settings (the start line reads it into the environment; it is never put on a command line there).
+      const file = withTokenFile ? ` r=$?; (umask 077; mkdir -p "$HOME/${config}" && printf '%s' '${hookToken(token)}' > "${tokenFile(config, session)}") 2>/dev/null; tmux set-option -g @achan-ok $r` : " tmux set-option -g @achan-ok $?";
       const cmd = `PATH="$HOME/.local/bin:$PATH"; ${env}${claude} mcp remove --scope local commander >/dev/null 2>&1; ${claude} mcp add --scope local --transport http commander ${url} --header 'Authorization: Bearer ${token}' >/dev/null 2>&1;${file}`;
       const r = await this.run(tmuxArgv(src, this.bin, ["new-window", "-d", "-n", "achan-connect", "-c", folder, "-t", `=${session}:`, cmd]));
       if (r.code !== 0) throw new Error(r.stderr.trim().split("\n").slice(-1)[0]?.slice(0, 200) || `exit ${r.code}`);

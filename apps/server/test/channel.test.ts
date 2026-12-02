@@ -7,6 +7,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { afterEach, describe, expect, it } from "vitest";
 import { plainText } from "../src/channel/service";
+import { hookToken } from "../src/direct/tmux";
 import { createProject, login, startServer, type TestServer } from "./helpers";
 
 const hasTmux = (() => {
@@ -156,6 +157,13 @@ describe.skipIf(!hasTmux)("agent channel: native sessions talk to Commander and 
       const hooksUrl = url.replace(/\/mcp$/, "/hooks");
       const hook = (body: unknown, token = mainToken) => fetch(hooksUrl, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify(body) });
       expect((await hook({ hook_event_name: "Stop" }, `acht_${"y".repeat(43)}`)).status).toBe(401);
+      // The hook token (what the session's environment and token file hold) works for the hooks only: never as the
+      // channel token, so a command that reads it cannot read the inbox, send or reply as main.
+      const mainHook = hookToken(mainToken);
+      expect(mainHook).toMatch(/^achk_[A-Za-z0-9_-]{43}$/);
+      expect((await hook({ hook_event_name: "Notification", notification_type: "idle_prompt", message: "x" }, mainHook)).status).toBe(200);
+      expect((await hook({ hook_event_name: "Stop" }, `achk_${"y".repeat(43)}`)).status).toBe(401);
+      expect((await fetch(url, { method: "POST", headers: { authorization: `Bearer ${mainHook}`, "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) })).status).toBe(401);
       const stop = (await (await hook({ hook_event_name: "Stop", stop_hook_active: false, session_id: "11111111-2222-4333-8444-555555555555" })).json()) as { decision: string; reason: string };
       expect(stop).toEqual({ decision: "block", reason: expect.stringMatching(/^Commander inbox: 1 new message from .*check_inbox/) });
       // Never a loop: when Claude Code is already continuing because of a Stop hook, nothing is added.

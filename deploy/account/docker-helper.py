@@ -28,6 +28,9 @@ buttons: a hidden achan-sid window with the exact session-id line, show-options 
   helper -> client: O stdout, E stderr, X exit code (ASCII), F refusal message
 """
 import errno
+import hashlib
+import hmac
+import base64
 import fcntl
 import json
 import os
@@ -55,12 +58,19 @@ MAX_FRAME = 1024 * 1024
 LIST_FORMAT = "\t".join(["#{session_name}", "#{session_attached}", "#{session_created}", "#{pane_current_command}", "#{pane_current_path}"])
 
 
+def hook_token(token):
+    """Exactly hookToken in apps/server/src/direct/tmux.ts: valid only for Commander's hooks, never as the channel token."""
+    key = hashlib.sha256(token.encode()).hexdigest().encode()
+    mac = hmac.new(key, b"aicommander-hook-v1", hashlib.sha256).digest()
+    return "achk_" + base64.urlsafe_b64encode(mac).decode().rstrip("=")
+
+
 def connect_command(url, token, config=".claude", name=None):
     """The one shell line Commander may run in a session's container: connect it to the agent channel
     (in the session's account folder, where local scope is kept); with name, also the session's 0600 token
-    file for Commander's lifecycle hooks. Exactly installChannel in apps/server/src/direct/service.ts."""
+    file for Commander's lifecycle hooks (the hook token, not the channel token). Exactly installChannel in apps/server/src/direct/service.ts."""
     tail = (" tmux set-option -g @achan-ok $?" if name is None else
-            " r=$?; (umask 077; mkdir -p \"$HOME/%s\" && printf '%%s' '%s' > \"%s\") 2>/dev/null; tmux set-option -g @achan-ok $r" % (config, token, token_file_path(config, name)))
+            " r=$?; (umask 077; mkdir -p \"$HOME/%s\" && printf '%%s' '%s' > \"%s\") 2>/dev/null; tmux set-option -g @achan-ok $r" % (config, hook_token(token), token_file_path(config, name)))
     return (
         'PATH="$HOME/.local/bin:$PATH"; '  # docker exec has docker's default PATH; the native installer puts claude in ~/.local/bin
         + ("" if config == ".claude" else 'export CLAUDE_CONFIG_DIR="$HOME/%s"; ' % config)

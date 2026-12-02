@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { ACCOUNTS_COMMAND, aliveCommand, authCommand, mcpCheckCommand, PROCS_COMMAND, LIST_FORMAT, runCommand, sidCommand, snapCommand, tmuxArgv, xferCommand } from "../src/direct/tmux";
+import { ACCOUNTS_COMMAND, aliveCommand, hookToken, authCommand, mcpCheckCommand, PROCS_COMMAND, LIST_FORMAT, runCommand, sidCommand, snapCommand, tmuxArgv, xferCommand } from "../src/direct/tmux";
 import { IMPORT_COMMAND, MEMORY_COMMAND } from "../src/direct/service";
 import { createProject, login, startServer, type TestServer } from "./helpers";
 
@@ -166,7 +166,7 @@ describe.skipIf(!canRun)("docker helper: reaches tmux in an allowed container, r
     expect(await run(["lane1", "tmux", "new-window", "-d", "-n", "achan-connect", "-c", "/tmp", "-t", "=orch:", connect("https://ai.example/agent-channel/mcp")])).toMatchObject({ code: 0 });
     expect(await run(["lane1", "tmux", "new-window", "-d", "-n", "achan-connect", "-c", "/tmp", "-t", "=orch:", connect("https://ai.example/agent-channel/mcp").replace(/^PATH=\S+ /, "")])).toMatchObject({ code: 126 });
     // With the session's 0600 token file for Commander's hooks: only for the session the window is opened in.
-    const withFile = (name: string) => connect("https://ai.example/agent-channel/mcp").replace(">/dev/null 2>&1; tmux set-option -g @achan-ok $?", `>/dev/null 2>&1; r=$?; (umask 077; mkdir -p "$HOME/.claude" && printf '%s' 'acht_${"A".repeat(43)}' > "$HOME/.claude/commander-channel-${name}.token") 2>/dev/null; tmux set-option -g @achan-ok $r`);
+    const withFile = (name: string) => connect("https://ai.example/agent-channel/mcp").replace(">/dev/null 2>&1; tmux set-option -g @achan-ok $?", `>/dev/null 2>&1; r=$?; (umask 077; mkdir -p "$HOME/.claude" && printf '%s' '${hookToken(`acht_${"A".repeat(43)}`)}' > "$HOME/.claude/commander-channel-${name}.token") 2>/dev/null; tmux set-option -g @achan-ok $r`);
     expect(await run(["lane1", "tmux", "new-window", "-d", "-n", "achan-connect", "-c", "/tmp", "-t", "=orch:", withFile("orch")])).toMatchObject({ code: 0 });
     expect(await run(["lane1", "tmux", "new-window", "-d", "-n", "achan-connect", "-c", "/tmp", "-t", "=orch:", withFile("tl")])).toMatchObject({ code: 126 });
     expect(await run(["lane1", "tmux", "new-window", "-d", "-n", "achan-connect", "-c", "/tmp", "-t", "=orch:", withFile("orch").replace("umask 077; ", "umask 000; ")])).toMatchObject({ code: 126 });
@@ -335,4 +335,17 @@ describe.skipIf(!canRun)("docker helper: reaches tmux in an allowed container, r
     expect((await live(p.id)).sessions.filter((x) => x.source !== "commander")).toEqual([]);
     await rm(dir, { recursive: true, force: true });
   }, 40_000);
+});
+
+describe("hook token", () => {
+  it("the helper derives exactly the hook token Commander does, and it is never the channel token", () => {
+    let py: string;
+    try {
+      py = execFileSync("python3", ["-I", "-c", "import importlib.util,sys; s=importlib.util.spec_from_file_location('h', sys.argv[1]); m=importlib.util.module_from_spec(s); s.loader.exec_module(m); print(m.hook_token(sys.argv[2]))", HELPER, `acht_${"B".repeat(43)}`]).toString().trim();
+    } catch {
+      return; // no python3 here
+    }
+    expect(py).toBe(hookToken(`acht_${"B".repeat(43)}`));
+    expect(py).toMatch(/^achk_[A-Za-z0-9_-]{43}$/);
+  });
 });
