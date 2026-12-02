@@ -108,7 +108,7 @@ export interface SwitchDeps {
   control(projectId: string): ProjectControl;
   audit?(op: SwitchOp, detail: string): void;
   /** authMethod values that prove the account folder's own sign-in (AICOMMANDER_SWITCH_AUTH_METHODS). */
-  acceptedAuthMethods?: string[];
+  acceptedAuthMethods?: string[] | (() => string[]);
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
   verifyTimeoutMs?: number;
@@ -264,14 +264,17 @@ export class SwitchEngine {
     const st = auth.status;
     const method = typeof st.authMethod === "string" ? st.authMethod : null;
     const provider = typeof st.apiProvider === "string" ? st.apiProvider : null;
-    const accepted = this.deps.acceptedAuthMethods ?? DEFAULT_AUTH_METHODS;
+    const am = this.deps.acceptedAuthMethods;
+    const accepted = (typeof am === "function" ? am() : am) ?? DEFAULT_AUTH_METHODS;
     const authOk = st.loggedIn === true && provider === "firstParty" && method !== null && accepted.includes(method);
     op.auth = {
       loggedIn: st.loggedIn === true,
       authMethod: method,
       apiProvider: provider,
       verdict: authOk
-        ? "signed in with this account folder's own login"
+        ? DEFAULT_AUTH_METHODS.includes(method!)
+          ? "signed in with this account folder's own login"
+          : `signed in through "${method}", accepted only because AICOMMANDER_SWITCH_AUTH_METHODS allows it (not verified as this folder's own login)`
         : st.loggedIn !== true
           ? "not signed in"
           : `signed in through "${method ?? "?"}"${provider && provider !== "firstParty" ? ` with provider ${provider}` : ""}, which is not this account folder's own login (inherited environment or another route)`,

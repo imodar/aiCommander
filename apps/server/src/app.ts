@@ -754,7 +754,8 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
     paused: () => writePause.paused,
     control: (pid) => controls.state(pid),
     ...(process.env.AICOMMANDER_SWITCH_VERIFY_SECONDS ? { verifyTimeoutMs: Number(process.env.AICOMMANDER_SWITCH_VERIFY_SECONDS) * 1000 } : {}),
-    ...(process.env.AICOMMANDER_SWITCH_AUTH_METHODS ? { acceptedAuthMethods: process.env.AICOMMANDER_SWITCH_AUTH_METHODS.split(",").map((x) => x.trim()).filter(Boolean) } : {}),
+    // Which `claude auth status` methods prove the account folder's own sign-in (read at each preflight).
+    acceptedAuthMethods: () => (process.env.AICOMMANDER_SWITCH_AUTH_METHODS ?? "claude.ai,oauth").split(",").map((x) => x.trim()).filter(Boolean),
     audit: (op, detail) => void audit({ type: "direct.account_switch", outcome: op.step === "failed" ? "failed" : "succeeded", actor: { kind: "service", id: "commander:switch" }, projectId: op.projectId as ProjectIdT, detail: `${op.agent} ${op.id}: ${detail}` }).catch(() => undefined),
     runtime: {
       accounts: (pid, source) => d.accounts(pid as ProjectIdT, source, true),
