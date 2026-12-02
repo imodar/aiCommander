@@ -34,6 +34,9 @@ import {
   sudoersFor,
   helperSetupFor,
   aliveCommand,
+  mcpCheckCommand,
+  MCPCK_BUFFER,
+  parseMcpCheck,
   type AccountProcess,
   parseProcs,
   PROCS_BUFFER,
@@ -1118,6 +1121,17 @@ export class DirectService {
     } catch (e) {
       throw new HttpError(502, "unavailable", e instanceof Error ? e.message : String(e));
     }
+  }
+
+  /**
+   * Claude Code's own health check of the "commander" server under one account folder, in the session's
+   * folder: whether it connects, and the SHA-256 of the token stored there (the token never leaves).
+   */
+  async mcpCheck(projectId: string, source: string, name: string, config: string): Promise<{ tokenHash: string | null; connected: boolean | null; line: string | null }> {
+    const { rec, src } = this.nativeSource(projectId, source, name);
+    const target = await this.anchor(src, name);
+    const r = await this.hidden(src, { window: "achan-mcpck", target, cwd: rec.path, cmd: mcpCheckCommand(config), option: "@achan-mcpck", global: true, buffer: MCPCK_BUFFER, timeoutMs: 90_000, check: (t) => (t ?? "").startsWith("mcpcheck") });
+    return parseMcpCheck(r.text ?? "");
   }
 
   /** Ends the session's runtime: its pane is respawned on a parked placeholder (tmux kills the old process). */

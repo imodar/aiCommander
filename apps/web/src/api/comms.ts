@@ -68,7 +68,8 @@ export interface SwitchOperation {
   auth?: { loggedIn: boolean; authMethod: string | null; apiProvider: string | null; verdict: string };
   quota: "unknown";
   workers?: Array<{ name: string; kind: string; state: "surviving" | "completed" | "interrupted" | "unknown"; evidence: string }>;
-  failure?: { step: string; reason: string; recovery: Array<"retry" | "rollback" | "abandon"> };
+  failure?: { step: string; reason: string; recovery: Array<"retry" | "rollback" | "abandon" | "accept"> };
+  warning?: string;
 }
 
 export interface IncidentEvidence {
@@ -129,7 +130,7 @@ export const switchApi = {
   get: (id: string) => request<{ operation: SwitchOperation }>(`/api/direct/switch/${seg(id)}`).then((r) => r.data.operation),
   list: (projectId: string, signal?: AbortSignal) =>
     request<{ operations: SwitchOperation[] }>(`/api/direct/projects/${seg(projectId)}/switches`, signal ? { signal } : {}).then((r) => r.data.operations),
-  recover: (id: string, action: "retry" | "rollback" | "abandon") =>
+  recover: (id: string, action: "retry" | "rollback" | "abandon" | "accept") =>
     request<{ operation: SwitchOperation }>(`/api/direct/switch/${seg(id)}/recover`, { method: "POST", body: { action } }).then((r) => r.data.operation),
 };
 

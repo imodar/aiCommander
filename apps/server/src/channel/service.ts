@@ -41,12 +41,14 @@ export const ChannelMember = z.strictObject({
   pendingTokenHash: z.string().regex(/^[0-9a-f]{64}$/).optional(),
   /** Last authenticated call of the session's runtime (kept at most once a minute; survives restarts). */
   lastCallAt: z.string().optional(),
+  /** Hashes of this session's last replaced tokens: a call with one is a runtime using a stale channel setting. */
+  retiredTokenHashes: z.array(z.string().regex(/^[0-9a-f]{64}$/)).max(3).optional(),
 });
 export type ChannelMember = z.infer<typeof ChannelMember>;
 const MembersFile = z.strictObject({ schemaVersion: z.literal(1), members: z.array(ChannelMember).max(500) });
 
-export type MemberView = Omit<ChannelMember, "tokenHash" | "pendingTokenHash"> & { viaPending?: boolean };
-const view = ({ tokenHash: _t, pendingTokenHash: _p, ...m }: ChannelMember): MemberView => m;
+export type MemberView = Omit<ChannelMember, "tokenHash" | "pendingTokenHash" | "retiredTokenHashes"> & { viaPending?: boolean };
+const view = ({ tokenHash: _t, pendingTokenHash: _p, retiredTokenHashes: _r, ...m }: ChannelMember): MemberView => m;
 
 /** Drops C0/C1 control characters (ESC, CR, ...) and DEL; keeps tab and line feed. */
 export const plainText = (t: string): string => t.replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, "");
@@ -91,6 +93,7 @@ export class ChannelService {
   private members: ChannelMember[] = [];
   private readonly sent = new Map<string, number[]>();
   private readonly calls = new Map<string, { at: number; pending: boolean }>();
+  private readonly staleCalls = new Map<string, number>();
 
   private constructor(private readonly deps: ChannelDeps) {}
 
@@ -161,7 +164,12 @@ export class ChannelService {
     if (!TOKEN.test(token)) return null;
     const h = hash(token);
     const m = this.members.find((x) => x.tokenHash === h || x.pendingTokenHash === h);
-    if (!m) return null;
+    if (!m) {
+      // Refused either way; remembered when it is a session's replaced token (diagnosis of a stale setting).
+      const old = this.members.find((x) => x.retiredTokenHashes?.includes(h));
+      if (old) this.staleCalls.set(old.id, (this.deps.now ?? Date.now)());
+      return null;
+    }
     const call = { at: (this.deps.now ?? Date.now)(), pending: m.pendingTokenHash === h };
     this.calls.set(m.id, call);
     // Kept on disk (at most once a minute) so a check after a Commander restart still sees the runtime's call.
@@ -178,6 +186,21 @@ export class ChannelService {
     if (mem) return mem;
     const saved = this.members.find((m) => m.id === memberId)?.lastCallAt;
     return saved ? { at: Date.parse(saved), pending: false } : null;
+  }
+
+  /** Whose token has this SHA-256 (the hash the switch's channel check reads in an account folder): which member, and how. */
+  tokenOwner(sha: string): { memberId: string; kind: "current" | "pending" | "retired" } | null {
+    for (const m of this.members) {
+      if (m.tokenHash === sha) return { memberId: m.id, kind: "current" };
+      if (m.pendingTokenHash === sha) return { memberId: m.id, kind: "pending" };
+      if (m.retiredTokenHashes?.includes(sha)) return { memberId: m.id, kind: "retired" };
+    }
+    return null;
+  }
+
+  /** The last refused call of this session's runtime with one of its replaced tokens (in this process). */
+  lastStaleCall(memberId: string): number | null {
+    return this.staleCalls.get(memberId) ?? null;
   }
 
   /** Prepares a token for the member's next runtime; the current one keeps working until promote(). */
@@ -198,7 +221,7 @@ export class ChannelService {
         if (m.id !== id || !m.pendingTokenHash) return m;
         done = true;
         const { pendingTokenHash, ...rest } = m;
-        return { ...rest, tokenHash: pendingTokenHash };
+        return { ...rest, tokenHash: pendingTokenHash, retiredTokenHashes: [m.tokenHash, ...(m.retiredTokenHashes ?? [])].slice(0, 3) };
       }),
     );
     return done;

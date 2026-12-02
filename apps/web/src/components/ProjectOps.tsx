@@ -85,7 +85,7 @@ export function SwitchProgress({ initial, accountName, onFinished }: { initial: 
     return () => clearTimeout(t);
   }, [op, onFinished]);
   const outcome = outcomeText[op.step];
-  const recover = (action: "retry" | "rollback" | "abandon") => {
+  const recover = (action: "retry" | "rollback" | "abandon" | "accept") => {
     setBusy(true);
     setError(null);
     switchApi.recover(op.id, action).then(
@@ -99,7 +99,7 @@ export function SwitchProgress({ initial, accountName, onFinished }: { initial: 
       },
     );
   };
-  const recoveryLabel = { retry: `Retry on ${accountName(op.to)}`, rollback: `Roll back to ${accountName(op.from)}`, abandon: "Abandon" } as const;
+  const recoveryLabel = { retry: `Retry on ${accountName(op.to)}`, rollback: `Roll back to ${accountName(op.from)}`, abandon: "Abandon", accept: `Keep it on ${accountName(op.to)} without the Agent Channel` } as const;
   return (
     <div className="flex flex-col gap-1 p-gutter-xs rounded bg-surface-container" aria-label={`Account switch of ${op.agent}`}>
       <span className="font-label text-label-md">
@@ -122,6 +122,7 @@ export function SwitchProgress({ initial, accountName, onFinished }: { initial: 
           <Badge tone={outcome.tone}>{op.step.replace("_", " ")}</Badge> {outcome.text}
         </span>
       )}
+      {op.warning && <span className="text-warning break-words">{op.warning}</span>}
       {op.failure?.reason && op.step !== "committed" && (
         <span role="alert" className="text-error break-words">
           {op.failure.reason}

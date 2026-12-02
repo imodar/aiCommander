@@ -217,7 +217,7 @@ export function registerDirect(
   app.post("/api/direct/switch/:id/recover", async (req) => {
     const p = owner(req);
     if (!ch.switches) throw new HttpError(503, "unavailable", "account switching is not available on this server", true);
-    const body = z.strictObject({ action: z.enum(["retry", "rollback", "abandon"]) }).parse(req.body ?? {});
+    const body = z.strictObject({ action: z.enum(["retry", "rollback", "abandon", "accept"]) }).parse(req.body ?? {});
     const op = await ch.switches.recover((req.params as { id: string }).id, body.action, p.actor.displayName ?? p.actor.id);
     await audit(req, "direct.session_started", `account switch ${op.id}: ${body.action}`, op.projectId);
     return { operation: op };
