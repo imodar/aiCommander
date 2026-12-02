@@ -54,4 +54,6 @@ export async function mountMcp(
     trustProxyHops: opts.trustProxyHops,
   });
   ctx.mountRaw(isMcpPath, mcp.app);
+  // For the owner's delegation screen: which advisor connections exist (no tokens).
+  ctx.mcpClients = (ownerId) => mcp.oauth.listGrants(ownerId).map((g) => ({ clientId: g.clientId, clientName: g.clientName, scopes: g.scopes }));
 }

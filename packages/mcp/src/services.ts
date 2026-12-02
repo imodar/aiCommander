@@ -32,6 +32,8 @@ export interface SendInput {
   /** high: the receiver should see it at its next safe point; critical is for the owner only. */
   priority?: "high" | "normal" | "low" | undefined;
   refs?: string[] | undefined;
+  /** Send as the owner's instruction, under a delegation the owner made for this connection (else refused). */
+  asOwnerDelegate?: boolean | undefined;
 }
 
 export interface SwitchInput {
@@ -39,6 +41,15 @@ export interface SwitchInput {
   agent: string;
   /** Account folder (".claude-b") or Commander account id. */
   toAccount: string;
+  reason: string;
+  idempotencyKey: string;
+}
+
+export interface RecoveryInput {
+  projectId: string;
+  agent: string;
+  /** restart_session: restart it from Commander with its own launch settings; enable_hooks: turn Commander's hooks on (applies at its next start). */
+  action: "restart_session" | "enable_hooks";
   reason: string;
   idempotencyKey: string;
 }
@@ -54,7 +65,13 @@ export interface CommanderServices {
   /** Messages this connection sent (newest first), each with its state and the replies' text: no id needed. */
   myMessages(caller: McpCaller, input: { projectId?: string | undefined; onlyAnswered?: boolean | undefined; limit?: number | undefined }): Promise<Evidence<unknown>>;
   /** Persists and dispatches; returns as soon as the message is stored (follow it with messageStatus). */
-  sendToAgent(caller: McpCaller, input: SendInput): Promise<{ messageId: string; status: string; duplicate: boolean }>;
+  sendToAgent(caller: McpCaller, input: SendInput): Promise<{ messageId: string; status: string; duplicate: boolean; authority?: string }>;
+  /** Per agent: can it read its inbox (from evidence), its unread and in-flight messages, and open communication incidents. */
+  communicationHealth(caller: McpCaller, projectId: string): Promise<Evidence<unknown>>;
+  /** The project's messages, newest first, as metadata (text only of this connection's own messages). */
+  messageHistory(caller: McpCaller, input: { projectId: string; agent?: string | undefined; limit?: number | undefined }): Promise<Evidence<unknown>>;
+  /** Files a recovery request for the owner to decide in Commander (never runs it). */
+  requestRecovery(caller: McpCaller, input: RecoveryInput): Promise<{ requestId: string; state: string; next: string; duplicate: boolean }>;
   /** Withdraws a message this connection sent that its receiver has not read yet. */
   cancelMessage(caller: McpCaller, input: { messageId: string; reason?: string | undefined }): Promise<{ messageId: string; status: string }>;
   /** Never switches by itself: files an owner approval and returns its id as the operation to follow. */

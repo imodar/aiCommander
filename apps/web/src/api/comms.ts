@@ -15,8 +15,8 @@ export type ProjectControlState = "none" | "hold" | "freeze" | "stop";
 export interface CommsMessage {
   id: string;
   projectId: string;
-  from: { kind: "owner" | "advisor" | "agent" | "service"; id: string; name: string };
-  authority: "owner-instruction" | "advice" | "peer-request" | "commander-notice";
+  from: { kind: "owner" | "advisor" | "agent" | "service"; id: string; name: string; delegation?: { id: string; by: string } };
+  authority: "owner-instruction" | "owner-delegated" | "advice" | "peer-request" | "commander-notice";
   to: { agentId: string; name: string };
   kind: "message" | "request";
   action?: string;
@@ -143,6 +143,37 @@ export const commsApi = {
   agents: (projectId: string, signal?: AbortSignal) => request<{ agents: CommsAgent[] }>(`/api/comms/projects/${seg(projectId)}/agents`, signal ? { signal } : {}).then((r) => r.data.agents),
   setControl: (projectId: string, body: { state: ProjectControlState; reason: string }) =>
     request<ControlEntry>(`/api/comms/projects/${seg(projectId)}/control`, { method: "PUT", body }).then((r) => r.data),
+};
+
+export interface Delegation {
+  id: string;
+  clientId: string;
+  clientName: string;
+  agents: string[];
+  kinds: Array<"message" | "request">;
+  maxPriority: "high" | "normal" | "low";
+  note: string;
+  createdAt: string;
+  createdBy: string;
+  expiresAt: string;
+  revokedAt?: string;
+  uses: number;
+  lastUsedAt?: string;
+  active: boolean;
+}
+
+export const delegationApi = {
+  list: (projectId: string) =>
+    request<{ delegations: Delegation[]; clients: Array<{ clientId: string; clientName?: string; scopes: string[] }> }>(`/api/comms/projects/${seg(projectId)}/delegations`).then((r) => r.data),
+  create: (projectId: string, body: { clientId: string; agents: string[]; kinds: Array<"message" | "request">; maxPriority: "high" | "normal" | "low"; hours: number; note: string }) =>
+    request<{ delegation: Delegation }>(`/api/comms/projects/${seg(projectId)}/delegations`, { method: "POST", body }).then((r) => r.data.delegation),
+  revoke: (projectId: string, id: string) => request<{ delegation: Delegation }>(`/api/comms/projects/${seg(projectId)}/delegations/${seg(id)}/revoke`, { method: "POST", body: {} }).then((r) => r.data.delegation),
+};
+
+export const mirrorApi = {
+  get: (projectId: string) => request<{ enabled: boolean; issue?: number; writesAllowed: boolean; lastDigestAt?: string; lastError?: string }>(`/api/comms/projects/${seg(projectId)}/mirror`).then((r) => r.data),
+  set: (projectId: string, body: { issue: number; enabled: boolean }) =>
+    request<{ enabled: boolean; issue?: number; writesAllowed: boolean; lastDigestAt?: string; lastError?: string }>(`/api/comms/projects/${seg(projectId)}/mirror`, { method: "PUT", body }).then((r) => r.data),
 };
 
 export const switchApi = {

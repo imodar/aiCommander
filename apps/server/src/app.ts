@@ -68,6 +68,8 @@ import { registerObserve } from "./observe/routes";
 import { listProjectAgents } from "./agents/project-agents";
 import { ToolAccess, toolBlockText } from "./comms/tool-access";
 import { type CommHealth, commHealth } from "./comms/health";
+import { DelegationStore } from "./comms/delegation";
+import { CommsMirror } from "./comms/mirror";
 import { PushService } from "./push/service";
 import { ThresholdStore } from "./observe/thresholds";
 import { registerPush } from "./push/routes";
@@ -166,6 +168,8 @@ export interface AppContext {
   mountRaw(match: (path: string) => boolean, handler: (req: IncomingMessage, res: ServerResponse) => void): void;
   /** Messages to native agent sessions (one dispatcher for the owner, agents and external advisors). */
   comms?: CommsContext;
+  /** External MCP clients the owner connected (their active OAuth grants), when the MCP endpoint runs. */
+  mcpClients?: (ownerId: string) => Array<{ clientId: string; clientName: string | undefined; scopes: string[] }>;
   /** Open incidents and rule coverage for a project (the observer), when it runs. */
   incidents?: (projectId: string) => Promise<unknown>;
 }
@@ -182,6 +186,10 @@ export interface CommsContext {
   lifecycle: Lifecycle;
   /** Communication health of an agent, from evidence (comms/health.ts). Read-only: it may start a background reading. */
   health?: (agent: AgentIdentity) => CommHealth;
+  /** The owner's delegations to external advisors (comms/delegation.ts). */
+  delegations?: DelegationStore;
+  /** Optional audit digest of operational messages to a GitHub issue (comms/mirror.ts). */
+  mirror?: CommsMirror;
 }
 
 const BODY_LIMIT = 256 * 1024;
@@ -644,7 +652,33 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
       maxWakes: 3,
     });
   };
-  ctx.comms = { dispatcher, agents: agentRegistry2, controls, identityOf, refreshAgents, lifecycle, health };
+  const delegations = await DelegationStore.load(store.files);
+  // Optional audit mirror of operational messages to a GitHub issue the owner picks (never on the delivery path).
+  const mirror = await CommsMirror.load({
+    files: store.files,
+    writesAllowed: () => config.githubWrites && !writePause.paused,
+    messages: (pid) => dispatcher.list({ projectId: pid }),
+    github: async (pid) => {
+      const project = await store.getProject(pid as ProjectIdT);
+      const r = project ? await githubBindings.resolve(project) : null;
+      if (!r?.client) return null;
+      const [owner, repo] = r.repo.split("/");
+      const client = r.client;
+      return {
+        repo: r.repo,
+        comment: async (issue, body) => {
+          const w = await client.write("POST", `/repos/${owner}/${repo}/issues/${issue}/comments`, { body });
+          return { ok: typeof w.status === "number" && w.status >= 200 && w.status < 300, status: String(w.status) };
+        },
+      };
+    },
+  });
+  {
+    const t = setInterval(() => void mirror.tick().catch((err: unknown) => app.log.warn({ err }, "comms mirror failed")), 5 * 60_000);
+    t.unref();
+    app.addHook("onClose", async () => clearInterval(t));
+  }
+  ctx.comms = { dispatcher, agents: agentRegistry2, controls, identityOf, refreshAgents, lifecycle, health, delegations, mirror };
   const channel = await ChannelService.load({
     store,
     comms: { dispatcher, identity: identityOf },
