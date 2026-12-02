@@ -33,7 +33,7 @@ export const RuntimeBinding = z.strictObject({
   generation: z.int().min(0),
   /** active: this generation runs and may receive. switching: held for a switch. stopped: not running. unknown: not observed yet. */
   state: z.enum(["active", "switching", "stopped", "unknown"]),
-  nativeSessionId: z.string().uuid().nullable(),
+  nativeSessionId: z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/).nullable(),
   /** ".claude", ".claude-x" (a config folder of the container user) or a Commander account id; null = default sign-in. */
   account: z.string().max(80).nullable(),
   launchProfile: z.string().max(60).nullable(),

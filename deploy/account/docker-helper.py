@@ -92,50 +92,110 @@ def sid_command(name):
     ])
 
 
-def run_command(resume_id=None, config=".claude", mode="new", move_from=None):
-    """Claude Code continuing a conversation (optionally first copying its file from another account
-    folder), then a shell; "signin" ends with Claude Code. Exactly runCommand in apps/server/src/direct/tmux.ts."""
-    move = ""
-    if resume_id:
-        claude = "claude --resume %s" % resume_id
-        if move_from is not None:
-            move = (
-                'for f in "$HOME/%(f)s"/projects/*/%(i)s.jsonl; do [ -f "$f" ] || continue; p=${f%%/*}; p=${p##*/}; '
-                'mkdir -p "$HOME/%(t)s/projects/$p" && cp -p "$f" "$HOME/%(t)s/projects/$p/"; '
-                '[ ! -d "${f%%.jsonl}" ] || cp -Rp "${f%%.jsonl}" "$HOME/%(t)s/projects/$p/"; done; '
-            ) % {"f": move_from, "i": resume_id, "t": config}
-    else:
-        claude = "claude --continue" if mode == "continue" else "claude"
-    env = "" if config == ".claude" else 'CLAUDE_CONFIG_DIR="$HOME/%s" ' % config
-    tail = "" if mode == "signin" else '; exec "${SHELL:-/bin/sh}"'
-    return 'PATH="$HOME/.local/bin:$PATH"; %s%s%s%s' % (move, env, claude, tail)
+AUTH_ENV_SCRUB = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"]
+
+
+def account_env(config):
+    """env arguments selecting exactly one account folder. Exactly accountEnv in apps/server/src/direct/tmux.ts."""
+    return "env %s %s" % (" ".join("-u " + v for v in AUTH_ENV_SCRUB), "-u CLAUDE_CONFIG_DIR" if config == ".claude" else 'CLAUDE_CONFIG_DIR="$HOME/%s"' % config)
+
+
+TOOLS = r"^[A-Za-z0-9_*():.,/ @-]{1,2000}$"
+MODEL = r"^[A-Za-z0-9._\[\]-]{1,80}$"
+# Launch flags a restart may carry over (approved launch profile). Exactly LAUNCH_FLAGS in tmux.ts.
+LAUNCH_FLAGS = {
+    "--model": MODEL,
+    "--fallback-model": MODEL,
+    "--effort": r"^(low|medium|high|xhigh|max)$",
+    "--permission-mode": r"^(default|acceptEdits|plan|auto|dontAsk|bypassPermissions|manual)$",
+    "--allowedTools": TOOLS,
+    "--allowed-tools": TOOLS,
+    "--disallowedTools": TOOLS,
+    "--disallowed-tools": TOOLS,
+    "--add-dir": r"^/[A-Za-z0-9._/@+-]{0,500}$",
+    "--dangerously-skip-permissions": None,
+}
+
+
+def valid_flags(flags):
+    if len(flags) > 20:
+        return False
+    for f in flags:
+        if f[0] not in LAUNCH_FLAGS:
+            return False
+        rule = LAUNCH_FLAGS[f[0]]
+        if rule is None:
+            if len(f) != 1:
+                return False
+        elif len(f) != 2 or not re.match(rule, f[1]):
+            return False
+    return True
+
+
+def run_command(resume_id=None, config=".claude", mode="new", flags=()):
+    """Claude Code continuing a conversation under one account folder, with the approved flags; exec, so no
+    shell is left when it exits. Exactly runCommand in apps/server/src/direct/tmux.ts."""
+    claude = "claude --resume %s" % resume_id if resume_id else ("claude --continue" if mode == "continue" else "claude")
+    extra = "".join(" %s" % f[0] if len(f) == 1 else " %s '%s'" % (f[0], f[1]) for f in flags)
+    return 'PATH="$HOME/.local/bin:$PATH"; exec %s %s%s' % (account_env(config), claude, extra)
 
 
 RUN = re.compile(
-    r'^PATH="\$HOME/\.local/bin:\$PATH"; '
-    r'(?:for f in "\$HOME/(%(c)s)"/projects/\*/(%(i)s)\.jsonl; do .*? done; )?'
-    r'(?:CLAUDE_CONFIG_DIR="\$HOME/(%(c)s)" )?claude(?: --resume (%(i)s)| (--continue))?(; exec "\$\{SHELL:-/bin/sh\}")?$'
+    r'^PATH="\$HOME/\.local/bin:\$PATH"; exec env (?:-u [A-Z_]+ )+(?:-u CLAUDE_CONFIG_DIR|CLAUDE_CONFIG_DIR="\$HOME/(%(c)s)") claude(?: --resume (%(i)s)| (--continue))?((?: --[A-Za-z-]+(?: \'[^\']*\')?)*)$'
     % {"c": CONFIG_SUFFIX, "i": NATIVE_ID}
 )
+FLAG = re.compile(r" (--[A-Za-z-]+)(?: '([^']*)')?")
 
 
 def run_ok(cmd, signin=None):
-    """Only the exact start line Commander builds for a native session. signin: the account folder a
-    sign-in session may use (its line ends with Claude Code, no shell)."""
+    """Only the exact start line Commander builds for a native session, rebuilt from its parsed parts.
+    signin: the account folder a sign-in session may use (no conversation, no flags)."""
     m = RUN.match(cmd)
     if not m:
         return False
-    move_from, move_id, config, resume_id, cont, tail = m.groups()
+    config, resume_id, cont, rest = m.groups()
     config = config or ".claude"
-    if signin is not None:
-        return config == signin and not resume_id and not cont and not move_from and cmd == run_command(config=config, mode="signin")
-    if not tail:
+    # findall gives "" for a flag without a value; no allowed flag takes an empty value.
+    flags = [(f,) if v == "" else (f, v) for f, v in FLAG.findall(rest or "")]
+    if not valid_flags(flags):
         return False
-    if resume_id:
-        if move_from is not None and (move_id != resume_id or move_from == config):
-            return False
-        return cmd == run_command(resume_id, config, move_from=move_from)
-    return not move_from and cmd == run_command(config=config, mode="continue" if cont else "new")
+    if signin is not None:
+        return config == signin and not resume_id and not cont and not flags and cmd == run_command(config=config, mode="signin")
+    return cmd == run_command(resume_id, config, "continue" if cont else "new", flags)
+
+
+PARK_COMMAND = "exec sleep 86400"
+AUTH_BUFFER = "achan-00000000a017"
+SNAP_BUFFER = "achan-00000000a090"
+XFER_BUFFER = "achan-00000000a0f0"
+
+
+def auth_command(config):
+    """Native sign-in status of one account folder. Exactly authCommand in tmux.ts."""
+    return 'PATH="$HOME/.local/bin:$PATH"; o=$(mktemp) || exit 1; %s claude auth status --json > "$o" 2>/dev/null; tmux load-buffer -b %s "$o"; r=$?; rm -f "$o"; tmux set-option -g @achan-auth $r' % (account_env(config), AUTH_BUFFER)
+
+
+def snap_command(name):
+    """The Claude Code process of a session: conversation, config folder, command line. Exactly snapCommand in tmux.ts."""
+    return "; ".join([
+        "t=$(tmux display-message -p -t '=%s:' '#{pane_pid}'); o=$(mktemp) || exit 1; r=2" % name,
+        """for f in "$HOME"/.claude*/sessions/[0-9]*.json; do [ -f "$f" ] || continue; p=${f##*/}; p=${p%.json}; q=$p; n=0; while [ -n "$q" ] && [ "$q" != 0 ] && [ $n -lt 8 ]; do if [ "$q" = "$t" ]; then s=$(sed -n 's/.*"sessionId": *"\\([0-9a-f-]\\{36\\}\\)".*/\\1/p' "$f" | head -n 1); c=${f%/sessions/*}; { echo "sid $s ${c##*/}"; tr '\\000' '\\n' < /proc/$p/cmdline | head -c 8000; } > "$o" && r=0; break 2; fi; q=$(sed 's/.*) //' /proc/$q/stat 2>/dev/null | cut -d' ' -f2); n=$((n+1)); done; done""",
+        """[ $r = 0 ] && tmux load-buffer -b %s "$o"; rm -f "$o"; tmux set-option -t '=%s:' @achan-snap $r""" % (SNAP_BUFFER, name),
+    ])
+
+
+def xfer_command(i, src, dst):
+    """Copies one conversation between two account folders and verifies it. Exactly xferCommand in tmux.ts."""
+    return "; ".join([
+        's="$HOME/%s"; d="$HOME/%s"; o=$(mktemp) || exit 1; n=0; r=0; echo xfer > "$o"' % (src, dst),
+        'for f in "$s"/projects/*/%(i)s.jsonl; do [ -f "$f" ] || continue; n=$((n+1)); p=${f%%/*}; p=${p##*/}; t="$d/projects/$p/%(i)s.jsonl"; if [ -f "$t" ] && ! cmp -s "$f" "$t" && ! head -c "$(wc -c < "$t")" "$f" | cmp -s - "$t"; then r=4; echo "conflict $p" >> "$o"; continue; fi; if mkdir -p "$d/projects/$p" && cp -p "$f" "$t" && cmp -s "$f" "$t"; then echo "copied $p $(wc -c < "$f")" >> "$o"; else r=1; fi; if [ -d "${f%%.jsonl}" ]; then cp -Rp "${f%%.jsonl}" "$d/projects/$p/" || r=1; echo "subagents $(ls "${f%%.jsonl}/subagents" 2>/dev/null | wc -l)" >> "$o"; fi; done' % {"i": i},
+        '[ $n = 0 ] && r=3; for x in file-history session-env; do if [ -d "$s/$x/%(i)s" ]; then mkdir -p "$d/$x" && cp -Rp "$s/$x/%(i)s" "$d/$x/" && echo "copied $x" >> "$o" || r=1; fi; done' % {"i": i},
+        'tmux load-buffer -b %s "$o"; rm -f "$o"; tmux set-option -g @achan-xfer $r' % XFER_BUFFER,
+    ])
+
+
+AUTH_LINE = re.compile(r'^PATH="\$HOME/\.local/bin:\$PATH"; o=\$\(mktemp\) \|\| exit 1; env (?:-u [A-Z_]+ )+(?:-u CLAUDE_CONFIG_DIR|CLAUDE_CONFIG_DIR="\$HOME/(%s)") claude auth status' % CONFIG_SUFFIX)
+XFER_LINE = re.compile(r'^s="\$HOME/(%(c)s)"; d="\$HOME/(%(c)s)"; o=\$\(mktemp\) \|\| exit 1; n=0; r=0; echo xfer > "\$o"; for f in "\$s"/projects/\*/(%(i)s)\.jsonl;' % {"c": CONFIG_SUFFIX, "i": NATIVE_ID})
 
 
 ACCOUNTS_BUFFER = "achan-00000000acc0"
@@ -215,7 +275,7 @@ def tmux_command(args, channels=frozenset()):
         # Copy the session's existing memory into Commander's buffer: only this exact, fixed line.
         ok = len(rest) == 8 and rest[3] == "-c" and bool(WORKDIR.match(rest[4])) and rest[5] == "-t" and target(rest[6], True) and rest[7] == IMPORT_COMMAND
     elif cmd == "show-buffer":
-        ok = rest in (["-b", IMPORT_BUFFER], ["-b", ACCOUNTS_BUFFER])
+        ok = rest in (["-b", IMPORT_BUFFER], ["-b", ACCOUNTS_BUFFER], ["-b", AUTH_BUFFER], ["-b", SNAP_BUFFER], ["-b", XFER_BUFFER])
     elif cmd == "new-window" and rest[:3] == ["-d", "-n", "achan-memory"]:
         # Auto-memory off in the session's folder: only this exact, fixed line, never free text.
         ok = len(rest) == 8 and rest[3] == "-c" and bool(WORKDIR.match(rest[4])) and rest[5] == "-t" and target(rest[6], True) and rest[7] == MEMORY_COMMAND
@@ -224,7 +284,7 @@ def tmux_command(args, channels=frozenset()):
         ok = len(rest) == 6 and rest[3] == "-t" and target(rest[4], True) and rest[5] == sid_command(rest[4][1:-1])
     elif cmd == "respawn-pane":
         # Restart (owner's Restart button): the session's pane runs Claude Code again, continuing its conversation.
-        ok = len(rest) == 6 and rest[:2] == ["-k", "-t"] and target(rest[2], True) and rest[3] == "-c" and bool(WORKDIR.match(rest[4])) and run_ok(rest[5])
+        ok = len(rest) == 6 and rest[:2] == ["-k", "-t"] and target(rest[2], True) and rest[3] == "-c" and bool(WORKDIR.match(rest[4])) and (run_ok(rest[5]) or rest[5] == PARK_COMMAND)
     elif cmd == "new-session":
         # Start a stopped session again (owner's Start button), under its own name and folder.
         signin = rest[2][len("signin-"):] if len(rest) == 6 and rest[2].startswith("signin-") else None
@@ -234,6 +294,17 @@ def tmux_command(args, channels=frozenset()):
             len(rest) == 6 and rest[:2] == ["-d", "-s"] and bool(NAME.match(rest[2])) and rest[3] == "-c" and bool(WORKDIR.match(rest[4]))
             and run_ok(rest[5], None if signin is None else ".claude-" + signin)
         )
+    elif cmd == "new-window" and rest[:3] == ["-d", "-n", "achan-auth"]:
+        # Native sign-in status of one account folder (account switch preflight): only this fixed line.
+        m = AUTH_LINE.match(rest[5]) if len(rest) == 6 else None
+        ok = bool(m) and rest[3] == "-t" and target(rest[4], True) and rest[5] == auth_command(m.group(1) or ".claude")
+    elif cmd == "new-window" and rest[:3] == ["-d", "-n", "achan-snap"]:
+        # The session's own Claude Code process (switch steps): only this fixed line for that same session.
+        ok = len(rest) == 6 and rest[3] == "-t" and target(rest[4], True) and rest[5] == snap_command(rest[4][1:-1])
+    elif cmd == "new-window" and rest[:3] == ["-d", "-n", "achan-xfer"]:
+        # Copy one conversation between two account folders of that user: only this fixed line.
+        m = XFER_LINE.match(rest[5]) if len(rest) == 6 else None
+        ok = bool(m) and m.group(1) != m.group(2) and rest[3] == "-t" and target(rest[4], True) and rest[5] == xfer_command(m.group(3), m.group(1), m.group(2))
     elif cmd == "new-window" and rest[:3] == ["-d", "-n", "achan-accounts"]:
         # Which Claude accounts are signed in there: only this exact, fixed line.
         ok = len(rest) == 6 and rest[3] == "-t" and target(rest[4], True) and rest[5] == ACCOUNTS_COMMAND
@@ -250,13 +321,13 @@ def tmux_command(args, channels=frozenset()):
             and rest[7] == connect_command(m.group(2), m.group(3), m.group(1) or ".claude")
         )
     elif cmd == "show-options" and rest[:2] == ["-v", "-t"]:
-        ok = len(rest) == 4 and target(rest[2], True) and rest[3] == "@achan-sid"
+        ok = len(rest) == 4 and target(rest[2], True) and rest[3] in ("@achan-sid", "@achan-snap")
     elif cmd == "set-option" and rest[:2] == ["-u", "-t"]:
-        ok = len(rest) == 4 and target(rest[2], True) and rest[3] == "@achan-sid"
+        ok = len(rest) == 4 and target(rest[2], True) and rest[3] in ("@achan-sid", "@achan-snap")
     elif cmd == "show-options":
-        ok = rest in (["-gv", "@achan-ok"], ["-gv", "@achan-mem"], ["-gv", "@achan-imp"], ["-gv", "@achan-acc"])
+        ok = rest in (["-gv", "@achan-ok"], ["-gv", "@achan-mem"], ["-gv", "@achan-imp"], ["-gv", "@achan-acc"], ["-gv", "@achan-auth"], ["-gv", "@achan-xfer"])
     elif cmd == "set-option":
-        ok = rest in (["-gu", "@achan-ok"], ["-gu", "@achan-mem"], ["-gu", "@achan-imp"], ["-gu", "@achan-acc"])
+        ok = rest in (["-gu", "@achan-ok"], ["-gu", "@achan-mem"], ["-gu", "@achan-imp"], ["-gu", "@achan-acc"], ["-gu", "@achan-auth"], ["-gu", "@achan-xfer"])
     return cmd if ok else None
 
 

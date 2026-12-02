@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { ACCOUNTS_COMMAND, LIST_FORMAT, runCommand, sidCommand, tmuxArgv } from "../src/direct/tmux";
+import { ACCOUNTS_COMMAND, authCommand, LIST_FORMAT, runCommand, sidCommand, snapCommand, tmuxArgv, xferCommand } from "../src/direct/tmux";
 import { IMPORT_COMMAND, MEMORY_COMMAND } from "../src/direct/service";
 import { createProject, login, startServer, type TestServer } from "./helpers";
 
@@ -187,7 +187,11 @@ describe.skipIf(!canRun)("docker helper: reaches tmux in an allowed container, r
     expect(await run(["lane1", "tmux", "new-session", "-d", "-s", "tl", "-c", "/tmp", `${start}; id`])).toMatchObject({ code: 126 });
     expect(await run(["lane1", "tmux", "respawn-pane", "-k", "-t", "=orch:", "-c", "/tmp", "sh"])).toMatchObject({ code: 126 });
     expect(await run(["lane1", "tmux", "new-session", "-d", "-s", "tl", "-c", "/tmp", start])).toMatchObject({ code: 0 });
-    execFileSync("tmux", ["-L", lab, "kill-session", "-t", "=tl"]);
+    try {
+      execFileSync("tmux", ["-L", lab, "kill-session", "-t", "=tl"], { stdio: "ignore" });
+    } catch {
+      /* exec claude: with no claude in this stand-in the session ends by itself (no shell is left) */
+    }
     // Accounts: the fixed list line; a sign-in session only for its own account folder; switching copies only the conversation.
     expect(await run(["lane1", "tmux", "new-window", "-d", "-n", "achan-accounts", "-t", "=orch:", ACCOUNTS_COMMAND])).toMatchObject({ code: 0 });
     expect(await run(["lane1", "tmux", "new-window", "-d", "-n", "achan-accounts", "-t", "=orch:", `${ACCOUNTS_COMMAND}; id`])).toMatchObject({ code: 126 });
@@ -198,8 +202,24 @@ describe.skipIf(!canRun)("docker helper: reaches tmux in an allowed container, r
     } catch {
       /* it may have ended by itself: this stand-in has no claude */
     }
-    const moved = runCommand({ id: "0f0f0f0f-1111-2222-3333-444444444444", config: ".claude-b", moveFrom: ".claude" });
-    expect(await run(["lane1", "tmux", "respawn-pane", "-k", "-t", "=orch:", "-c", "/tmp", moved.replace("cp -p", "cp -pr")])).toMatchObject({ code: 126 });
+    // Account switch steps: each fixed line exactly, nothing wider (no shell after Claude Code, no free flags).
+    const id = "0f0f0f0f-1111-2222-3333-444444444444";
+    const relaunch = runCommand({ id, config: ".claude-b" }, ".claude", [["--model", "opus"], ["--allowedTools", "Bash(git status) mcp__commander__check_inbox"]]);
+    expect(relaunch).not.toMatch(/SHELL|exec "\$\{/);
+    expect(await run(["lane1", "tmux", "respawn-pane", "-k", "-t", "=orch:", "-c", "/tmp", `${relaunch}; exec sh`])).toMatchObject({ code: 126 });
+    expect(await run(["lane1", "tmux", "respawn-pane", "-k", "-t", "=orch:", "-c", "/tmp", relaunch.replace("'opus'", "'opus;id'")])).toMatchObject({ code: 126 });
+    expect(await run(["lane1", "tmux", "respawn-pane", "-k", "-t", "=orch:", "-c", "/tmp", relaunch.replace("--model", "--mcp-config")])).toMatchObject({ code: 126 });
+    expect(await run(["lane1", "tmux", "respawn-pane", "-k", "-t", "=orch:", "-c", "/tmp", relaunch.replace("env -u ANTHROPIC_API_KEY ", "env ")])).toMatchObject({ code: 126 });
+    expect(await run(["lane1", "tmux", "new-window", "-d", "-n", "achan-auth", "-t", "=orch:", authCommand(".claude-b")])).toMatchObject({ code: 0 });
+    expect(await run(["lane1", "tmux", "new-window", "-d", "-n", "achan-auth", "-t", "=orch:", authCommand(".claude-b").replace("auth status", "auth logout")])).toMatchObject({ code: 126 });
+    expect(await run(["lane1", "tmux", "new-window", "-d", "-n", "achan-snap", "-t", "=orch:", snapCommand("orch")])).toMatchObject({ code: 0 });
+    expect(await run(["lane1", "tmux", "new-window", "-d", "-n", "achan-snap", "-t", "=orch:", snapCommand("tl")])).toMatchObject({ code: 126 });
+    expect(await run(["lane1", "tmux", "show-options", "-v", "-t", "=orch:", "@achan-snap"])).toMatchObject({ code: 0 });
+    expect(await run(["lane1", "tmux", "new-window", "-d", "-n", "achan-xfer", "-t", "=orch:", xferCommand(id, ".claude", ".claude-b")])).toMatchObject({ code: 0 });
+    expect(await run(["lane1", "tmux", "new-window", "-d", "-n", "achan-xfer", "-t", "=orch:", xferCommand(id, ".claude", ".claude-b").replace("cp -p ", "mv ")])).toMatchObject({ code: 126 });
+    expect(await run(["lane1", "tmux", "show-options", "-gv", "@achan-xfer"])).toMatchObject({ code: 0 });
+    expect(await run(["lane1", "tmux", "show-buffer", "-b", "achan-00000000a0f0"])).toMatchObject({ code: 0 });
+    expect(await run(["lane1", "tmux", "respawn-pane", "-k", "-t", "=orch:", "-c", "/tmp", "exec sleep 99"])).toMatchObject({ code: 126 });
     expect(await run(["lane1", "tmux", "new-window", "-d", "-n", "achan-connect", "-c", "/tmp", "-t", "=orch:", connect("https://ai.example/agent-channel/mcp").replace("; claude mcp remove", '; export CLAUDE_CONFIG_DIR="$HOME/.claude-b"; claude mcp remove')])).toMatchObject({ code: 0 });
 
     // A source saved with sudo (before the helper existed) goes through the helper by itself, and

@@ -59,6 +59,7 @@ import { AgentRegistry as AgentIdentities, type AgentIdentity } from "./comms/id
 import { Dispatcher } from "./comms/dispatcher";
 import { ProjectControls } from "./comms/controls";
 import { registerComms } from "./comms/routes";
+import { SwitchEngine } from "./direct/switch";
 import { listProjectAgents } from "./agents/project-agents";
 import { mkdir, writeFile } from "node:fs/promises";
 import { cliCommand } from "./runtimes/registry";
@@ -724,7 +725,58 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
     ...(deps.direct?.binaries ? { binaries: deps.direct.binaries } : {}),
     ...(deps.direct?.commanderSocket ? { commanderSocket: deps.direct.commanderSocket } : {}),
   });
-  registerDirect(app, ctx, direct, { channel, channelUrls, autoConnect: process.env.AICOMMANDER_DIRECT_AUTOCONNECT !== "0" });
+  // Account switches of native sessions: one recoverable operation each (direct/switch.ts).
+  const d = direct;
+  const publicChannelUrl = channelUrls.find((u) => /^https:\/\//.test(u)) ?? null;
+  const urlFor = (source: string) => (d.sourceInfo(source)?.kind === "docker" ? publicChannelUrl : localChannelUrl);
+  const installRotation = async (agent: AgentIdentity, path: string, config: string, promote: boolean) => {
+    const m = channel.byTarget(agent.projectId, agent.source, agent.session);
+    const url = urlFor(agent.source);
+    if (!m) return { ok: true as const };
+    if (!url) return { ok: false as const, reason: "no channel address this session can reach (AICOMMANDER_ALLOWED_ORIGINS)" };
+    const token = await channel.prepareRotation(m.id);
+    const r = await d.installChannel(agent.source, agent.session, path, url, token, config);
+    if (!r.ok) {
+      await channel.discardRotation(m.id);
+      return r;
+    }
+    if (promote) await channel.promoteRotation(m.id);
+    return { ok: true as const };
+  };
+  const switches = await SwitchEngine.load({
+    files: store.files,
+    agents: agentRegistry2,
+    dispatcher,
+    paused: () => writePause.paused,
+    control: (pid) => controls.state(pid),
+    ...(process.env.AICOMMANDER_SWITCH_VERIFY_SECONDS ? { verifyTimeoutMs: Number(process.env.AICOMMANDER_SWITCH_VERIFY_SECONDS) * 1000 } : {}),
+    ...(process.env.AICOMMANDER_SWITCH_AUTH_METHODS ? { acceptedAuthMethods: process.env.AICOMMANDER_SWITCH_AUTH_METHODS.split(",").map((x) => x.trim()).filter(Boolean) } : {}),
+    audit: (op, detail) => void audit({ type: "direct.account_switch", outcome: op.step === "failed" ? "failed" : "succeeded", actor: { kind: "service", id: "commander:switch" }, projectId: op.projectId as ProjectIdT, detail: `${op.agent} ${op.id}: ${detail}` }).catch(() => undefined),
+    runtime: {
+      accounts: (pid, source) => d.accounts(pid as ProjectIdT, source, true),
+      authStatus: (pid, source, name, config) => d.authStatus(pid, source, name, config),
+      snapshot: (pid, source, name) => d.snapshot(pid, source, name),
+      pane: (_pid, source, name) => d.paneObserve(source, name),
+      park: (pid, source, name) => d.park(pid, source, name),
+      transfer: (pid, source, name, id, from, to) => d.transfer(pid, source, name, id, from, to),
+      launch: (pid, source, name, id, config, flags) => d.launchNative(pid, source, name, id, config, flags),
+      commit: (pid, source, name, id, config) => d.commitNative(pid, source, name, id, config),
+      path: (pid, source, name) => d.nativePath(pid, source, name),
+      channel: {
+        memberOf: (a) => channel.byTarget(a.projectId, a.source, a.session),
+        prepare: (a, path, config) => installRotation(a, path, config, false),
+        promote: async (id) => void (await channel.promoteRotation(id)),
+        discard: (id) => channel.discardRotation(id),
+        reinstall: (a, path, config) => installRotation(a, path, config, true),
+        lastCall: (id) => channel.lastCall(id),
+      },
+      independentWorkers: async (pid) => {
+        const lane = await d.glmLane(pid as ProjectIdT).catch(() => null);
+        return lane ? [{ name: "GLM coder lane", kind: "glm-lane", evidence: "runs in its own service, not in the switched Claude Code runtime" }] : [];
+      },
+    },
+  });
+  registerDirect(app, ctx, direct, { channel, channelUrls, autoConnect: process.env.AICOMMANDER_DIRECT_AUTOCONNECT !== "0", switches });
   registerSteering(app, ctx);
   registerWorkspace(app, ctx);
   const discovery = new ProjectDiscovery(workspace, ctx.brain);

@@ -34,12 +34,17 @@ export const ChannelMember = z.strictObject({
   createdAt: z.string(),
   /** When Claude Code's own auto-memory was turned off in this session's folder (memory lives in Commander). */
   memoryOffAt: z.string().optional(),
+  /**
+   * A token prepared for the session's next runtime (an account switch installs it in the target account
+   * before the source stops). It becomes the token when the old runtime is confirmed stopped.
+   */
+  pendingTokenHash: z.string().regex(/^[0-9a-f]{64}$/).optional(),
 });
 export type ChannelMember = z.infer<typeof ChannelMember>;
 const MembersFile = z.strictObject({ schemaVersion: z.literal(1), members: z.array(ChannelMember).max(500) });
 
-export type MemberView = Omit<ChannelMember, "tokenHash">;
-const view = ({ tokenHash: _t, ...m }: ChannelMember): MemberView => m;
+export type MemberView = Omit<ChannelMember, "tokenHash" | "pendingTokenHash"> & { viaPending?: boolean };
+const view = ({ tokenHash: _t, pendingTokenHash: _p, ...m }: ChannelMember): MemberView => m;
 
 /** Drops C0/C1 control characters (ESC, CR, ...) and DEL; keeps tab and line feed. */
 export const plainText = (t: string): string => t.replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, "");
@@ -83,6 +88,7 @@ export interface RosterEntry {
 export class ChannelService {
   private members: ChannelMember[] = [];
   private readonly sent = new Map<string, number[]>();
+  private readonly calls = new Map<string, { at: number; pending: boolean }>();
 
   private constructor(private readonly deps: ChannelDeps) {}
 
@@ -152,8 +158,50 @@ export class ChannelService {
   authenticate(token: string): MemberView | null {
     if (!TOKEN.test(token)) return null;
     const h = hash(token);
-    const m = this.members.find((x) => x.tokenHash === h);
-    return m ? view(m) : null;
+    const m = this.members.find((x) => x.tokenHash === h || x.pendingTokenHash === h);
+    if (!m) return null;
+    const call = { at: (this.deps.now ?? Date.now)(), pending: m.pendingTokenHash === h };
+    this.calls.set(m.id, call);
+    return { ...view(m), ...(call.pending ? { viaPending: true } : {}) };
+  }
+
+  /** The last authenticated call of a member's runtime (in this process), and whether it used the prepared token. */
+  lastCall(memberId: string): { at: number; pending: boolean } | null {
+    return this.calls.get(memberId) ?? null;
+  }
+
+  /** Prepares a token for the member's next runtime; the current one keeps working until promote(). */
+  async prepareRotation(id: string): Promise<string> {
+    const token = `acht_${randomBytes(32).toString("base64url")}`;
+    await this.mutate((cur) => {
+      if (!cur.some((x) => x.id === id)) throw new HttpError(404, "not_found", "no such channel member");
+      return cur.map((m) => (m.id === id ? { ...m, pendingTokenHash: hash(token) } : m));
+    });
+    return token;
+  }
+
+  /** The old runtime is gone: the prepared token becomes the only one (the old token stops working). */
+  async promoteRotation(id: string): Promise<boolean> {
+    let done = false;
+    await this.mutate((cur) =>
+      cur.map((m) => {
+        if (m.id !== id || !m.pendingTokenHash) return m;
+        done = true;
+        const { pendingTokenHash, ...rest } = m;
+        return { ...rest, tokenHash: pendingTokenHash };
+      }),
+    );
+    return done;
+  }
+
+  async discardRotation(id: string): Promise<void> {
+    await this.mutate((cur) =>
+      cur.map((m) => {
+        if (m.id !== id || !m.pendingTokenHash) return m;
+        const { pendingTokenHash: _p, ...rest } = m;
+        return rest;
+      }),
+    );
   }
 
   /** Read, change and write the member list as one step, so concurrent changes never overwrite each other. */

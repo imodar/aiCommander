@@ -1,0 +1,235 @@
+import { readFileSync } from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { CommanderStore } from "@aicommander/filestore";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { Dispatcher } from "../src/comms/dispatcher";
+import { type AgentIdentity, AgentRegistry } from "../src/comms/identity";
+import { CommsJournal } from "../src/comms/journal";
+import { SwitchEngine, type SwitchRuntime } from "../src/direct/switch";
+import type { LaunchFlag } from "../src/direct/tmux";
+
+/*
+ * The switch operation against a simulated runtime (no tmux, no Claude Code): every step's evidence
+ * is controlled, so refusals, crashes and recovery are exercised deterministically. The end-to-end run
+ * through real tmux and the docker helper's fixed lines is in switch-tmux.test.ts.
+ */
+
+const ID = "0f0f0f0f-1111-2222-3333-444444444444";
+const idle = readFileSync(path.join(__dirname, "fixtures", "panes", "claude-idle.txt"), "utf8").split("\n");
+const busy = readFileSync(path.join(__dirname, "fixtures", "panes", "claude-busy.txt"), "utf8").split("\n");
+
+class FakeRuntime implements SwitchRuntime {
+  /** The process in the pane: null = none. */
+  proc: { sessionId: string; config: string; argv: string[] } | null = { sessionId: ID, config: ".claude", argv: ["/home/u/.local/bin/claude", "--resume", ID, "--model", "opus"] };
+  screen = idle;
+  auth: Record<string, Record<string, unknown>> = { ".claude-b": { loggedIn: true, authMethod: "claude.ai", apiProvider: "firstParty" } };
+  transcripts: Record<string, string> = { ".claude": "turn1\n" };
+  parkIgnored = false;
+  crashOnLaunch = false;
+  channelFails = false;
+  calls: string[] = [];
+  channelCall: { at: number; pending: boolean } | null = null;
+  promoted = 0;
+  discarded = 0;
+  async accounts() {
+    return [".claude", ".claude-b", ".claude-c", ".claude-d"].map((config) => ({ config, signedIn: true }));
+  }
+  async authStatus(_p: string, _s: string, _n: string, config: string) {
+    this.calls.push(`auth ${config}`);
+    return { ok: true as const, status: this.auth[config] ?? { loggedIn: false, authMethod: "none", apiProvider: "firstParty" } };
+  }
+  async snapshot() {
+    return this.proc;
+  }
+  async pane() {
+    return { command: this.proc ? "claude" : "sleep", lines: this.proc ? this.screen : ["$ "] };
+  }
+  async park() {
+    this.calls.push("park");
+    if (!this.parkIgnored) this.proc = null;
+  }
+  async transfer(_p: string, _s: string, _n: string, id: string, from: string, to: string) {
+    this.calls.push(`xfer ${from}->${to}`);
+    const src = this.transcripts[from];
+    if (src === undefined || id !== ID) return { code: "3", manifest: [] };
+    const dst = this.transcripts[to];
+    if (dst !== undefined && dst !== src && !src.startsWith(dst)) return { code: "4", manifest: [`conflict p`] };
+    this.transcripts[to] = src;
+    return { code: "0", manifest: [`copied p ${src.length}`, "subagents 2"] };
+  }
+  async launch(_p: string, _s: string, _n: string, id: string, config: string, flags: LaunchFlag[]) {
+    this.calls.push(`launch ${config} ${JSON.stringify(flags)}`);
+    if (this.crashOnLaunch) throw new Error("Commander stopped here");
+    this.proc = { sessionId: id, config, argv: ["/home/u/.local/bin/claude", "--resume", id, ...flags.flat().filter((x): x is string => x !== undefined)] };
+    this.screen = idle;
+    // The new runtime connects to the channel with the prepared token, and adds to the conversation.
+    this.channelCall = { at: Date.now() + 1, pending: false };
+    this.transcripts[config] = `${this.transcripts[config] ?? ""}turn-on-${config}\n`;
+  }
+  async commit() {
+    this.calls.push("commit");
+  }
+  path() {
+    return "/srv/app";
+  }
+  channel = {
+    memberOf: () => ({ id: "am_0000000000000001" }),
+    prepare: async (_a: AgentIdentity, _p: string, config: string) => (this.calls.push(`prepare ${config}`), this.channelFails ? { ok: false as const, reason: "claude mcp add exited with 1" } : { ok: true as const }),
+    promote: async () => void this.promoted++,
+    discard: async () => void this.discarded++,
+    reinstall: async (_a: AgentIdentity, _p: string, config: string) => (this.calls.push(`reinstall ${config}`), { ok: true as const }),
+    lastCall: () => this.channelCall,
+  };
+  async independentWorkers() {
+    return [{ name: "GLM coder lane", kind: "glm-lane", evidence: "own service" }];
+  }
+}
+
+describe("account switch: recoverable operation (simulated runtime)", () => {
+  let root: string;
+  let store: CommanderStore;
+  let rt: FakeRuntime;
+  beforeEach(async () => {
+    root = await mkdtemp(path.join(os.tmpdir(), "switch-"));
+    store = await CommanderStore.open(root, { filesystemPolicy: "allow-untrusted-for-tests" });
+    rt = new FakeRuntime();
+  });
+  afterEach(async () => {
+    await store.close();
+    await rm(root, { recursive: true, force: true });
+  });
+
+  async function setup(over: Partial<{ verifyTimeoutMs: number }> = {}) {
+    const agents = await AgentRegistry.load(store.files);
+    const journal = await CommsJournal.open(store.files);
+    const dispatcher = new Dispatcher({ journal, agents, transport: { observe: async () => ({ command: "claude", lines: rt.proc ? rt.screen : null }), paste: async () => {}, enter: async () => {} }, policy: { paused: () => false, projectStatus: async () => "active", control: () => "none" }, canReceive: () => true, sleep: async () => {} });
+    let a = await agents.observe({ projectId: "prj_1", name: "orch", origin: "native", source: "auto-lane1", session: "orch", host: { kind: "docker" }, nativeSessionId: ID, account: ".claude" });
+    await agents.setState(a.agentId, "active", "test");
+    a = agents.get(a.agentId)!;
+    const engine = await SwitchEngine.load({ files: store.files, agents, dispatcher, runtime: rt, paused: () => false, control: () => "none", sleep: async () => {}, verifyTimeoutMs: 50, ...over });
+    return { agents, dispatcher, engine, a };
+  }
+  const by = { kind: "owner", id: "owner", name: "Modar" };
+
+  it("idle A -> B: preserves conversation, flags and channel; holds messages; fences the old runtime; reports workers", async () => {
+    const { agents, dispatcher, engine, a } = await setup();
+    const op = await engine.request({ agent: a, to: ".claude-b", by });
+    const done = (await engine.settle(op.id))!;
+    expect(done.step).toBe("committed");
+    expect(done.history.map((h) => `${h.step}:${h.outcome}`)).toEqual(expect.arrayContaining(["preflight:ok", "safe_point:ok", "old_stopped:ok", "transferred:ok", "launched:ok", "verified:ok", "committed:ok"]));
+    // Order: the target's channel is prepared before the source stops; the old runtime stops before the new one starts.
+    const order = rt.calls.filter((c) => /^(prepare|park|launch)/.test(c)).map((c) => c.split(" ")[0]);
+    expect(order).toEqual(["prepare", "park", "launch"]);
+    expect(rt.calls).toContain(`launch .claude-b ${JSON.stringify([["--model", "opus"]])}`);
+    expect(rt.promoted).toBe(1);
+    expect(rt.proc).toMatchObject({ sessionId: ID, config: ".claude-b" });
+    const after = agents.get(a.agentId)!;
+    expect(after.binding).toMatchObject({ state: "active", account: ".claude-b", nativeSessionId: ID });
+    expect(after.binding.generation).toBe(a.binding.generation + 1);
+    expect(done.auth?.verdict).toMatch(/own login/);
+    expect(done.quota).toBe("unknown");
+    expect(done.workers).toEqual([
+      expect.objectContaining({ kind: "claude-subagent", state: "completed" }),
+      expect.objectContaining({ kind: "glm-lane", state: "surviving" }),
+    ]);
+    expect(dispatcher.list()).toEqual([]);
+  });
+
+  it("refuses before touching the source: target not signed in, inherited auth route, missing transcript, channel setup failure", async () => {
+    const { agents, engine, a } = await setup();
+    const fail = async (to: string) => (await engine.settle((await engine.request({ agent: agents.get(a.agentId)!, to, by })).id))!;
+    const notSigned = await fail(".claude-c");
+    expect(notSigned.step).toBe("failed");
+    expect(notSigned.failure?.reason).toMatch(/not signed in/);
+    rt.auth[".claude-d"] = { loggedIn: true, authMethod: "oauth_token", apiProvider: "firstParty" };
+    const inherited = await fail(".claude-d");
+    expect(inherited.failure?.reason).toMatch(/oauth_token.*not this account folder's own login/);
+    rt.transcripts = {};
+    const missing = await fail(".claude-b");
+    expect(missing.failure?.reason).toMatch(/no transcript/);
+    rt.transcripts = { ".claude": "turn1\n" };
+    rt.channelFails = true;
+    const chan = await fail(".claude-b");
+    expect(chan.failure?.reason).toMatch(/Agent Channel could not be set up/);
+    // None of them stopped or relaunched anything, and the session is released.
+    expect(rt.calls.filter((c) => c === "park" || c.startsWith("launch"))).toEqual([]);
+    expect(rt.proc?.config).toBe(".claude");
+    expect(agents.get(a.agentId)!.binding.state).toBe("active");
+    for (const op of [notSigned, inherited, missing, chan]) expect(op.failure?.recovery).toEqual(["retry", "abandon"]);
+  });
+
+  it("refuses a busy session unless interruption was chosen, and a session waiting on a prompt", async () => {
+    const { engine, a, agents } = await setup();
+    rt.screen = busy;
+    const op = (await engine.settle((await engine.request({ agent: a, to: ".claude-b", by })).id))!;
+    expect(op.failure?.reason).toMatch(/not idle/);
+    const op2 = (await engine.settle((await engine.request({ agent: agents.get(a.agentId)!, to: ".claude-b", by, mode: "interrupt" })).id))!;
+    expect(op2.step).toBe("committed");
+    expect(op2.workers?.[0]).toMatchObject({ state: "unknown" });
+    expect(op2.history.at(-1)!.detail).toMatch(/interrupted turn must be checked/);
+  });
+
+  it("one switch per agent at a time", async () => {
+    const { engine, a } = await setup();
+    rt.crashOnLaunch = true;
+    const op = (await engine.settle((await engine.request({ agent: a, to: ".claude-b", by })).id))!;
+    expect(op.step).toBe("failed");
+    await expect(engine.request({ agent: a, to: ".claude-b", by })).rejects.toThrow(/waiting for recovery/);
+  });
+
+  it("never lets two runtimes run: if the old process does not stop, the switch stops there", async () => {
+    const { engine, a } = await setup();
+    rt.parkIgnored = true;
+    const op = (await engine.settle((await engine.request({ agent: a, to: ".claude-b", by })).id))!;
+    expect(op.step).toBe("failed");
+    expect(op.failure?.reason).toMatch(/still running/);
+    expect(rt.calls.some((c) => c.startsWith("launch"))).toBe(false);
+    expect(rt.promoted).toBe(0);
+  });
+
+  it("a Commander crash during cutover is reported as interrupted, not as success, and retry finishes it", async () => {
+    const first = await setup();
+    rt.crashOnLaunch = true;
+    const op = (await first.engine.settle((await first.engine.request({ agent: first.a, to: ".claude-b", by })).id))!;
+    expect(op.reached).toBe("transferred");
+    // Simulate the process dying mid-operation: an unfinished step on disk, then a restart.
+    const raw = await store.files.readJson(["settings", "switch-operations.json"], (await import("zod")).z.any());
+    raw.operations[0].step = "launched";
+    raw.operations[0].reached = "transferred";
+    delete raw.operations[0].failure;
+    await store.files.writeJson(["settings", "switch-operations.json"], (await import("zod")).z.any(), raw);
+    const again = await SwitchEngine.load({ files: store.files, agents: first.agents, dispatcher: first.dispatcher, runtime: rt, paused: () => false, control: () => "none", sleep: async () => {}, verifyTimeoutMs: 50 });
+    const loaded = again.get(op.id)!;
+    expect(loaded.step).toBe("interrupted");
+    expect(loaded.failure?.recovery).toEqual(["retry", "rollback"]);
+    expect(first.agents.get(first.a.agentId)!.binding.state).toBe("switching");
+    rt.crashOnLaunch = false;
+    await again.recover(op.id, "retry", "Modar");
+    expect((await again.settle(op.id))!.step).toBe("committed");
+    expect(rt.calls.filter((c) => c === "park")).toHaveLength(1);
+  });
+
+  it("verification failure keeps the operation open; rollback copies the target's turns back and restores the source", async () => {
+    const { engine, a, agents } = await setup();
+    const realLaunch = rt.launch.bind(rt);
+    rt.launch = async (...args) => {
+      await realLaunch(...args);
+      rt.channelCall = null; // the new runtime never reaches the channel
+    };
+    const op = (await engine.settle((await engine.request({ agent: a, to: ".claude-b", by })).id))!;
+    expect(op.step).toBe("failed");
+    expect(op.failure?.reason).toMatch(/not verified: the new runtime has not reached the Agent Channel/);
+    expect(agents.get(a.agentId)!.binding.state).toBe("switching");
+    rt.launch = realLaunch;
+    await engine.recover(op.id, "rollback", "Modar");
+    const back = (await engine.settle(op.id))!;
+    expect(back.step).toBe("rolled_back");
+    expect(rt.calls).toContain("xfer .claude-b->.claude");
+    expect(rt.transcripts[".claude"]).toContain("turn-on-.claude-b");
+    expect(rt.calls).toContain("reinstall .claude");
+    expect(rt.proc).toMatchObject({ config: ".claude", sessionId: ID });
+    expect(agents.get(a.agentId)!.binding).toMatchObject({ state: "active", account: ".claude" });
+  });
+});

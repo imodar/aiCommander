@@ -33,6 +33,14 @@ import {
   sq,
   sudoersFor,
   helperSetupFor,
+  authCommand,
+  AUTH_BUFFER,
+  type LaunchFlag,
+  PARK_COMMAND,
+  snapCommand,
+  SNAP_BUFFER,
+  xferCommand,
+  XFER_BUFFER,
   type TmuxBinaries,
   type TmuxSession,
   TmuxSource,
@@ -973,48 +981,148 @@ export class DirectService {
     return { session, config };
   }
 
-  /**
-   * Moves a remembered session to another signed-in account: its conversation file is copied into that
-   * account's config folder, then Claude Code runs again there with --resume (restart in place, or
-   * start when stopped). `beforeRestart` runs first (the agent channel is added to that account).
-   */
-  async switchAccount(
-    projectId: ProjectId,
-    source: string,
-    name: string,
-    to: string,
-    beforeRestart?: (rec: NativeRecord) => Promise<void>,
-  ): Promise<{ restarted: boolean; from: string; to: string }> {
-    if (this.deps.paused()) throw new HttpError(423, "unavailable", "AI actions are paused (Backup & Recovery). Resume them to switch accounts.", true);
-    if (!CONFIG_SUFFIX.test(to)) throw new HttpError(400, "invalid_input", "invalid account");
+  // ---- account switch steps (direct/switch.ts runs them as one recoverable operation) ----------
+
+  /** The source of a remembered native session, checked against the project. */
+  private nativeSource(projectId: string, source: string, name: string): { rec: NativeRecord; src: NonNullable<ReturnType<DirectService["sourceById"]>> } {
     const rec = this.natives.find((r) => r.projectId === projectId && r.source === source && r.name === name);
     if (!rec) throw new HttpError(404, "not_found", "Commander has not seen a Claude Code session by that name in this project");
     const src = this.hasSource(source, projectId) ? this.sourceById(source) : null;
-    if (!src) throw new HttpError(409, "conflict", "that session's source is not reachable now; open the project screen again");
-    const accounts = await this.accounts(projectId, source, true);
-    if (!accounts.some((a) => a.config === to && a.signedIn)) throw new HttpError(409, "conflict", "that account is not signed in there yet");
+    if (!src || source === COMMANDER_SOURCE_ID) throw new HttpError(409, "conflict", "that session's source is not reachable now; open the project screen again");
+    return { rec, src };
+  }
+
+  /** Runs one of the fixed lines in a hidden window of the session's tmux server and waits for its result option. */
+  private async hidden(src: NonNullable<ReturnType<DirectService["sourceById"]>>, o: { window: string; target: string; cwd?: string; cmd: string; option: string; global: boolean; buffer?: string; timeoutMs: number }): Promise<{ code: string; text: string | null }> {
+    const key = `install:${src.container ?? "local"}:${src.socket ?? ""}`;
+    const prev = this.delivering.get(key) ?? Promise.resolve();
+    const run = prev.catch(() => {}).then(async () => {
+      const scope = o.global ? ["-gu"] : ["-u", "-t", `=${o.target}:`];
+      const show = o.global ? ["-gv"] : ["-v", "-t", `=${o.target}:`];
+      await this.run(tmuxArgv(src, this.bin, ["set-option", ...scope, o.option]));
+      const r = await this.run(tmuxArgv(src, this.bin, ["new-window", "-d", "-n", o.window, ...(o.cwd ? ["-c", o.cwd] : []), "-t", `=${o.target}:`, o.cmd]));
+      if (r.code !== 0) throw new Error(r.stderr.trim().split("\n").slice(-1)[0]?.slice(0, 200) || `exit ${r.code}`);
+      for (let i = 0; i < Math.ceil(o.timeoutMs / 250); i++) {
+        await new Promise((res) => setTimeout(res, 250));
+        const v = await this.run(tmuxArgv(src, this.bin, ["show-options", ...show, o.option]));
+        const code = v.code === 0 ? v.stdout.trim() : "";
+        if (!code) continue;
+        let text: string | null = null;
+        if (o.buffer && code === "0") {
+          const b = await this.run(tmuxArgv(src, this.bin, ["show-buffer", "-b", o.buffer]));
+          await this.run(tmuxArgv(src, this.bin, ["delete-buffer", "-b", o.buffer]));
+          text = b.code === 0 ? b.stdout : null;
+        }
+        return { code, text };
+      }
+      throw new Error(`${o.window} did not finish in time`);
+    });
+    const done = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.delivering.set(key, done);
+    try {
+      return await run;
+    } finally {
+      if (this.delivering.get(key) === done) this.delivering.delete(key);
+    }
+  }
+
+  /** A tmux session of that source to run hidden windows in (the session itself when it exists). */
+  private async anchor(src: NonNullable<ReturnType<DirectService["sourceById"]>>, name: string): Promise<string> {
     const list = await this.tmuxSessions(src);
     if ("error" in list) throw new HttpError(502, "unavailable", `could not reach that session's tmux: ${list.error}`);
-    const running = list.sessions.some((t) => t.name === name);
-    if (running) {
-      this.sidLookups.delete(`${projectId}|${source}|${name}`);
-      await this.lookupSid(rec).catch(() => {});
+    const t = list.sessions.find((x) => x.name === name) ?? list.sessions[0];
+    if (!t) throw new HttpError(409, "conflict", "no tmux session runs there to work from");
+    return t.name;
+  }
+
+  /** `claude auth status --json` for one account folder, with every inherited auth variable removed. */
+  async authStatus(projectId: string, source: string, name: string, config: string): Promise<{ ok: true; status: Record<string, unknown> } | { ok: false; reason: string }> {
+    const { src } = this.nativeSource(projectId, source, name);
+    try {
+      const target = await this.anchor(src, name);
+      const r = await this.hidden(src, { window: "achan-auth", target, cmd: authCommand(config), option: "@achan-auth", global: true, buffer: AUTH_BUFFER, timeoutMs: 30_000 });
+      if (r.code !== "0" || !r.text) return { ok: false, reason: "claude auth status did not answer" };
+      const j = JSON.parse(r.text) as Record<string, unknown>;
+      return { ok: true, status: j };
+    } catch (e) {
+      return { ok: false, reason: e instanceof Error ? e.message.slice(0, 200) : String(e) };
     }
-    if (!rec.resumeId) throw new HttpError(409, "conflict", "Commander does not know this session's conversation yet (it is found while the session runs); try again in a minute");
-    const from = rec.config ?? ".claude";
-    if (from === to) return { restarted: false, from, to };
-    if (running && beforeRestart) await beforeRestart({ ...rec, config: to });
-    const cmd = runCommand({ id: rec.resumeId, config: to, moveFrom: from });
-    const r = await this.run(
-      tmuxArgv(src, this.bin, running ? ["respawn-pane", "-k", "-t", `=${name}:`, "-c", rec.path, cmd] : ["new-session", "-d", "-s", name, "-c", rec.path, cmd]),
-    );
-    if (r.code !== 0) throw new HttpError(502, "unavailable", `tmux could not restart ${name}: ${r.stderr.trim().split("\n").slice(-1)[0]?.slice(0, 300) || `exit ${r.code}`}`);
-    rec.config = to;
-    rec.seenAt = nowTimestamp();
-    rec.startedAt = rec.seenAt;
+  }
+
+  /** The Claude Code process in the session's pane now: conversation, config folder and command line (null: none runs). */
+  async snapshot(projectId: string, source: string, name: string): Promise<{ sessionId: string; config: string; argv: string[] } | null> {
+    const { src } = this.nativeSource(projectId, source, name);
+    const list = await this.tmuxSessions(src);
+    if ("error" in list) throw new HttpError(502, "unavailable", `could not reach that session's tmux: ${list.error}`);
+    if (!list.sessions.some((t) => t.name === name)) return null;
+    const r = await this.hidden(src, { window: "achan-snap", target: name, cmd: snapCommand(name), option: "@achan-snap", global: false, buffer: SNAP_BUFFER, timeoutMs: 10_000 });
+    if (r.code === "2") return null;
+    if (r.code !== "0" || !r.text) throw new HttpError(502, "unavailable", "could not read the session's process");
+    const [head = "", ...argv] = r.text.replace(/\n$/, "").split("\n");
+    const m = /^sid ([0-9a-f-]{36}) (\S+)$/.exec(head);
+    if (!m || !NATIVE_ID.test(m[1]!) || !CONFIG_SUFFIX.test(m[2]!)) throw new HttpError(502, "unavailable", "the session's process could not be identified");
+    return { sessionId: m[1]!, config: m[2]!, argv };
+  }
+
+  /** Ends the session's runtime: its pane is respawned on a parked placeholder (tmux kills the old process). */
+  async park(projectId: string, source: string, name: string): Promise<void> {
+    const { rec, src } = this.nativeSource(projectId, source, name);
+    const r = await this.run(tmuxArgv(src, this.bin, ["respawn-pane", "-k", "-t", `=${name}:`, "-c", rec.path, PARK_COMMAND]));
+    if (r.code !== 0) throw new HttpError(502, "unavailable", `tmux could not stop ${name}: ${r.stderr.trim().split("\n").slice(-1)[0]?.slice(0, 200) || `exit ${r.code}`}`);
+  }
+
+  /** Copies a conversation between two account folders of that user and verifies it (xferCommand codes). */
+  async transfer(projectId: string, source: string, name: string, id: string, from: string, to: string): Promise<{ code: "0" | "1" | "3" | "4" | string; manifest: string[] }> {
+    const { src } = this.nativeSource(projectId, source, name);
+    const target = await this.anchor(src, name);
+    const r = await this.hidden(src, { window: "achan-xfer", target, cmd: xferCommand(id, from, to), option: "@achan-xfer", global: true, buffer: XFER_BUFFER, timeoutMs: 60_000 });
+    let manifest: string[] = [];
+    if (r.code !== "0") {
+      // The buffer is loaded whatever the result: read it for the reason.
+      const b = await this.run(tmuxArgv(src, this.bin, ["show-buffer", "-b", XFER_BUFFER]));
+      await this.run(tmuxArgv(src, this.bin, ["delete-buffer", "-b", XFER_BUFFER]));
+      if (b.code === 0) manifest = b.stdout.split("\n").filter(Boolean).slice(1, 50);
+    } else manifest = (r.text ?? "").split("\n").filter(Boolean).slice(1, 50);
+    return { code: r.code, manifest };
+  }
+
+  /** Starts Claude Code in the session's pane: that conversation, that account folder, those approved flags, no shell after it. */
+  async launchNative(projectId: string, source: string, name: string, id: string, config: string, flags: LaunchFlag[]): Promise<void> {
+    const { rec, src } = this.nativeSource(projectId, source, name);
+    const cmd = runCommand({ id, config }, config, flags);
+    const list = await this.tmuxSessions(src);
+    const running = "sessions" in list && list.sessions.some((t) => t.name === name);
+    const r = await this.run(tmuxArgv(src, this.bin, running ? ["respawn-pane", "-k", "-t", `=${name}:`, "-c", rec.path, cmd] : ["new-session", "-d", "-s", name, "-c", rec.path, cmd]));
+    if (r.code !== 0) throw new HttpError(502, "unavailable", `tmux could not start ${name}: ${r.stderr.trim().split("\n").slice(-1)[0]?.slice(0, 200) || `exit ${r.code}`}`);
+    rec.startedAt = nowTimestamp();
     rec.idAt = null;
     await this.saveNatives().catch(() => {});
-    return { restarted: running, from, to };
+  }
+
+  /** Records the session's verified conversation and account folder after a switch. */
+  async commitNative(projectId: string, source: string, name: string, id: string, config: string): Promise<void> {
+    const { rec } = this.nativeSource(projectId, source, name);
+    rec.resumeId = id;
+    rec.config = config;
+    rec.idAt = nowTimestamp();
+    rec.seenAt = rec.idAt;
+    await this.saveNatives();
+  }
+
+  /** The folder a remembered session works in. */
+  nativePath(projectId: string, source: string, name: string): string {
+    return this.nativeSource(projectId, source, name).rec.path;
+  }
+
+  /** Re-reads which conversation runs in the session (fresh, not the cached value). */
+  async refreshSid(projectId: string, source: string, name: string): Promise<NativeRecord> {
+    const { rec } = this.nativeSource(projectId, source, name);
+    this.sidLookups.delete(`${projectId}|${source}|${name}`);
+    await this.lookupSid(rec).catch(() => {});
+    return rec;
   }
 
   /** Forgets a remembered session (it no longer shows as stopped). */

@@ -6,6 +6,7 @@ import { SSE_HEADERS } from "../events/sse";
 import { HttpError } from "../http/errors";
 import type { ChannelService } from "../channel/service";
 import type { DirectService } from "./service";
+import type { SwitchEngine } from "./switch";
 import { TmuxSource } from "./tmux";
 
 const Attach = z.strictObject({
@@ -53,7 +54,7 @@ export function registerDirect(
   app: FastifyInstance,
   ctx: AppContext,
   direct: DirectService,
-  ch: { channel: ChannelService; channelUrls: string[]; autoConnect?: boolean },
+  ch: { channel: ChannelService; channelUrls: string[]; autoConnect?: boolean; switches?: SwitchEngine },
 ): void {
   const localUrl = ch.channelUrls[0] ?? null;
   const publicUrl = ch.channelUrls.find((u) => /^https:\/\//.test(u)) ?? null;
@@ -240,25 +241,55 @@ export function registerDirect(
   });
 
   /**
-   * Moves orch, tl, ... to another signed-in account, continuing the same conversation. Its agent
-   * channel moves with it (a new token, added to that account's settings before it restarts).
+   * Moves orch, tl, ... to another signed-in account, continuing the same conversation, as one
+   * recoverable operation (direct/switch.ts). Answers once the operation is recorded; its progress is
+   * at GET /api/direct/switch/:id. An advisor's request arrives as an approval the owner decided:
+   * pass its approvalId and the approval is consumed for exactly this switch.
    */
-  app.post("/api/direct/projects/:pid/native/switch", async (req) => {
+  app.post("/api/direct/projects/:pid/native/switch", async (req, reply) => {
+    const p = owner(req);
+    const pid = await project(req);
+    const body = z.strictObject({ source: z.string().min(1).max(40), session: z.string().min(1).max(64), account: z.string().min(1).max(60), mode: z.enum(["idle", "interrupt"]).default("idle"), approvalId: z.string().max(40).optional() }).parse(req.body ?? {});
+    if (!ch.switches || !ctx.comms) throw new HttpError(503, "unavailable", "account switching is not available on this server", true);
+    await ctx.comms.refreshAgents(pid);
+    const member = ch.channel.byTarget(pid, body.source, body.session);
+    let agent = member ? await ctx.comms.identityOf(member) : ctx.comms.agents.byTarget(pid, body.source, body.session);
+    if (!agent) {
+      const rec = direct.nativeRecord(pid, body.source, body.session);
+      if (!rec) throw new HttpError(404, "not_found", "Commander has not seen a Claude Code session by that name in this project");
+      agent = await ctx.comms.agents.observe({ projectId: pid, name: body.session, origin: "native", source: body.source, session: body.session, host: { kind: direct.sourceInfo(body.source)?.kind ?? "unknown", workdir: rec.path }, nativeSessionId: rec.resumeId, account: rec.config });
+    }
+    if (body.approvalId) {
+      const a = await ctx.approvals.get(pid, body.approvalId as never);
+      if (a.action !== "direct.account_switch" || a.args.agentId !== agent.agentId || a.args.toAccount !== body.account) throw new HttpError(409, "conflict", "that approval is for a different switch");
+      await ctx.approvals.consume(pid, a.id, { action: a.action, target: a.target, argsHash: a.argsHash }, p.actor);
+    }
+    const op = await ch.switches.request({ agent, to: body.account, mode: body.mode, by: { kind: "owner", id: p.actor.id, name: p.actor.displayName ?? "owner" }, ...(body.approvalId ? { approvalId: body.approvalId } : {}) });
+    await audit(req, "direct.session_started", `${body.source}/${body.session}: account switch ${op.id} ${op.from} -> ${op.to} requested`, pid);
+    return reply.status(202).send({ operation: op });
+  });
+
+  app.get("/api/direct/switch/:id", async (req) => {
+    owner(req);
+    const op = ch.switches?.get((req.params as { id: string }).id);
+    if (!op) throw new HttpError(404, "not_found", "no such switch");
+    return { operation: op };
+  });
+
+  app.get("/api/direct/projects/:pid/switches", async (req) => {
     owner(req);
     const pid = await project(req);
-    const body = z.strictObject({ source: z.string().min(1).max(40), session: z.string().min(1).max(64), account: z.string().min(1).max(60) }).parse(req.body ?? {});
-    let channel: string | null = null;
-    const r = await direct.switchAccount(pid, body.source, body.session, body.account, async (rec) => {
-      const m = ch.channel.list(pid).find((x) => x.source === body.source && x.session === body.session);
-      const info = direct.sourceInfo(body.source);
-      const url = info?.kind === "docker" ? publicUrl : localUrl;
-      if (!m || !url) return;
-      const c = await ch.channel.connect({ projectId: pid, name: m.name, source: body.source, session: body.session });
-      const done = await direct.installChannel(body.source, body.session, rec.path, url, c.token, rec.config ?? ".claude");
-      channel = done.ok ? null : done.reason;
-    });
-    await audit(req, "direct.session_started", `${body.source}/${body.session} moved from account folder ${r.from} to ${r.to}, same conversation`, pid);
-    return { ...r, ...(channel ? { channelProblem: channel } : {}) };
+    return { operations: ch.switches?.list(pid) ?? [] };
+  });
+
+  /** The owner's recovery choice for a failed or interrupted switch: retry, rollback or abandon. */
+  app.post("/api/direct/switch/:id/recover", async (req) => {
+    const p = owner(req);
+    if (!ch.switches) throw new HttpError(503, "unavailable", "account switching is not available on this server", true);
+    const body = z.strictObject({ action: z.enum(["retry", "rollback", "abandon"]) }).parse(req.body ?? {});
+    const op = await ch.switches.recover((req.params as { id: string }).id, body.action, p.actor.displayName ?? p.actor.id);
+    await audit(req, "direct.session_started", `account switch ${op.id}: ${body.action}`, op.projectId);
+    return { operation: op };
   });
 
   /** Stops listing a remembered session that is not running. */
