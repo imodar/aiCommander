@@ -342,7 +342,7 @@ export class Dispatcher {
     const fresh = eligible.filter((m) => !(m.lastWake && m.lastWake.generation === agent.binding.generation && m.lastWake.result === "submitted" && now - Date.parse(m.lastWake.at) < cooldown));
     if (!fresh.length) return this.wait(eligible, "woken; waiting for the receiver to read its inbox");
     const exhausted = fresh.filter((m) => m.wakes >= max && m.lastWake?.generation === agent.binding.generation);
-    if (exhausted.length === fresh.length) return this.wait(fresh, `woken ${max} times without a read: needs attention`);
+    if (exhausted.length === fresh.length) return this.wait(fresh, `woken ${max} times without a read: needs attention (its screen shows what it answered; a session whose commander tools did not load cannot read its inbox until it is restarted)`);
     // Reconcile first (read-only): what does the receiver's terminal show now?
     let v: PaneVerdict;
     try {

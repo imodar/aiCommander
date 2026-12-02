@@ -7,9 +7,48 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Dispatcher, type ProjectControl, type WakeTransport } from "../src/comms/dispatcher";
 import { type AgentIdentity, AgentRegistry } from "../src/comms/identity";
 import { CommsJournal } from "../src/comms/journal";
-import { classifyPane, WAKE_TEXT } from "../src/comms/pane";
+import { classifyPane, stripAnsi, undimmed, WAKE_TEXT } from "../src/comms/pane";
 
 const fixture = (name: string) => readFileSync(path.join(__dirname, "fixtures", "panes", `${name}.txt`), "utf8").split("\n");
+/** A screen captured with styles (tmux capture-pane -e -p -J), as Commander observes it. */
+const styledFixture = (name: string) => {
+  const styled = readFileSync(path.join(__dirname, "fixtures", "panes", `${name}.ansi`), "utf8").split("\n");
+  return { command: "claude", lines: styled.map(stripAnsi), styled };
+};
+
+describe("Claude Code's dim prompt suggestion (real 2.1.334 screens, captured with styles)", () => {
+  it("an input box showing only Claude Code's own suggestion is idle, not typed text", () => {
+    const o = styledFixture("claude-suggestion");
+    // Without styles the suggestion is indistinguishable from typing: that was the bug.
+    expect(classifyPane({ command: "claude", lines: o.lines })).toMatchObject({ cls: "claude-typing", input: "run the tests again" });
+    const v = classifyPane(o);
+    expect(v.cls).toBe("claude-idle");
+    expect(v.reason).toMatch(/suggestion/);
+  });
+  it("text the user typed is still typing (never typed over)", () => {
+    expect(classifyPane(styledFixture("claude-typed-styled"))).toMatchObject({ cls: "claude-typing", input: "real typing" });
+  });
+  it("the pasted wake line replaces the suggestion and reads back exactly", () => {
+    const v = classifyPane(styledFixture("claude-wake-pasted"));
+    expect(v.cls).toBe("claude-typing");
+    expect(v.input!.replace(/\s+/g, "")).toBe(WAKE_TEXT.replace(/\s+/g, ""));
+  });
+  it("a line mixing dim and plain text counts as typed", () => {
+    const o = styledFixture("claude-suggestion");
+    const i = o.styled.findIndex((l) => l.includes("run the tests again"));
+    o.styled[i] = o.styled[i]!.replace("\x1b[2mrun", "x\x1b[2mrun");
+    o.lines[i] = stripAnsi(o.styled[i]!);
+    expect(classifyPane(o).cls).toBe("claude-typing");
+  });
+  it("styles that do not line up with the text are ignored (falls back to treating text as typed)", () => {
+    const o = styledFixture("claude-suggestion");
+    expect(classifyPane({ ...o, styled: o.styled.slice(1) }).cls).toBe("claude-typing");
+  });
+  it("undimmed keeps only text drawn without the dim style", () => {
+    expect(undimmed("\x1b[39m❯ \x1b[2mghost\x1b[0m")).toBe("❯ ");
+    expect(undimmed("a\x1b[2mb\x1b[22mc\x1b[1;2md\x1b[mE")).toBe("acE");
+  });
+});
 
 describe("pane classifier on real Claude Code 2.1.334 screens", () => {
   it("recognises the empty input box as the only idle state", () => {

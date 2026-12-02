@@ -11,6 +11,7 @@ import { type ChatMessage, mergeChat, parseClaudeScreen } from "./chat";
 import { type LaneScreen, type LaneView, readGlmLane, readLaneScreen } from "./glm-lane";
 import type { CommanderStore } from "@aicommander/filestore";
 import { z } from "zod";
+import { stripAnsi } from "../comms/pane";
 import { HttpError } from "../http/errors";
 import {
   attachArgv,
@@ -1300,14 +1301,21 @@ export class DirectService {
   // ---- message wake transport (comms/dispatcher.ts decides when; these only do one thing each) ----
 
   /** What runs in a session's pane and its last lines (read-only: list-sessions and capture-pane). */
-  async paneObserve(source: string, session: string): Promise<{ command: string; lines: string[] | null; dead: boolean }> {
+  async paneObserve(source: string, session: string): Promise<{ command: string; lines: string[] | null; styled?: string[]; dead: boolean }> {
     const src = this.sourceById(source);
     if (!src || !NAME.test(session)) throw new HttpError(404, "not_found", "that agent's session source no longer exists");
     const list = await this.tmuxSessions(src);
     if ("error" in list) throw new HttpError(502, "unavailable", list.error.slice(0, 200));
     const t = list.sessions.find((x) => x.name === session);
     if (!t) return { command: "", lines: null, dead: true };
-    const r = await this.run(tmuxArgv(src, this.bin, ["capture-pane", "-p", "-J", "-t", `=${session}:`, "-S", "-60"]), 5000);
+    // With styles (-e), so a dim suggestion in the input box is told apart from typed text. A helper that has
+    // not been refreshed yet refuses -e: the plain capture is used then (suggestions read as typed text).
+    let r = await this.run(tmuxArgv(src, this.bin, ["capture-pane", "-e", "-p", "-J", "-t", `=${session}:`, "-S", "-60"]), 5000);
+    if (r.code === 0) {
+      const styled = r.stdout.replace(/\r/g, "").split("\n");
+      return { command: t.command, lines: styled.map(stripAnsi), styled, dead: false };
+    }
+    r = await this.run(tmuxArgv(src, this.bin, ["capture-pane", "-p", "-J", "-t", `=${session}:`, "-S", "-60"]), 5000);
     return { command: t.command, lines: r.code === 0 ? r.stdout.replace(/\r/g, "").split("\n") : null, dead: false };
   }
 

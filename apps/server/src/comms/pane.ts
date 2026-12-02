@@ -30,7 +30,47 @@ export interface PaneObservation {
   command: string;
   /** Captured lines (plain text); null when the screen could not be read. */
   lines: string[] | null;
+  /** The same lines with their terminal styles (tmux capture-pane -e), line for line; absent when not captured. */
+  styled?: string[];
   dead?: boolean;
+}
+
+const CSI = /\x1b\[[0-9;:?]*[ -\/]*[@-~]/g;
+const OSC = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
+
+/** A captured line without its terminal escape sequences. */
+export function stripAnsi(line: string): string {
+  return line.replace(OSC, "").replace(CSI, "").replace(/\x1b[@-_]/g, "");
+}
+
+/**
+ * The characters of a styled line that are not drawn dim (SGR 2). Claude Code draws its prompt suggestion
+ * (the next prompt it proposes) dim in the empty input box; text the user typed has no dim style.
+ */
+export function undimmed(line: string): string {
+  let dim = false;
+  let out = "";
+  const s = line.replace(OSC, "");
+  for (let i = 0; i < s.length; ) {
+    if (s[i] === "\x1b") {
+      const m = /^\x1b\[([0-9;:?]*)([ -\/]*)([@-~])/.exec(s.slice(i));
+      if (!m) {
+        i += 2;
+        continue;
+      }
+      if (m[3] === "m" && !m[2]) {
+        for (const p of (m[1] || "0").split(/[;:]/)) {
+          if (p === "" || p === "0" || p === "22") dim = false;
+          else if (p === "2") dim = true;
+        }
+      }
+      i += m[0].length;
+      continue;
+    }
+    if (!dim) out += s[i];
+    i++;
+  }
+  return out;
 }
 
 export interface PaneVerdict {
@@ -64,7 +104,7 @@ const PERMISSION = /Do you want to (?:proceed|make this edit|create|allow|run|fe
 const DIALOG = /Do you trust the files|Choose the text style|Select login method|Press Enter to continue|Enter to confirm|❯\s*(?:✔\s*)?\d+\.\s|\(y\/n\)|Paste code here|Esc to cancel|I am using this for local development/i;
 
 /** The input box: the last text line between two horizontal rules, starting with the prompt mark. */
-function inputBox(lines: string[]): { found: boolean; text: string } {
+function inputBox(lines: string[]): { found: boolean; text: string; from: number; to: number } {
   for (let i = lines.length - 1; i >= 2; i--) {
     if (!RULE.test(lines[i]!)) continue;
     // Walk up over the box's content lines to the rule above it.
@@ -75,9 +115,9 @@ function inputBox(lines: string[]): { found: boolean; text: string } {
     const first = PROMPT.exec(body[0]!.replace(/ /g, " "));
     if (!first) continue;
     const text = [first[1] ?? "", ...body.slice(1).map((l) => l.trim())].join("\n").trim();
-    return { found: true, text };
+    return { found: true, text, from: j + 1, to: i };
   }
-  return { found: false, text: "" };
+  return { found: false, text: "", from: 0, to: 0 };
 }
 
 /**
@@ -148,8 +188,16 @@ export function classifyPane(o: PaneObservation): PaneVerdict {
     const nonBlank = tail.filter((l) => l.trim()).length;
     return { cls: "unknown", reason: `Claude Code's input box is not visible (border lines seen: ${borders}, prompt line seen: ${prompt ? "yes" : "no"}, lines read: ${nonBlank}, ${ascii ? "plain ASCII only" : "with UTF-8"}${restored.sanitized ? ", symbols arrived as _" : ""}, command: ${cmd || "?"}; last lines' shape: ${screenShape(tail) || "(none)"})` };
   }
-  if (box.text) return { cls: "claude-typing", reason: "there is text in Claude Code's input box", input: box.text };
+  // Only dim text in the box (with styles captured): Claude Code's own suggestion, not something typed.
+  let suggestion = false;
+  if (box.text && o.styled && o.styled.length === o.lines.length) {
+    const offset = lines.length - tail.length;
+    const body = o.styled.slice(offset + box.from, offset + box.to);
+    suggestion = body.length > 0 && body.every((l) => !undimmed(l).replace(/[❯>│\s\u00a0]/g, ""));
+  }
+  if (box.text && !suggestion) return { cls: "claude-typing", reason: "there is text in Claude Code's input box", input: box.text };
   if (!CLAUDE_UI.test(text)) return { cls: "unknown", reason: "an input box is visible but Claude Code's status line is not" };
+  if (suggestion) return { cls: "claude-idle", reason: "Claude Code is ready for input (its input box shows only its own dim suggestion, nothing typed)", input: "" };
   return { cls: "claude-idle", reason: "Claude Code is ready for input", input: "" };
 }
 
