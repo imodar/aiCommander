@@ -252,6 +252,15 @@ export function parseLaunchArgv(argv: string[]): { flags: LaunchFlag[] } | { unk
       continue;
     }
     if (a === "--continue" || a === "-c") continue;
+    // Commander's own hooks setting (exactly what nativeHooksSettings builds) is not a launch flag to carry: the
+    // start adds it again when the session's hooks are on. Any other --settings is unknown.
+    if (a === "--settings") {
+      const val = v ?? argv[i + 1];
+      if (val !== undefined && isOwnHooksSettings(val)) {
+        if (v === undefined) i++;
+        continue;
+      }
+    }
     if (!(a in LAUNCH_FLAGS)) {
       // Only flag names are reported: a value (a prompt, a JSON setting, a key) never goes into a reason.
       if (a.startsWith("-")) unknown.push(a.replace(/=.*$/, "").slice(0, 40));
@@ -288,6 +297,15 @@ export function nativeHooksSettings(url: string): string {
   if (!HOOKS_URL.test(url)) throw new Error("invalid hooks address");
   const hook = { type: "http", url, headers: { Authorization: `Bearer $${HOOK_TOKEN_ENV}` }, allowedEnvVars: [HOOK_TOKEN_ENV], timeout: 10 };
   return JSON.stringify({ hooks: Object.fromEntries(NATIVE_HOOK_EVENTS.map((e) => [e, [e === "PreToolUse" || e === "PostToolUse" ? { matcher: "*", hooks: [hook] } : { hooks: [hook] }]])) });
+}
+/** Whether a --settings value is exactly Commander's hooks setting for one of its hooks addresses. */
+export function isOwnHooksSettings(value: string): boolean {
+  try {
+    const url = (JSON.parse(value) as { hooks?: { SessionStart?: Array<{ hooks?: Array<{ url?: unknown }> }> } }).hooks?.SessionStart?.[0]?.hooks?.[0]?.url;
+    return typeof url === "string" && HOOKS_URL.test(url) && nativeHooksSettings(url) === value;
+  } catch {
+    return false;
+  }
 }
 /** The 0600 file in the account folder that holds a session's hook token (read by the start line). */
 /*
