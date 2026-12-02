@@ -1,0 +1,204 @@
+{
+  "kind": "real Claude Code CLI in tmux (not a stand-in)",
+  "claudeVersion": "2.1.334 (Claude Code)",
+  "model": "haiku",
+  "roundTrip": {
+    "messageId": "cm_0BVTFD07TBSJAT38K503Y6E24W",
+    "duplicateReturnedSameId": true,
+    "final": {
+      "message": {
+        "id": "cm_0BVTFD07TBSJAT38K503Y6E24W",
+        "projectId": "prj_01M8TECRQB9DFPM3DT2MR6TSPH",
+        "from": {
+          "kind": "owner",
+          "id": "owner",
+          "name": "Modar"
+        },
+        "authority": "owner-instruction",
+        "to": {
+          "agentId": "ag_6504f625b8f61f37",
+          "name": "orch"
+        },
+        "kind": "message",
+        "status": "replied",
+        "submittedAt": "2026-12-02T03:57:24.689Z",
+        "receivedAt": "2026-12-02T03:57:26.247Z",
+        "repliedAt": "2026-12-02T03:57:29.021Z",
+        "replies": [
+          "cm_DKED8PE6A692N96E1TDEC7HWDB"
+        ],
+        "wakes": 1,
+        "lastWake": {
+          "wakeId": "wk_a52b8123518fa047",
+          "at": "2026-12-02T03:57:24.734Z",
+          "generation": 1,
+          "result": "submitted",
+          "reason": "the wake line was submitted"
+        },
+        "text": "Canary check from the owner: reply with exactly the word PONG followed by the current working directory."
+      },
+      "replies": [
+        {
+          "id": "cm_DKED8PE6A692N96E1TDEC7HWDB",
+          "projectId": "prj_01M8TECRQB9DFPM3DT2MR6TSPH",
+          "from": {
+            "kind": "agent",
+            "id": "ag_6504f625b8f61f37",
+            "name": "orch"
+          },
+          "authority": "peer-request",
+          "to": {
+            "agentId": "principal:owner",
+            "name": "Modar"
+          },
+          "kind": "message",
+          "replyTo": "cm_0BVTFD07TBSJAT38K503Y6E24W",
+          "status": "stored",
+          "submittedAt": "2026-12-02T03:57:29.008Z",
+          "replies": [],
+          "wakes": 0,
+          "text": "PONG /tmp/aic-canary-LXp7oT/repos/canary"
+        }
+      ]
+    }
+  },
+  "permissionPrompt": {
+    "verdict": {
+      "cls": "claude-permission",
+      "reason": "Claude Code is waiting on a permission prompt"
+    },
+    "status": "stored",
+    "waitReason": "not delivered: Claude Code is waiting on a permission prompt",
+    "wakes": 0,
+    "noWakeOnScreen": true,
+    "screenStillPermission": true
+  },
+  "shell": {
+    "command": "sh",
+    "verdict": {
+      "cls": "shell",
+      "reason": "a sh shell is running there, not Claude Code"
+    },
+    "status": "stored",
+    "waitReason": "not delivered: a sh shell is running there, not Claude Code",
+    "wakes": 0,
+    "screenHasText": false
+  },
+  "steps": [
+    {
+      "at": "2026-12-02T03:57:23.640Z",
+      "step": "started real Claude Code session",
+      "detail": {
+        "session": "orch-canary",
+        "launchProfile": {
+          "model": "haiku",
+          "allowedTools": [
+            "mcp__commander__check_inbox",
+            "mcp__commander__reply_to_message",
+            "mcp__commander__update_action",
+            "mcp__commander__get_message_status",
+            "mcp__commander__read_memory",
+            "mcp__commander__list_agents",
+            "mcp__commander__read_channel",
+            "mcp__commander__read_project_document"
+          ]
+        }
+      }
+    },
+    {
+      "at": "2026-12-02T03:57:24.679Z",
+      "step": "receiver terminal verified idle",
+      "detail": {
+        "cls": "claude-idle",
+        "reason": "Claude Code is ready for input",
+        "input": ""
+      }
+    },
+    {
+      "at": "2026-12-02T03:57:24.723Z",
+      "step": "owner message persisted",
+      "detail": {
+        "http": 201,
+        "id": "cm_0BVTFD07TBSJAT38K503Y6E24W",
+        "status": "stored"
+      }
+    },
+    {
+      "at": "2026-12-02T03:57:24.728Z",
+      "step": "same idempotency key again",
+      "detail": {
+        "duplicate": true,
+        "sameId": true
+      }
+    },
+    {
+      "at": "2026-12-02T03:57:29.635Z",
+      "step": "correlated reply visible to the owner",
+      "detail": {
+        "status": "replied",
+        "receivedAt": "2026-12-02T03:57:26.247Z",
+        "lastWake": {
+          "wakeId": "wk_a52b8123518fa047",
+          "at": "2026-12-02T03:57:24.734Z",
+          "generation": 1,
+          "result": "submitted",
+          "reason": "the wake line was submitted"
+        },
+        "replies": [
+          {
+            "id": "cm_DKED8PE6A692N96E1TDEC7HWDB",
+            "projectId": "prj_01M8TECRQB9DFPM3DT2MR6TSPH",
+            "from": {
+              "kind": "agent",
+              "id": "ag_6504f625b8f61f37",
+              "name": "orch"
+            },
+            "authority": "peer-request",
+            "to": {
+              "agentId": "principal:owner",
+              "name": "Modar"
+            },
+            "kind": "message",
+            "replyTo": "cm_0BVTFD07TBSJAT38K503Y6E24W",
+            "status": "stored",
+            "submittedAt": "2026-12-02T03:57:29.008Z",
+            "replies": [],
+            "wakes": 0,
+            "text": "PONG /tmp/aic-canary-LXp7oT/repos/canary"
+          }
+        ]
+      }
+    },
+    {
+      "at": "2026-12-02T03:57:36.094Z",
+      "step": "permission prompt: no paste, no Enter",
+      "detail": {
+        "verdict": {
+          "cls": "claude-permission",
+          "reason": "Claude Code is waiting on a permission prompt"
+        },
+        "status": "stored",
+        "waitReason": "not delivered: Claude Code is waiting on a permission prompt",
+        "wakes": 0,
+        "noWakeOnScreen": true,
+        "screenStillPermission": true
+      }
+    },
+    {
+      "at": "2026-12-02T03:57:37.986Z",
+      "step": "shell: no paste, no Enter",
+      "detail": {
+        "command": "sh",
+        "verdict": {
+          "cls": "shell",
+          "reason": "a sh shell is running there, not Claude Code"
+        },
+        "status": "stored",
+        "waitReason": "not delivered: a sh shell is running there, not Claude Code",
+        "wakes": 0,
+        "screenHasText": false
+      }
+    }
+  ],
+  "ok": true
+}

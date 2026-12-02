@@ -1,9 +1,12 @@
 import { createHash, randomBytes } from "node:crypto";
-import { type ActorRef, type Message, type ProjectId, type SessionId, nowTimestamp } from "@aicommander/contracts";
+import { type ActorRef, type Message, MessageId, type ProjectId, type SessionId, nowTimestamp } from "@aicommander/contracts";
 import type { CommanderStore } from "@aicommander/filestore";
 import { z } from "zod";
 import { HttpError } from "../http/errors";
 import { NAME } from "../direct/tmux";
+import type { Dispatcher, MessageView } from "../comms/dispatcher";
+import type { AgentIdentity } from "../comms/identity";
+import type { ActionState, MessageState } from "../comms/journal";
 
 /*
  * Agent channel: the way native Claude Code sessions (Direct mode) reach Commander and each other.
@@ -44,10 +47,17 @@ export const plainText = (t: string): string => t.replace(/\r\n?/g, "\n").replac
 const hash = (token: string) => createHash("sha256").update(token).digest("hex");
 const TOKEN = /^acht_[A-Za-z0-9_-]{43}$/;
 
+/** The shared message dispatcher and the member's logical agent identity (comms/). */
+export interface ChannelComms {
+  dispatcher: Dispatcher;
+  /** The logical agent behind a channel member (created on first use, mapped from its source/session). */
+  identity(me: MemberView): Promise<AgentIdentity>;
+}
+
 export interface ChannelDeps {
   store: CommanderStore;
-  /** Types a message into a native session (tmux), exactly as given, then Enter. */
-  deliver: (source: string, session: string, text: string) => Promise<void>;
+  /** Messages between agents go through the shared dispatcher (persisted first, acknowledged by the receiver). */
+  comms?: ChannelComms;
   /** Emergency pause: nothing is delivered or written while it is on. */
   paused: () => boolean;
   /** Tells live views a project changed. */
@@ -213,18 +223,68 @@ export class ChannelService {
     return res.message;
   }
 
-  /** Types the message into the other session (as a paste, then Enter) and records it in the shared log. */
-  async send(me: MemberView, to: string, text: string): Promise<{ delivered: true; to: string; logged: string }> {
+  private requireComms(): ChannelComms {
+    if (!this.deps.comms) throw new HttpError(503, "unavailable", "messaging is not available on this server", true);
+    return this.deps.comms;
+  }
+
+  /**
+   * Sends a message to another agent of the project through the dispatcher: persisted first, then the
+   * receiver is told only when its terminal is verified to be idle (never a paste into a prompt or a
+   * shell), and it counts as delivered only when the receiver's own runtime reads it.
+   */
+  async send(me: MemberView, to: string, text: string, idempotencyKey: string, action?: string | undefined): Promise<{ message: MessageView; duplicate: boolean }> {
     const peer = this.peers(me).find((p) => p.name === to);
     if (!peer) throw new HttpError(404, "not_found", `no agent called "${to}" in this project. Call list_agents to see who is connected.`);
-    this.checkWrite(me);
-    // Control characters (ESC above all) could end the paste early and turn the rest into keystrokes
-    // in the other session. Only plain text, tabs and line breaks are delivered.
-    const clean = plainText(text);
-    if (!clean.trim()) throw new HttpError(400, "invalid_input", "the message is empty after removing control characters");
-    await this.deps.deliver(peer.source, peer.session, `[from ${me.name} via Commander] ${clean}`);
-    const msg = await this.post(me, clean, peer);
-    return { delivered: true, to, logged: msg.id };
+    if (this.deps.paused()) throw new HttpError(423, "unavailable", "AI actions are paused by the owner (Backup & Recovery).", true);
+    const c = this.requireComms();
+    const self = await c.identity(me);
+    const target = await c.identity(peer);
+    return c.dispatcher.submit({ projectId: me.projectId, from: { kind: "agent", id: self.agentId, name: me.name }, to: target.agentId, text, idempotencyKey, ...(action ? { action, kind: "request" as const } : {}) });
+  }
+
+  /** This session's inbox: reading it is the receiver acknowledgment. */
+  async inbox(me: MemberView, limit: number): Promise<{ new: Array<MessageView & { text: string }>; readButUnanswered: Array<MessageView & { text: string }> }> {
+    const c = this.requireComms();
+    const self = await c.identity(me);
+    const fresh = await c.dispatcher.receive(self, { limit });
+    return { new: fresh, readButUnanswered: c.dispatcher.open(self, 20).filter((m) => !fresh.some((f) => f.id === m.id)) };
+  }
+
+  async reply(me: MemberView, messageId: string, text: string, idempotencyKey?: string | undefined): Promise<{ reply: MessageView; duplicate: boolean }> {
+    const c = this.requireComms();
+    return c.dispatcher.reply(await c.identity(me), messageId, text, idempotencyKey);
+  }
+
+  async action(me: MemberView, messageId: string, state: ActionState, note?: string | undefined): Promise<MessageView> {
+    const c = this.requireComms();
+    return c.dispatcher.actionUpdate(await c.identity(me), messageId, state, note);
+  }
+
+  /** Messages this session sent, with their delivery and reply state. */
+  async sentStatus(me: MemberView, messageId?: string | undefined): Promise<MessageView[]> {
+    const c = this.requireComms();
+    const self = await c.identity(me);
+    return c.dispatcher.list({ senderId: self.agentId, ...(messageId ? {} : { limit: 30 }) }).filter((m) => !messageId || m.id === messageId);
+  }
+
+  /** The dispatcher's copy of a message in the project's shared log (the owner reads it there). */
+  async mirror(m: MessageState): Promise<string> {
+    const pid = m.projectId as ProjectId;
+    const sid = await this.logSession(pid);
+    const kind = m.from.kind === "owner" ? "owner" : m.from.kind === "advisor" ? "external" : m.from.kind === "agent" ? "agent" : "service";
+    const actorId = (m.from.kind === "agent" ? `claude-code:${m.from.name}` : m.from.id).replace(/[^A-Za-z0-9_.:-]/g, "_").replace(/^[^A-Za-z0-9]/, "x").slice(0, 128);
+    const sender: ActorRef = { kind, id: actorId, displayName: m.from.name.slice(0, 120) };
+    const tag = m.from.kind === "advisor" ? "[advisor, advice only] " : m.kind === "request" ? "[request] " : "";
+    const res = await this.deps.store.appendMessage(pid, sid, {
+      id: MessageId.parse(`msg_${m.id.slice(3)}`),
+      sender,
+      recipients: [{ kind: m.to.agentId.startsWith("principal:") ? "external" : "agent", id: m.to.name.replace(/[^A-Za-z0-9_.:-]/g, "_").replace(/^[^A-Za-z0-9]/, "x").slice(0, 128) || "unknown", displayName: m.to.name.slice(0, 120) }],
+      kind: m.kind === "request" ? "instruction" : "chat",
+      content: { type: "text", text: `${tag}${m.text}`.slice(0, 60_000) },
+    });
+    this.deps.notify(pid);
+    return res.message.id;
   }
 
   async note(me: MemberView, text: string): Promise<{ logged: string }> {

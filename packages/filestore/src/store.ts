@@ -218,6 +218,15 @@ export class FileStore {
     return log;
   }
 
+  /** Closes a cached log (before its file is removed, for example a compacted journal segment). */
+  async closeLog(segments: string[]): Promise<void> {
+    const file = await this.checkedFile(segments);
+    const log = this.logs.get(file);
+    if (!log) return;
+    this.logs.delete(file);
+    await log.close().catch(() => {});
+  }
+
   /** Preserve bytes we are about to discard (torn tails, corrupt projections). Never silent. */
   async quarantine(segments: string[], bytes: Buffer, offset: number): Promise<string> {
     const stamp = new Date().toISOString().replace(/[:.]/g, "-");

@@ -269,7 +269,7 @@ export class DirectService {
   private readonly sidLookups = new Set<string>();
   private readonly bridges = new Map<string, Bridge>();
   private readonly starting = new Map<string, Promise<void>>();
-  private readonly delivering = new Map<string, Promise<void>>();
+  private readonly delivering = new Map<string, Promise<unknown>>();
   private readonly bin: TmuxBinaries;
   private readonly python: string;
   private readonly helperSocket: string;
@@ -1125,31 +1125,26 @@ export class DirectService {
     await this.deps.onEnded?.(rec).catch(() => {}); // the session is ended either way
   }
 
-  /**
-   * Agent channel delivery: types `text` into a native session as a bracketed paste (so a
-   * multi-line message stays one message), then presses Enter, exactly as the owner's composer
-   * does. Never starts or restarts a session: a stopped one is an error.
-   */
-  async deliver(source: string, session: string, text: string): Promise<void> {
-    // One delivery at a time per target: two pastes inside the Enter delay would merge into one message.
-    const key = `${source}/${session}`;
-    const prev = this.delivering.get(key) ?? Promise.resolve();
-    const run = prev.catch(() => {}).then(() => this.deliverNow(source, session, text));
-    this.delivering.set(key, run);
-    try {
-      await run;
-    } finally {
-      if (this.delivering.get(key) === run) this.delivering.delete(key);
-    }
+  // ---- message wake transport (comms/dispatcher.ts decides when; these only do one thing each) ----
+
+  /** What runs in a session's pane and its last lines (read-only: list-sessions and capture-pane). */
+  async paneObserve(source: string, session: string): Promise<{ command: string; lines: string[] | null; dead: boolean }> {
+    const src = this.sourceById(source);
+    if (!src || !NAME.test(session)) throw new HttpError(404, "not_found", "that agent's session source no longer exists");
+    const list = await this.tmuxSessions(src);
+    if ("error" in list) throw new HttpError(502, "unavailable", list.error.slice(0, 200));
+    const t = list.sessions.find((x) => x.name === session);
+    if (!t) return { command: "", lines: null, dead: true };
+    const r = await this.run(tmuxArgv(src, this.bin, ["capture-pane", "-p", "-J", "-t", `=${session}:`, "-S", "-60"]), 5000);
+    return { command: t.command, lines: r.code === 0 ? r.stdout.replace(/\r/g, "").split("\n") : null, dead: false };
   }
 
-  private async deliverNow(source: string, session: string, text: string): Promise<void> {
+  /** Pastes `text` into the session's pane as one bracketed paste. Never presses Enter. */
+  async pasteText(source: string, session: string, text: string): Promise<void> {
     const src = this.sourceById(source);
-    if (!src) throw new HttpError(404, "not_found", "that agent's session source no longer exists");
-    if (!NAME.test(session)) throw new HttpError(400, "invalid_input", "invalid session name");
+    if (!src || !NAME.test(session)) throw new HttpError(404, "not_found", "that agent's session source no longer exists");
     const buf = `achan-${randomBytes(6).toString("hex")}`;
-    const fail = (r: { code: number | null; stderr: string }) =>
-      new HttpError(409, "conflict", `could not reach that agent's session (is it running?): ${r.stderr.trim().split("\n").slice(-1)[0]?.slice(0, 200) || `exit ${r.code}`}`);
+    const fail = (r: { code: number | null; stderr: string }) => new HttpError(409, "conflict", `could not reach that session: ${r.stderr.trim().split("\n").slice(-1)[0]?.slice(0, 200) || `exit ${r.code}`}`);
     // "--": the text is never read as options. tmux ends a command at a trailing ";", so one is padded.
     let r = await this.run(tmuxArgv(src, this.bin, ["set-buffer", "-b", buf, "--", text.endsWith(";") ? `${text} ` : text]));
     if (r.code !== 0) throw fail(r);
@@ -1158,10 +1153,24 @@ export class DirectService {
       await this.run(tmuxArgv(src, this.bin, ["delete-buffer", "-b", buf]));
       throw fail(r);
     }
-    // Sent together with the paste, Claude Code takes Enter as part of it and does not submit.
-    await new Promise((res) => setTimeout(res, 300));
-    r = await this.run(tmuxArgv(src, this.bin, ["send-keys", "-t", `=${session}:`, "Enter"]));
-    if (r.code !== 0) throw fail(r);
+  }
+
+  /** Presses Enter once in the session's pane. */
+  async pressEnter(source: string, session: string): Promise<void> {
+    const src = this.sourceById(source);
+    if (!src || !NAME.test(session)) throw new HttpError(404, "not_found", "that agent's session source no longer exists");
+    const r = await this.run(tmuxArgv(src, this.bin, ["send-keys", "-t", `=${session}:`, "Enter"]));
+    if (r.code !== 0) throw new HttpError(409, "conflict", "could not press Enter in that session");
+  }
+
+  /** The remembered native session (orch, tl, ...) behind a source and tmux name, if any. */
+  nativeRecord(projectId: string, source: string, name: string): NativeRecord | null {
+    return this.natives.find((r) => r.projectId === projectId && r.source === source && r.name === name) ?? null;
+  }
+
+  /** A Commander-started session by its tmux name. */
+  directByName(name: string): DirectSession | null {
+    return this.sessions.find((d) => d.name === name) ?? null;
   }
 
   private async saveSessions(next: DirectSession[]): Promise<void> {

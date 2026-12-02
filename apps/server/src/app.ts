@@ -53,7 +53,12 @@ import { registerDirect } from "./direct/routes";
 import { githubRepoFromUrl } from "./github/bindings";
 import { type DirectSession, DirectService } from "./direct/service";
 import { CHANNEL_PATH, channelHandler } from "./channel/mcp";
-import { ChannelService, type RosterEntry } from "./channel/service";
+import { ChannelService, type MemberView, type RosterEntry } from "./channel/service";
+import { CommsJournal } from "./comms/journal";
+import { AgentRegistry as AgentIdentities, type AgentIdentity } from "./comms/identity";
+import { Dispatcher } from "./comms/dispatcher";
+import { ProjectControls } from "./comms/controls";
+import { registerComms } from "./comms/routes";
 import { listProjectAgents } from "./agents/project-agents";
 import { mkdir, writeFile } from "node:fs/promises";
 import { cliCommand } from "./runtimes/registry";
@@ -68,6 +73,8 @@ declare module "fastify" {
 }
 
 export interface AppDeps {
+  /** false: no background delivery loop (tests drive the dispatcher themselves). */
+  commsLoop?: boolean;
   config: ServerConfig;
   store: CommanderStore;
   principals?: ServicePrincipals;
@@ -146,6 +153,18 @@ export interface AppContext {
    * does its own authentication, e.g. the MCP/OAuth app. Matching is on the exact raw path.
    */
   mountRaw(match: (path: string) => boolean, handler: (req: IncomingMessage, res: ServerResponse) => void): void;
+  /** Messages to native agent sessions (one dispatcher for the owner, agents and external advisors). */
+  comms?: CommsContext;
+}
+
+export interface CommsContext {
+  dispatcher: Dispatcher;
+  agents: AgentIdentities;
+  controls: ProjectControls;
+  /** The logical agent behind a channel member (mapped from its source and tmux session). */
+  identityOf(member: MemberView): Promise<AgentIdentity>;
+  /** Refreshes agent identities from the channel members and the sessions Commander knows. */
+  refreshAgents(projectId?: string): Promise<void>;
 }
 
 const BODY_LIMIT = 256 * 1024;
@@ -528,9 +547,56 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
   };
   // Agent channel: native sessions reach Commander and each other over MCP (no model call).
   let direct: DirectService | null = null;
+  // One dispatcher for every message to a native session (comms/): persisted first, acknowledged by the receiver.
+  const commsJournal = await CommsJournal.open(store.files);
+  const agentRegistry2 = await AgentIdentities.load(store.files);
+  const controls = await ProjectControls.load(store.files);
+  let channelRef: ChannelService | null = null;
+  const identityOf = async (m: MemberView): Promise<AgentIdentity> => {
+    const kind = direct?.sourceInfo(m.source)?.kind ?? "unknown";
+    const native = direct?.nativeRecord(m.projectId, m.source, m.session) ?? null;
+    const own = m.source === "commander" ? (direct?.directByName(m.session) ?? null) : null;
+    return agentRegistry2.observe({
+      projectId: m.projectId,
+      name: m.name,
+      origin: m.source === "commander" ? "direct" : "native",
+      source: m.source,
+      session: m.session,
+      ...(own ? { directSessionId: own.id } : {}),
+      host: { kind, ...(native?.path ? { workdir: native.path } : own ? { workdir: own.workdir } : {}) },
+      nativeSessionId: own?.nativeSessionId ?? native?.resumeId ?? null,
+      account: own ? own.accountId : native ? (native.config ?? null) : null,
+      channelMemberId: m.id,
+    });
+  };
+  const dispatcher = new Dispatcher({
+    journal: commsJournal,
+    agents: agentRegistry2,
+    transport: {
+      observe: (a) => direct!.paneObserve(a.source, a.session),
+      paste: (a, text) => direct!.pasteText(a.source, a.session, text),
+      enter: (a) => direct!.pressEnter(a.source, a.session),
+    },
+    policy: {
+      paused: () => writePause.paused,
+      projectStatus: async (pid) => (await store.getProject(pid as ProjectIdT))?.status ?? null,
+      control: (pid) => controls.state(pid),
+    },
+    // The receiver can read its inbox only through its Agent Channel membership.
+    canReceive: (a) => !!channelRef?.list(a.projectId).some((m) => m.source === a.source && m.session === a.session),
+    mirror: (m) => channelRef!.mirror(m),
+    notify: (pid) => bus.notify(pid as ProjectIdT),
+  });
+  const refreshAgents = async (projectId?: string) => {
+    if (!channelRef) return;
+    for (const p of projectId ? [projectId] : (await store.listProjects()).map((x) => x.id)) {
+      for (const m of channelRef.list(p)) await identityOf(m).catch(() => undefined);
+    }
+  };
+  ctx.comms = { dispatcher, agents: agentRegistry2, controls, identityOf, refreshAgents };
   const channel = await ChannelService.load({
     store,
-    deliver: (source, session, text) => direct!.deliver(source, session, text),
+    comms: { dispatcher, identity: identityOf },
     paused: () => writePause.paused,
     notify: (pid) => bus.notify(pid),
     roster: async (pid) => {
@@ -575,6 +641,13 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
       return out;
     },
   });
+  channelRef = channel;
+  registerComms(app, ctx, { dispatcher, agents: agentRegistry2, controls, refresh: refreshAgents });
+  // Delivery runs in the server, not in a browser: pending messages are retried every few seconds.
+  if (deps.commsLoop !== false) {
+    dispatcher.start(Number(process.env.AICOMMANDER_COMMS_INTERVAL_MS ?? 5000));
+    app.addHook("onClose", async () => dispatcher.stop());
+  }
   const localChannelUrl = `http://${config.host.includes(":") ? `[${config.host}]` : config.host}:${config.port}${CHANNEL_PATH}`;
   const channelUrls = [localChannelUrl, ...config.allowedOrigins.filter((o) => !/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:|$)/.test(o)).map((o) => `${o}${CHANNEL_PATH}`)];
   const channelConfig = async (rec: DirectSession): Promise<string> => {
