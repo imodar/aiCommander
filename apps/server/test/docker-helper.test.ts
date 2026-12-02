@@ -178,6 +178,10 @@ describe.skipIf(!canRun)("docker helper: reaches tmux in an allowed container, r
     expect(await run(["lane1", "tmux", "set-option", "-gu", "@achan-mem"])).toMatchObject({ code: 0 });
     expect(await run(["lane1", "tmux", "set-option", "-g", "@achan-mem", "0"])).toMatchObject({ code: 126 });
     expect((await run(["lane1", "tmux", "capture-pane", "-p", "-J", "-t", "=orch:", "-S", "-20"])).out).toContain("orch-got[through the helper]");
+    // With styles (-e) only as the first option; nothing else may be added.
+    expect((await run(["lane1", "tmux", "capture-pane", "-e", "-p", "-J", "-t", "=orch:", "-S", "-60"])).code).toBe(0);
+    expect(await run(["lane1", "tmux", "capture-pane", "-p", "-e", "-J", "-t", "=orch:", "-S", "-60"])).toMatchObject({ code: 126 });
+    expect(await run(["lane1", "tmux", "capture-pane", "-e", "-e", "-p", "-J", "-t", "=orch:", "-S", "-60"])).toMatchObject({ code: 126 });
     // Start/Restart (owner's buttons): only the exact session-id line for that session, and the exact Claude Code start line.
     expect(await run(["lane1", "tmux", "new-window", "-d", "-n", "achan-sid", "-t", "=orch:", sidCommand("orch")])).toMatchObject({ code: 0 });
     expect(await run(["lane1", "tmux", "new-window", "-d", "-n", "achan-sid", "-t", "=orch:", sidCommand("tl")])).toMatchObject({ code: 126 });

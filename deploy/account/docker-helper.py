@@ -20,7 +20,7 @@ CONFIG (root-owned, not writable by others):
 Wire format, both ways: 1 byte type, 4 bytes big-endian length, payload.
   client -> helper: H header (JSON), I stdin bytes, C stdin closed, R "rows cols"
 Allowed tmux commands: list-sessions -F, attach-session [-r] -t =NAME, set-buffer/paste-buffer/
-send-keys Enter/delete-buffer (achan-* buffers), capture-pane -p -J (last 1-200 lines),
+send-keys Enter/delete-buffer (achan-* buffers), capture-pane [-e] -p -J (last 1-200 lines),
 new-window -c DIR with the exact agent-channel connect line or the exact auto-memory-off line,
 show-options -gv / set-option -gu @achan-ok and @achan-mem; for the owner's Start and Restart
 buttons: a hidden achan-sid window with the exact session-id line, show-options -v / set-option -u
@@ -301,8 +301,10 @@ def tmux_command(args, channels=frozenset()):
     elif cmd == "delete-buffer":
         ok = len(rest) == 2 and rest[0] == "-b" and bool(BUFFER.match(rest[1]))
     elif cmd == "capture-pane":
-        # Read-only preview of the last lines of a session.
-        ok = len(rest) == 6 and rest[:3] == ["-p", "-J", "-t"] and target(rest[3], True) and rest[4] == "-S" and bool(re.match(r"^-([1-9][0-9]?|1[0-9][0-9]|200)$", rest[5]))
+        # Read-only preview of the last lines of a session; "-e" keeps the text styles, so a dim suggestion
+        # in Claude Code's input box is not taken for typed text.
+        r = rest[1:] if rest[:1] == ["-e"] else rest
+        ok = len(r) == 6 and r[:3] == ["-p", "-J", "-t"] and target(r[3], True) and r[4] == "-S" and bool(re.match(r"^-([1-9][0-9]?|1[0-9][0-9]|200)$", r[5]))
     elif cmd == "new-window" and rest[:3] == ["-d", "-n", "achan-import"]:
         # Copy the session's existing memory into Commander's buffer: only this exact, fixed line.
         ok = len(rest) == 8 and rest[3] == "-c" and bool(WORKDIR.match(rest[4])) and rest[5] == "-t" and target(rest[6], True) and rest[7] == IMPORT_COMMAND
