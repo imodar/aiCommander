@@ -123,7 +123,7 @@ async function main(): Promise<void> {
         "the switch to finish",
         async () => {
           const op = ((await s.app.inject({ method: "GET", url: `/api/direct/switch/${id}`, headers: b.headers() })).json() as { operation: { step: string } & Record<string, unknown> }).operation;
-          return ["committed", "failed", "rolled_back"].includes(op.step) ? op : null;
+          return ["committed", "failed", "refused", "rolled_back"].includes(op.step) ? op : null;
         },
         180_000,
       );
@@ -150,7 +150,7 @@ async function main(): Promise<void> {
     const second = await ask("What was the code word I asked you to remember? Reply with just the code word.", "canary-sw-recall-1");
     result.recall = { reply: second.replies[0]!.text, receivedGeneration: second.message.receivedGeneration, containsCodeWord: /ORCHID-42/.test(second.replies[0]!.text) };
     step("conversation restored: recall after the switch", result.recall);
-    result.ok = refused.step === "failed" && (result.refusedSwitch as { orchUntouched: boolean }).orchUntouched && (result.recall as { containsCodeWord: boolean }).containsCodeWord && (result.afterSwitch as { sameConversation: boolean }).sameConversation;
+    result.ok = refused.step === "refused" && (result.refusedSwitch as { orchUntouched: boolean }).orchUntouched && (result.recall as { containsCodeWord: boolean }).containsCodeWord && (result.afterSwitch as { sameConversation: boolean }).sameConversation;
   } catch (e) {
     result.error = e instanceof Error ? e.message : String(e);
     try {

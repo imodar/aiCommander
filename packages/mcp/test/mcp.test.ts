@@ -661,6 +661,7 @@ describe("advisor tools over Commander's services", () => {
     for (const n of READS) expect(names).toContain(n);
     expect(names).not.toContain("send_to_agent");
     expect(names).not.toContain("request_account_switch");
+    expect(names).not.toContain("append_session_message");
     for (const t of tools.filter((x) => READS.includes(x.name))) expect(t.annotations?.readOnlyHint).toBe(true);
     const r = (await c.callTool({ name: "list_agents", arguments: { projectId: "prj_x" } })) as any;
     expect(r.structuredContent.unknowns).toEqual(["orch: terminal not observed yet"]);
@@ -682,6 +683,8 @@ describe("advisor tools over Commander's services", () => {
     const { tokens, client } = await fullGrant(h.base, "commander:read commander:write");
     const c = await mcpClient(h.base, tokens.access_token);
     const tools = (await c.listTools()).tools;
+    // The older direct append bypasses the project allowlist and controls: absent when services are present.
+    expect(tools.map((t) => t.name)).not.toContain("append_session_message");
     const send = tools.find((t) => t.name === "send_to_agent")!;
     expect(send.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: false, idempotentHint: true });
     expect(send.inputSchema.required).toEqual(expect.arrayContaining(["idempotencyKey"]));

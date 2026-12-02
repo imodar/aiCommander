@@ -191,7 +191,9 @@ export function registerTools(server: McpServer, ctx: ToolContext): void {
 
   if (cfg.services) registerServiceTools(server, ctx, cfg.services, wrap);
 
-  if (!(cfg.enableWriteTools && has(SCOPE_WRITE))) return;
+  // With Commander's services present, writes go through them (project allowlist, pause, HOLD/FREEZE/STOP).
+  // The older direct append bypasses those controls, so it exists only on an endpoint without services.
+  if (!(cfg.enableWriteTools && has(SCOPE_WRITE)) || cfg.services) return;
 
   server.registerTool(
     "append_session_message",

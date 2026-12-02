@@ -64,7 +64,7 @@ export function registerComms(app: FastifyInstance, ctx: AppContext, deps: { dis
   app.get("/api/comms/projects/:pid/agents", async (req) => {
     owner(req);
     const pid = await project(req);
-    await deps.refresh(pid);
+    // Read only: identities are refreshed by the server loop and by writes, never by a GET.
     return { agents: deps.agents.list(pid).map((a) => ({ ...a, pending: deps.dispatcher.pendingCount(a.agentId) })) };
   });
 

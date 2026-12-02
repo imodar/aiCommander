@@ -178,8 +178,8 @@ def auth_command(config):
 def snap_command(name):
     """The Claude Code process of a session: conversation, config folder, command line. Exactly snapCommand in tmux.ts."""
     return "; ".join([
-        "t=$(tmux display-message -p -t '=%s:' '#{pane_pid}'); o=$(mktemp) || exit 1; r=2" % name,
-        """for f in "$HOME"/.claude*/sessions/[0-9]*.json; do [ -f "$f" ] || continue; p=${f##*/}; p=${p%.json}; q=$p; n=0; while [ -n "$q" ] && [ "$q" != 0 ] && [ $n -lt 8 ]; do if [ "$q" = "$t" ]; then s=$(sed -n 's/.*"sessionId": *"\\([0-9a-f-]\\{36\\}\\)".*/\\1/p' "$f" | head -n 1); c=${f%/sessions/*}; { echo "sid $s ${c##*/}"; tr '\\000' '\\n' < /proc/$p/cmdline | head -c 8000; } > "$o" && r=0; break 2; fi; q=$(sed 's/.*) //' /proc/$q/stat 2>/dev/null | cut -d' ' -f2); n=$((n+1)); done; done""",
+        "t=\" $(tmux list-panes -s -t '=%s' -F '#{pane_pid}' | tr '\\n' ' ')\"; o=$(mktemp) || exit 1; r=2" % name,
+        """for f in "$HOME"/.claude*/sessions/[0-9]*.json; do [ -f "$f" ] || continue; p=${f##*/}; p=${p%.json}; [ -d /proc/$p ] || continue; q=$p; n=0; while [ -n "$q" ] && [ "$q" != 0 ] && [ $n -lt 8 ]; do case "$t" in *" $q "*) s=$(sed -n 's/.*"sessionId": *"\\([0-9a-f-]\\{36\\}\\)".*/\\1/p' "$f" | head -n 1); c=${f%/sessions/*}; { echo "sid $s ${c##*/} $p"; tr '\\000' '\\n' < /proc/$p/cmdline | head -c 8000; } > "$o" && r=0; break 2;; esac; q=$(sed 's/.*) //' /proc/$q/stat 2>/dev/null | cut -d' ' -f2); n=$((n+1)); done; done""",
         """[ $r = 0 ] && tmux load-buffer -b %s "$o"; rm -f "$o"; tmux set-option -t '=%s:' @achan-snap $r""" % (SNAP_BUFFER, name),
     ])
 
@@ -187,7 +187,7 @@ def snap_command(name):
 def xfer_command(i, src, dst):
     """Copies one conversation between two account folders and verifies it. Exactly xferCommand in tmux.ts."""
     return "; ".join([
-        's="$HOME/%s"; d="$HOME/%s"; o=$(mktemp) || exit 1; n=0; r=0; echo xfer > "$o"' % (src, dst),
+        's="$HOME/%s"; d="$HOME/%s"; o=$(mktemp) || exit 1; n=0; r=0; echo "xfer %s %s %s" > "$o"' % (src, dst, i, src, dst),
         'for f in "$s"/projects/*/%(i)s.jsonl; do [ -f "$f" ] || continue; n=$((n+1)); p=${f%%/*}; p=${p##*/}; t="$d/projects/$p/%(i)s.jsonl"; if [ -f "$t" ] && ! cmp -s "$f" "$t" && ! head -c "$(wc -c < "$t")" "$f" | cmp -s - "$t"; then r=4; echo "conflict $p" >> "$o"; continue; fi; if mkdir -p "$d/projects/$p" && cp -p "$f" "$t" && cmp -s "$f" "$t"; then echo "copied $p $(wc -c < "$f")" >> "$o"; else r=1; fi; if [ -d "${f%%.jsonl}" ]; then cp -Rp "${f%%.jsonl}" "$d/projects/$p/" || r=1; echo "subagents $(ls "${f%%.jsonl}/subagents" 2>/dev/null | wc -l)" >> "$o"; fi; done' % {"i": i},
         '[ $n = 0 ] && r=3; for x in file-history session-env; do if [ -d "$s/$x/%(i)s" ]; then mkdir -p "$d/$x" && cp -Rp "$s/$x/%(i)s" "$d/$x/" && echo "copied $x" >> "$o" || r=1; fi; done' % {"i": i},
         'tmux load-buffer -b %s "$o"; rm -f "$o"; tmux set-option -g @achan-xfer $r' % XFER_BUFFER,
@@ -195,7 +195,12 @@ def xfer_command(i, src, dst):
 
 
 AUTH_LINE = re.compile(r'^PATH="\$HOME/\.local/bin:\$PATH"; o=\$\(mktemp\) \|\| exit 1; env (?:-u [A-Z_]+ )+(?:-u CLAUDE_CONFIG_DIR|CLAUDE_CONFIG_DIR="\$HOME/(%s)") claude auth status' % CONFIG_SUFFIX)
-XFER_LINE = re.compile(r'^s="\$HOME/(%(c)s)"; d="\$HOME/(%(c)s)"; o=\$\(mktemp\) \|\| exit 1; n=0; r=0; echo xfer > "\$o"; for f in "\$s"/projects/\*/(%(i)s)\.jsonl;' % {"c": CONFIG_SUFFIX, "i": NATIVE_ID})
+XFER_LINE = re.compile(r'^s="\$HOME/(%(c)s)"; d="\$HOME/(%(c)s)"; o=\$\(mktemp\) \|\| exit 1; n=0; r=0; echo "xfer [^"]*" > "\$o"; for f in "\$s"/projects/\*/(%(i)s)\.jsonl;' % {"c": CONFIG_SUFFIX, "i": NATIVE_ID})
+
+
+def alive_command(pid):
+    """Whether one process (the old Claude Code) still runs. Exactly aliveCommand in tmux.ts."""
+    return "if [ -d /proc/%(p)d ] && tr '\\000' ' ' < /proc/%(p)d/cmdline 2>/dev/null | grep -q claude; then r=1; else r=0; fi; tmux set-option -g @achan-alive $r" % {"p": pid}
 
 
 ACCOUNTS_BUFFER = "achan-00000000acc0"
@@ -305,6 +310,10 @@ def tmux_command(args, channels=frozenset()):
         # Copy one conversation between two account folders of that user: only this fixed line.
         m = XFER_LINE.match(rest[5]) if len(rest) == 6 else None
         ok = bool(m) and m.group(1) != m.group(2) and rest[3] == "-t" and target(rest[4], True) and rest[5] == xfer_command(m.group(3), m.group(1), m.group(2))
+    elif cmd == "new-window" and rest[:3] == ["-d", "-n", "achan-alive"]:
+        # Is the old Claude Code process gone (account switch): only this fixed line for one pid.
+        m = re.match(r"^if \[ -d /proc/([0-9]{1,8}) \]", rest[5]) if len(rest) == 6 else None
+        ok = bool(m) and rest[3] == "-t" and target(rest[4], True) and int(m.group(1)) >= 2 and rest[5] == alive_command(int(m.group(1)))
     elif cmd == "new-window" and rest[:3] == ["-d", "-n", "achan-accounts"]:
         # Which Claude accounts are signed in there: only this exact, fixed line.
         ok = len(rest) == 6 and rest[3] == "-t" and target(rest[4], True) and rest[5] == ACCOUNTS_COMMAND
@@ -325,9 +334,9 @@ def tmux_command(args, channels=frozenset()):
     elif cmd == "set-option" and rest[:2] == ["-u", "-t"]:
         ok = len(rest) == 4 and target(rest[2], True) and rest[3] in ("@achan-sid", "@achan-snap")
     elif cmd == "show-options":
-        ok = rest in (["-gv", "@achan-ok"], ["-gv", "@achan-mem"], ["-gv", "@achan-imp"], ["-gv", "@achan-acc"], ["-gv", "@achan-auth"], ["-gv", "@achan-xfer"])
+        ok = rest in (["-gv", "@achan-ok"], ["-gv", "@achan-mem"], ["-gv", "@achan-imp"], ["-gv", "@achan-acc"], ["-gv", "@achan-auth"], ["-gv", "@achan-xfer"], ["-gv", "@achan-alive"])
     elif cmd == "set-option":
-        ok = rest in (["-gu", "@achan-ok"], ["-gu", "@achan-mem"], ["-gu", "@achan-imp"], ["-gu", "@achan-acc"], ["-gu", "@achan-auth"], ["-gu", "@achan-xfer"])
+        ok = rest in (["-gu", "@achan-ok"], ["-gu", "@achan-mem"], ["-gu", "@achan-imp"], ["-gu", "@achan-acc"], ["-gu", "@achan-auth"], ["-gu", "@achan-xfer"], ["-gu", "@achan-alive"])
     return cmd if ok else None
 
 

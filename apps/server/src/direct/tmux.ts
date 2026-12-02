@@ -278,6 +278,12 @@ export function runCommand(resume: { id: string; config: string } | "continue" |
   return `PATH="$HOME/.local/bin:$PATH"; exec ${accountEnv(config)} ${claude}${extra}`;
 }
 
+/** Whether one process (the old Claude Code) still runs: 1 alive, 0 gone. Read-only. */
+export function aliveCommand(pid: number): string {
+  if (!Number.isInteger(pid) || pid < 2 || pid > 99_999_999) throw new Error("invalid pid");
+  return `if [ -d /proc/${pid} ] && tr '\\000' ' ' < /proc/${pid}/cmdline 2>/dev/null | grep -q claude; then r=1; else r=0; fi; tmux set-option -g @achan-alive $r`;
+}
+
 /** Parks a session's pane (the old runtime is ended; nothing runs that could act or be typed into). */
 export const PARK_COMMAND = "exec sleep 86400";
 
@@ -288,15 +294,15 @@ export function authCommand(config: string): string {
 }
 
 /**
- * The Claude Code process in a session's pane: its conversation id and config folder (as sidCommand)
- * plus its command line, into a buffer. r=2: no Claude Code process runs under that pane.
+ * The Claude Code process in any pane of a session (not only the active one): its conversation id,
+ * config folder and pid, plus its command line, into a buffer. r=2: no Claude Code process was found.
  */
 export const SNAP_BUFFER = "achan-00000000a090";
 export function snapCommand(name: string): string {
   if (!NAME.test(name)) throw new Error("invalid session name");
   return [
-    `t=$(tmux display-message -p -t '=${name}:' '#{pane_pid}'); o=$(mktemp) || exit 1; r=2`,
-    `for f in "$HOME"/.claude*/sessions/[0-9]*.json; do [ -f "$f" ] || continue; p=\${f##*/}; p=\${p%.json}; q=$p; n=0; while [ -n "$q" ] && [ "$q" != 0 ] && [ $n -lt 8 ]; do if [ "$q" = "$t" ]; then s=$(sed -n 's/.*"sessionId": *"\\([0-9a-f-]\\{36\\}\\)".*/\\1/p' "$f" | head -n 1); c=\${f%/sessions/*}; { echo "sid $s \${c##*/}"; tr '\\000' '\\n' < /proc/$p/cmdline | head -c 8000; } > "$o" && r=0; break 2; fi; q=$(sed 's/.*) //' /proc/$q/stat 2>/dev/null | cut -d' ' -f2); n=$((n+1)); done; done`,
+    `t=" $(tmux list-panes -s -t '=${name}' -F '#{pane_pid}' | tr '\\n' ' ')"; o=$(mktemp) || exit 1; r=2`,
+    `for f in "$HOME"/.claude*/sessions/[0-9]*.json; do [ -f "$f" ] || continue; p=\${f##*/}; p=\${p%.json}; [ -d /proc/$p ] || continue; q=$p; n=0; while [ -n "$q" ] && [ "$q" != 0 ] && [ $n -lt 8 ]; do case "$t" in *" $q "*) s=$(sed -n 's/.*"sessionId": *"\\([0-9a-f-]\\{36\\}\\)".*/\\1/p' "$f" | head -n 1); c=\${f%/sessions/*}; { echo "sid $s \${c##*/} $p"; tr '\\000' '\\n' < /proc/$p/cmdline | head -c 8000; } > "$o" && r=0; break 2;; esac; q=$(sed 's/.*) //' /proc/$q/stat 2>/dev/null | cut -d' ' -f2); n=$((n+1)); done; done`,
     `[ $r = 0 ] && tmux load-buffer -b ${SNAP_BUFFER} "$o"; rm -f "$o"; tmux set-option -t '=${name}:' @achan-snap $r`,
   ].join("; ");
 }
@@ -311,7 +317,7 @@ export const XFER_BUFFER = "achan-00000000a0f0";
 export function xferCommand(id: string, from: string, to: string): string {
   if (!NATIVE_ID.test(id) || !CONFIG_SUFFIX.test(from) || !CONFIG_SUFFIX.test(to) || from === to) throw new Error("invalid transfer");
   return [
-    `s="$HOME/${from}"; d="$HOME/${to}"; o=$(mktemp) || exit 1; n=0; r=0; echo xfer > "$o"`,
+    `s="$HOME/${from}"; d="$HOME/${to}"; o=$(mktemp) || exit 1; n=0; r=0; echo "xfer ${id} ${from} ${to}" > "$o"`,
     `for f in "$s"/projects/*/${id}.jsonl; do [ -f "$f" ] || continue; n=$((n+1)); p=\${f%/*}; p=\${p##*/}; t="$d/projects/$p/${id}.jsonl"; if [ -f "$t" ] && ! cmp -s "$f" "$t" && ! head -c "$(wc -c < "$t")" "$f" | cmp -s - "$t"; then r=4; echo "conflict $p" >> "$o"; continue; fi; if mkdir -p "$d/projects/$p" && cp -p "$f" "$t" && cmp -s "$f" "$t"; then echo "copied $p $(wc -c < "$f")" >> "$o"; else r=1; fi; if [ -d "\${f%.jsonl}" ]; then cp -Rp "\${f%.jsonl}" "$d/projects/$p/" || r=1; echo "subagents $(ls "\${f%.jsonl}/subagents" 2>/dev/null | wc -l)" >> "$o"; fi; done`,
     `[ $n = 0 ] && r=3; for x in file-history session-env; do if [ -d "$s/$x/${id}" ]; then mkdir -p "$d/$x" && cp -Rp "$s/$x/${id}" "$d/$x/" && echo "copied $x" >> "$o" || r=1; fi; done`,
     `tmux load-buffer -b ${XFER_BUFFER} "$o"; rm -f "$o"; tmux set-option -g @achan-xfer $r`,

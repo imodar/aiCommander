@@ -3,7 +3,7 @@
   "claudeVersion": "2.1.334 (Claude Code)",
   "model": "haiku",
   "refusedSwitch": {
-    "step": "failed",
+    "step": "refused",
     "auth": {
       "loggedIn": true,
       "authMethod": "oauth_token",
@@ -13,17 +13,14 @@
     "failure": {
       "step": "preflight",
       "reason": "target account check failed: signed in through \"oauth_token\", which is not this account folder's own login (inherited environment or another route). Sign the account in with its own login (claude auth login in that folder).",
-      "recovery": [
-        "retry",
-        "abandon"
-      ]
+      "recovery": []
     },
     "orchUntouched": true
   },
   "switch": {
-    "id": "sw_764fbe4dd77fb535",
-    "projectId": "prj_01M8TFXTA0V13GWXYAYQFTC5X3",
-    "agentId": "ag_47857a1a3ea90df0",
+    "id": "sw_164a347dbfc7eb02",
+    "projectId": "prj_01M8TGNB062KGXHZGK3WB4RWFN",
+    "agentId": "ag_27b5925f981f2c60",
     "agent": "orch",
     "source": "lab",
     "session": "orch",
@@ -35,66 +32,66 @@
       "id": "owner",
       "name": "Modar"
     },
-    "requestedAt": "2026-12-02T04:24:19.328Z",
+    "requestedAt": "2026-12-02T04:37:11.098Z",
     "step": "committed",
     "reached": "committed",
     "history": [
       {
-        "at": "2026-12-02T04:24:19.328Z",
+        "at": "2026-12-02T04:37:11.098Z",
         "step": "requested",
         "outcome": "ok",
         "detail": ".claude -> .claude-b by Modar"
       },
       {
-        "at": "2026-12-02T04:24:19.331Z",
+        "at": "2026-12-02T04:37:11.102Z",
         "step": "preflight",
         "outcome": "started",
         "detail": "checking the target account and the session"
       },
       {
-        "at": "2026-12-02T04:24:21.478Z",
+        "at": "2026-12-02T04:37:13.260Z",
         "step": "preflight",
         "outcome": "ok",
         "detail": "signed in through \"oauth_token\", accepted only because AICOMMANDER_SWITCH_AUTH_METHODS allows it (not verified as this folder's own login); quota: unknown (no supported native report); transcript found; 3 launch flag(s) kept; channel prepared in the target"
       },
       {
-        "at": "2026-12-02T04:24:21.484Z",
+        "at": "2026-12-02T04:37:13.267Z",
         "step": "safe_point",
         "outcome": "ok",
         "detail": "messages held; 0 unread, 0 open request(s); terminal: claude-idle"
       },
       {
-        "at": "2026-12-02T04:24:21.487Z",
+        "at": "2026-12-02T04:37:13.272Z",
         "step": "old_stopped",
         "outcome": "started",
         "detail": "ending the old runtime"
       },
       {
-        "at": "2026-12-02T04:24:22.047Z",
+        "at": "2026-12-02T04:37:13.836Z",
         "step": "old_stopped",
         "outcome": "ok",
         "detail": "no Claude Code process runs in the pane; the old channel token is revoked"
       },
       {
-        "at": "2026-12-02T04:24:22.328Z",
+        "at": "2026-12-02T04:37:14.119Z",
         "step": "transferred",
         "outcome": "ok",
-        "detail": "copied -tmp-aic-cansw-ZhVbyE-repos-app 232353"
+        "detail": "copied -tmp-aic-cansw-N99hAc-repos-app 232107"
       },
       {
-        "at": "2026-12-02T04:24:22.344Z",
+        "at": "2026-12-02T04:37:14.136Z",
         "step": "launched",
         "outcome": "ok",
-        "detail": "claude --resume 48c8bee5-f6bb-4395-8599-3fffa0a19967 in .claude-b with 3 kept flag(s); no shell after it"
+        "detail": "claude --resume ea122ff8-27c0-4f82-8e58-d1d42fe4b89b in .claude-b with 3 kept flag(s); no shell after it"
       },
       {
-        "at": "2026-12-02T04:24:23.913Z",
+        "at": "2026-12-02T04:37:15.719Z",
         "step": "verified",
         "outcome": "ok",
-        "detail": "conversation 48c8bee5-f6bb-4395-8599-3fffa0a19967 runs under .claude-b with the approved flags; the Agent Channel answered the new runtime"
+        "detail": "conversation ea122ff8-27c0-4f82-8e58-d1d42fe4b89b runs under .claude-b with the approved flags; the Agent Channel answered the new runtime"
       },
       {
-        "at": "2026-12-02T04:24:23.940Z",
+        "at": "2026-12-02T04:37:15.728Z",
         "step": "committed",
         "outcome": "ok",
         "detail": "switched; 0 held message(s) are delivered now"
@@ -109,8 +106,9 @@
       "verdict": "signed in through \"oauth_token\", accepted only because AICOMMANDER_SWITCH_AUTH_METHODS allows it (not verified as this folder's own login)"
     },
     "snapshot": {
-      "nativeSessionId": "48c8bee5-f6bb-4395-8599-3fffa0a19967",
-      "path": "/tmp/aic-cansw-ZhVbyE/repos/app",
+      "nativeSessionId": "ea122ff8-27c0-4f82-8e58-d1d42fe4b89b",
+      "pid": 6530,
+      "path": "/tmp/aic-cansw-N99hAc/repos/app",
       "flags": [
         [
           "--model",
@@ -133,14 +131,14 @@
     "transfer": {
       "code": "0",
       "manifest": [
-        "copied -tmp-aic-cansw-ZhVbyE-repos-app 232353"
+        "copied -tmp-aic-cansw-N99hAc-repos-app 232107"
       ]
     },
     "workers": [],
-    "finishedAt": "2026-12-02T04:24:23.940Z"
+    "finishedAt": "2026-12-02T04:37:15.728Z"
   },
   "afterSwitch": {
-    "cmdline": "claude --resume 48c8bee5-f6bb-4395-8599-3fffa0a19967 --model haiku --allowedTools  --disallowedTools",
+    "cmdline": "claude --resume ea122ff8-27c0-4f82-8e58-d1d42fe4b89b --model haiku --allowedTools  --disallowedTools",
     "transcriptInTarget": true,
     "sameConversation": true
   },
@@ -151,7 +149,7 @@
   "ok": true,
   "steps": [
     {
-      "at": "2026-12-02T04:24:12.279Z",
+      "at": "2026-12-02T04:37:03.031Z",
       "step": "orch started (default config folder, real CLI)",
       "detail": {
         "flags": [
@@ -165,17 +163,17 @@
       }
     },
     {
-      "at": "2026-12-02T04:24:17.229Z",
+      "at": "2026-12-02T04:37:07.980Z",
       "step": "orch learned the code word (real turn)",
       "detail": {
         "reply": "noted."
       }
     },
     {
-      "at": "2026-12-02T04:24:19.322Z",
+      "at": "2026-12-02T04:37:11.095Z",
       "step": "switch refused: inherited sign-in is not the target folder's own login",
       "detail": {
-        "step": "failed",
+        "step": "refused",
         "auth": {
           "loggedIn": true,
           "authMethod": "oauth_token",
@@ -185,16 +183,13 @@
         "failure": {
           "step": "preflight",
           "reason": "target account check failed: signed in through \"oauth_token\", which is not this account folder's own login (inherited environment or another route). Sign the account in with its own login (claude auth login in that folder).",
-          "recovery": [
-            "retry",
-            "abandon"
-          ]
+          "recovery": []
         },
         "orchUntouched": true
       }
     },
     {
-      "at": "2026-12-02T04:24:24.342Z",
+      "at": "2026-12-02T04:37:16.111Z",
       "step": "switch finished",
       "detail": {
         "step": "committed",
@@ -205,24 +200,24 @@
           "safe_point:ok messages held; 0 unread, 0 open request(s); terminal: claude-idle",
           "old_stopped:started ending the old runtime",
           "old_stopped:ok no Claude Code process runs in the pane; the old channel token is revoked",
-          "transferred:ok copied -tmp-aic-cansw-ZhVbyE-repos-app 232353",
-          "launched:ok claude --resume 48c8bee5-f6bb-4395-8599-3fffa0a19967 in .claude-b with 3 kept flag(s); no shell after it",
-          "verified:ok conversation 48c8bee5-f6bb-4395-8599-3fffa0a19967 runs under .claude-b with the approved flags; the Agent Channel answered the new runtime",
+          "transferred:ok copied -tmp-aic-cansw-N99hAc-repos-app 232107",
+          "launched:ok claude --resume ea122ff8-27c0-4f82-8e58-d1d42fe4b89b in .claude-b with 3 kept flag(s); no shell after it",
+          "verified:ok conversation ea122ff8-27c0-4f82-8e58-d1d42fe4b89b runs under .claude-b with the approved flags; the Agent Channel answered the new runtime",
           "committed:ok switched; 0 held message(s) are delivered now"
         ]
       }
     },
     {
-      "at": "2026-12-02T04:24:24.352Z",
+      "at": "2026-12-02T04:37:16.122Z",
       "step": "new process",
       "detail": {
-        "cmdline": "claude --resume 48c8bee5-f6bb-4395-8599-3fffa0a19967 --model haiku --allowedTools  --disallowedTools",
+        "cmdline": "claude --resume ea122ff8-27c0-4f82-8e58-d1d42fe4b89b --model haiku --allowedTools  --disallowedTools",
         "transcriptInTarget": true,
         "sameConversation": true
       }
     },
     {
-      "at": "2026-12-02T04:24:30.323Z",
+      "at": "2026-12-02T04:37:21.091Z",
       "step": "conversation restored: recall after the switch",
       "detail": {
         "reply": "ORCHID-42",

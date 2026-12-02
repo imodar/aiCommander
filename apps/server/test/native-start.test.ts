@@ -159,9 +159,9 @@ describe.skipIf(!hasTmux)("native sessions: start and restart from the project s
       const opId = (sw.json() as { operation: { id: string } }).operation.id;
       const op = await waitFor(
         async () => ((await s!.app.inject({ method: "GET", url: `/api/direct/switch/${opId}`, headers: b.headers() })).json() as { operation: { step: string; failure?: { reason: string } } }).operation,
-        (o) => o.step === "failed" || o.step === "committed",
+        (o) => o.step === "failed" || o.step === "refused" || o.step === "committed",
       );
-      expect(op.step).toBe("failed");
+      expect(op.step).toBe("refused");
       const after = await live();
       expect(after.find((x) => x.name === "orch")?.native?.account).toBe(".claude");
       expect(after.find((x) => x.name === "signin-c")?.native).toBeUndefined();

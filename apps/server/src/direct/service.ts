@@ -33,6 +33,7 @@ import {
   sq,
   sudoersFor,
   helperSetupFor,
+  aliveCommand,
   authCommand,
   AUTH_BUFFER,
   type LaunchFlag,
@@ -995,7 +996,11 @@ export class DirectService {
   }
 
   /** Runs one of the fixed lines in a hidden window of the session's tmux server and waits for its result option. */
-  private async hidden(src: NonNullable<ReturnType<DirectService["sourceById"]>>, o: { window: string; target: string; cwd?: string; cmd: string; option: string; global: boolean; buffer?: string; timeoutMs: number }): Promise<{ code: string; text: string | null }> {
+  /**
+   * `check`: whether the result is this call's own (a window of an earlier call that timed out can still
+   * finish and write the same option and buffer). A result that fails it is discarded and the wait goes on.
+   */
+  private async hidden(src: NonNullable<ReturnType<DirectService["sourceById"]>>, o: { window: string; target: string; cwd?: string; cmd: string; option: string; global: boolean; buffer?: string; timeoutMs: number; check?: (text: string | null) => boolean }): Promise<{ code: string; text: string | null }> {
     const key = `install:${src.container ?? "local"}:${src.socket ?? ""}`;
     const prev = this.delivering.get(key) ?? Promise.resolve();
     const run = prev.catch(() => {}).then(async () => {
@@ -1010,10 +1015,14 @@ export class DirectService {
         const code = v.code === 0 ? v.stdout.trim() : "";
         if (!code) continue;
         let text: string | null = null;
-        if (o.buffer && code === "0") {
+        if (o.buffer) {
           const b = await this.run(tmuxArgv(src, this.bin, ["show-buffer", "-b", o.buffer]));
           await this.run(tmuxArgv(src, this.bin, ["delete-buffer", "-b", o.buffer]));
           text = b.code === 0 ? b.stdout : null;
+        }
+        if (o.check && !o.check(text)) {
+          await this.run(tmuxArgv(src, this.bin, ["set-option", ...scope, o.option]));
+          continue;
         }
         return { code, text };
       }
@@ -1045,7 +1054,16 @@ export class DirectService {
     const { src } = this.nativeSource(projectId, source, name);
     try {
       const target = await this.anchor(src, name);
-      const r = await this.hidden(src, { window: "achan-auth", target, cmd: authCommand(config), option: "@achan-auth", global: true, buffer: AUTH_BUFFER, timeoutMs: 30_000 });
+      const own = (t: string | null) => {
+        try {
+          // Claude Code names the folder it answered for; an answer that names another folder is not this call's.
+          const dir = (JSON.parse(t ?? "") as { configDirectory?: unknown }).configDirectory;
+          return typeof dir !== "string" || dir.endsWith(`/${config}`);
+        } catch {
+          return t === null || !t.trim(); // nothing usable: reported as a failure below, not as someone else's answer
+        }
+      };
+      const r = await this.hidden(src, { window: "achan-auth", target, cmd: authCommand(config), option: "@achan-auth", global: true, buffer: AUTH_BUFFER, timeoutMs: 30_000, check: own });
       if (r.code !== "0" || !r.text) return { ok: false, reason: "claude auth status did not answer" };
       const j = JSON.parse(r.text) as Record<string, unknown>;
       return { ok: true, status: j };
@@ -1055,7 +1073,7 @@ export class DirectService {
   }
 
   /** The Claude Code process in the session's pane now: conversation, config folder and command line (null: none runs). */
-  async snapshot(projectId: string, source: string, name: string): Promise<{ sessionId: string; config: string; argv: string[] } | null> {
+  async snapshot(projectId: string, source: string, name: string): Promise<{ sessionId: string; config: string; pid: number; argv: string[] } | null> {
     const { src } = this.nativeSource(projectId, source, name);
     const list = await this.tmuxSessions(src);
     if ("error" in list) throw new HttpError(502, "unavailable", `could not reach that session's tmux: ${list.error}`);
@@ -1064,9 +1082,18 @@ export class DirectService {
     if (r.code === "2") return null;
     if (r.code !== "0" || !r.text) throw new HttpError(502, "unavailable", "could not read the session's process");
     const [head = "", ...argv] = r.text.replace(/\n$/, "").split("\n");
-    const m = /^sid ([0-9a-f-]{36}) (\S+)$/.exec(head);
+    const m = /^sid ([0-9a-f-]{36}) (\S+) ([0-9]{1,8})$/.exec(head);
     if (!m || !NATIVE_ID.test(m[1]!) || !CONFIG_SUFFIX.test(m[2]!)) throw new HttpError(502, "unavailable", "the session's process could not be identified");
-    return { sessionId: m[1]!, config: m[2]!, argv };
+    return { sessionId: m[1]!, config: m[2]!, pid: Number(m[3]), argv };
+  }
+
+  /** Whether that exact process still runs in the session's container (the old runtime after a stop). */
+  async alive(projectId: string, source: string, name: string, pid: number): Promise<boolean> {
+    const { src } = this.nativeSource(projectId, source, name);
+    const target = await this.anchor(src, name);
+    const r = await this.hidden(src, { window: "achan-alive", target, cmd: aliveCommand(pid), option: "@achan-alive", global: true, timeoutMs: 10_000 });
+    if (r.code !== "0" && r.code !== "1") throw new HttpError(502, "unavailable", "could not check the old process");
+    return r.code === "1";
   }
 
   /** Ends the session's runtime: its pane is respawned on a parked placeholder (tmux kills the old process). */
@@ -1080,15 +1107,10 @@ export class DirectService {
   async transfer(projectId: string, source: string, name: string, id: string, from: string, to: string): Promise<{ code: "0" | "1" | "3" | "4" | string; manifest: string[] }> {
     const { src } = this.nativeSource(projectId, source, name);
     const target = await this.anchor(src, name);
-    const r = await this.hidden(src, { window: "achan-xfer", target, cmd: xferCommand(id, from, to), option: "@achan-xfer", global: true, buffer: XFER_BUFFER, timeoutMs: 60_000 });
-    let manifest: string[] = [];
-    if (r.code !== "0") {
-      // The buffer is loaded whatever the result: read it for the reason.
-      const b = await this.run(tmuxArgv(src, this.bin, ["show-buffer", "-b", XFER_BUFFER]));
-      await this.run(tmuxArgv(src, this.bin, ["delete-buffer", "-b", XFER_BUFFER]));
-      if (b.code === 0) manifest = b.stdout.split("\n").filter(Boolean).slice(1, 50);
-    } else manifest = (r.text ?? "").split("\n").filter(Boolean).slice(1, 50);
-    return { code: r.code, manifest };
+    // The first line names this exact transfer: a late result of another one is not taken for it.
+    const header = `xfer ${id} ${from} ${to}`;
+    const r = await this.hidden(src, { window: "achan-xfer", target, cmd: xferCommand(id, from, to), option: "@achan-xfer", global: true, buffer: XFER_BUFFER, timeoutMs: 60_000, check: (t) => (t ?? "").split("\n")[0] === header });
+    return { code: r.code, manifest: (r.text ?? "").split("\n").filter(Boolean).slice(1, 50) };
   }
 
   /** Starts Claude Code in the session's pane: that conversation, that account folder, those approved flags, no shell after it. */

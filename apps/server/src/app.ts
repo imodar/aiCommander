@@ -778,6 +778,7 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
       accounts: (pid, source) => d.accounts(pid as ProjectIdT, source, true),
       authStatus: (pid, source, name, config) => d.authStatus(pid, source, name, config),
       snapshot: (pid, source, name) => d.snapshot(pid, source, name),
+      alive: (pid, source, name, proc) => d.alive(pid, source, name, proc),
       pane: (_pid, source, name) => d.paneObserve(source, name),
       park: (pid, source, name) => d.park(pid, source, name),
       transfer: (pid, source, name, id, from, to) => d.transfer(pid, source, name, id, from, to),

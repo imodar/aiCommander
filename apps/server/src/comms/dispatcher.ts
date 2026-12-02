@@ -62,6 +62,10 @@ export interface DispatcherDeps {
   /** Wakes per message before it is left for an incident instead of typed again (default 3). */
   maxWakes?: number;
   perMinute?: number;
+  /** Unread messages one receiver may have from automated senders (default 200). */
+  maxQueued?: number;
+  /** An unread message older than this is closed as failed ("expired"), so the journal stays bounded (default 7 days). */
+  unreadTtlMs?: number;
 }
 
 export interface SubmitInput {
@@ -195,14 +199,21 @@ export class Dispatcher {
     }
     if (!to) throw new HttpError(404, "not_found", `no agent called "${input.to}" in this project. Messages go to existing sessions only; nothing is started for them.`);
     if (input.replyTo && !COMMS_ID.test(input.replyTo)) throw new HttpError(400, "invalid_input", "replyTo is not a message id");
-    await this.authorize(input.from, input.projectId, kind);
+    // An answer to the owner's own message is a result of the owner's request: it is never blocked by
+    // the pause or STOP that would stop new automated messages.
+    const answersOwner = !!input.replyTo && this.get(input.replyTo)?.from.kind === "owner" && kind === "message";
+    if (!answersOwner) await this.authorize(input.from, input.projectId, kind);
     this.limit(input.from);
-    await this.deps.journal.append({
+    if (!to.agentId.startsWith(PRINCIPAL) && input.from.kind !== "owner" && this.unread(to.agentId).length >= (this.deps.maxQueued ?? 200)) {
+      throw new HttpError(429, "unavailable", `${to.name} already has ${this.deps.maxQueued ?? 200} unread messages; wait until it reads them`, true);
+    }
+    const hash = contentHash({ from: input.from, to, text, kind, action: input.action, replyTo: input.replyTo });
+    const once = await this.deps.journal.submitOnce({
       t: "submitted",
       at: this.iso(),
       id,
       key: input.idempotencyKey,
-      hash: contentHash({ from: input.from, to, text, kind, action: input.action, replyTo: input.replyTo }),
+      hash,
       projectId: input.projectId,
       from: input.from,
       to,
@@ -211,7 +222,11 @@ export class Dispatcher {
       ...(input.action ? { action: input.action.slice(0, 500) } : {}),
       ...(input.replyTo ? { replyTo: input.replyTo } : {}),
     });
-    const m = this.get(id)!;
+    if (!once.inserted) {
+      if (once.message.hash !== hash) throw new HttpError(409, "conflict", "this idempotencyKey was already used for a different message");
+      return { message: this.view(once.message), duplicate: true };
+    }
+    const m = once.message;
     await this.mirrorOne(m);
     this.deps.notify?.(input.projectId);
     if (!to.agentId.startsWith(PRINCIPAL)) this.kick(to.agentId);
@@ -262,7 +277,12 @@ export class Dispatcher {
   /** One pass over every receiver with unread messages (the server loop, independent of any browser). */
   async pump(): Promise<void> {
     const receivers = new Set<string>();
-    for (const m of this.deps.journal.state.values()) {
+    const ttl = this.deps.unreadTtlMs ?? 7 * 86_400_000;
+    for (const m of [...this.deps.journal.state.values()]) {
+      if (!m.receivedAt && m.status !== "failed" && this.now() - Date.parse(m.submittedAt) > ttl) {
+        await this.deps.journal.append({ t: "failed", at: this.iso(), id: m.id, reason: `expired: not read within ${Math.round(ttl / 86_400_000)} days` });
+        continue;
+      }
       if (!m.mirrored) await this.mirrorOne(m);
       if (!m.receivedAt && m.status !== "failed" && !m.to.agentId.startsWith(PRINCIPAL)) receivers.add(m.to.agentId);
     }
@@ -293,6 +313,7 @@ export class Dispatcher {
     let eligible = pending;
     if (this.deps.policy.paused()) eligible = eligible.filter(ownerOnly);
     if (control === "hold" || control === "stop") eligible = eligible.filter(ownerOnly);
+    if (control === "freeze") eligible = eligible.filter((m) => m.kind === "message" || ownerOnly(m));
     const status = await this.deps.policy.projectStatus(agent.projectId);
     if (status === "paused") eligible = eligible.filter((m) => m.kind === "message" || ownerOnly(m));
     const held = pending.filter((m) => !eligible.includes(m));

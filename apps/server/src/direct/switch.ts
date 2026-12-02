@@ -30,7 +30,8 @@ import { type LaunchFlag, parseLaunchArgv, validFlags } from "./tmux";
 
 const FILE = ["settings", "switch-operations.json"];
 const STEPS = ["requested", "preflight", "safe_point", "old_stopped", "transferred", "launched", "verified", "committed"] as const;
-const Step = z.enum([...STEPS, "failed", "interrupted", "rolled_back", "abandoned"]);
+/** refused: stopped in preflight, nothing changed (a new request can follow). failed: stopped later, needs a recovery choice. */
+const Step = z.enum([...STEPS, "refused", "failed", "interrupted", "rolled_back", "abandoned"]);
 export type SwitchStep = z.infer<typeof Step>;
 
 const SwitchOp = z.strictObject({
@@ -54,6 +55,8 @@ const SwitchOp = z.strictObject({
   snapshot: z
     .strictObject({
       nativeSessionId: z.string().max(40),
+      /** The old Claude Code process (confirmed gone before the new one starts). */
+      pid: z.int().min(2).optional(),
       path: z.string().max(600),
       flags: z.array(z.tuple([z.string().max(40)]).or(z.tuple([z.string().max(40), z.string().max(2000)]))).max(20),
       pane: z.string().max(40),
@@ -78,7 +81,9 @@ const OpsFile = z.strictObject({ schemaVersion: z.literal(1), operations: z.arra
 export interface SwitchRuntime {
   accounts(projectId: string, source: string): Promise<Array<{ config: string; signedIn: boolean }>>;
   authStatus(projectId: string, source: string, name: string, config: string): Promise<{ ok: true; status: Record<string, unknown> } | { ok: false; reason: string }>;
-  snapshot(projectId: string, source: string, name: string): Promise<{ sessionId: string; config: string; argv: string[] } | null>;
+  snapshot(projectId: string, source: string, name: string): Promise<{ sessionId: string; config: string; pid: number; argv: string[] } | null>;
+  /** Whether that exact process still runs. */
+  alive(projectId: string, source: string, name: string, pid: number): Promise<boolean>;
   pane(projectId: string, source: string, name: string): Promise<{ command: string; lines: string[] | null; dead?: boolean }>;
   park(projectId: string, source: string, name: string): Promise<void>;
   transfer(projectId: string, source: string, name: string, id: string, from: string, to: string): Promise<{ code: string; manifest: string[] }>;
@@ -152,13 +157,17 @@ export class SwitchEngine {
   }
 
   private terminal(op: SwitchOp): boolean {
-    return op.step === "committed" || op.step === "rolled_back" || op.step === "abandoned";
+    return op.step === "committed" || op.step === "rolled_back" || op.step === "abandoned" || op.step === "refused";
   }
 
-  /** Before the old runtime ends nothing changed: abandon only. After it: retry the target or roll back. */
+  /** The stop of the old runtime has begun (its first action is recorded before it runs): from here the session may have changed. */
+  private pastStop(op: SwitchOp): boolean {
+    return STEPS.indexOf(op.reached) >= STEPS.indexOf("old_stopped") || op.history.some((h) => h.step === "old_stopped");
+  }
+
+  /** Before the stop began nothing changed: retry or abandon. After it: retry the target or roll back. */
   private recoveryFor(op: SwitchOp): Array<"retry" | "rollback" | "abandon"> {
-    const i = STEPS.indexOf(op.reached);
-    return i < STEPS.indexOf("old_stopped") ? ["retry", "abandon"] : ["retry", "rollback"];
+    return this.pastStop(op) ? ["retry", "rollback"] : ["retry", "abandon"];
   }
 
   private async save(): Promise<void> {
@@ -183,15 +192,22 @@ export class SwitchEngine {
   private async fail(op: SwitchOp, step: string, reason: string): Promise<void> {
     op.failure = { step, reason: reason.slice(0, 600), recovery: this.recoveryFor(op) };
     await this.mark(op, step as SwitchStep, "failed", reason);
-    // Before the old runtime ended: nothing changed, so the session is released again.
-    if (STEPS.indexOf(op.reached) < STEPS.indexOf("old_stopped")) await this.release(op, "switch refused; the session was not changed");
+    if (this.pastStop(op)) return;
+    // Before the stop began nothing changed: the session is released again.
+    await this.release(op, "switch refused; the session was not changed");
+    if (STEPS.indexOf(op.reached) < STEPS.indexOf("safe_point")) {
+      op.step = "refused";
+      op.failure.recovery = [];
+      op.finishedAt = nowTimestamp();
+      await this.save();
+    }
   }
 
   private async release(op: SwitchOp, evidence: string): Promise<void> {
     const a = this.deps.agents.get(op.agentId);
     if (a?.binding.state === "switching") await this.deps.agents.rebind(op.agentId, { state: "active", evidence }, false);
     const m = a && this.deps.runtime.channel?.memberOf(a);
-    if (m && STEPS.indexOf(op.reached) < STEPS.indexOf("old_stopped")) await this.deps.runtime.channel!.discard(m.id).catch(() => undefined);
+    if (m && !this.pastStop(op)) await this.deps.runtime.channel!.discard(m.id).catch(() => undefined);
   }
 
   /**
@@ -203,9 +219,8 @@ export class SwitchEngine {
     if (this.deps.paused()) throw new HttpError(423, "unavailable", "AI actions are paused (Backup & Recovery).", true);
     if (this.deps.control(a.projectId) === "stop") throw new HttpError(423, "unavailable", "the project is under STOP");
     if (!/^\.claude[A-Za-z0-9._-]{0,40}$/.test(input.to)) throw new HttpError(400, "invalid_input", "invalid account folder");
-    // A refused switch changed nothing and does not block a new one; a running one, or one that already
-    // ended the old runtime, does (it needs its recovery first).
-    const busy = this.ops.find((o) => o.agentId === a.agentId && !this.terminal(o) && (this.running.has(o.id) || STEPS.indexOf(o.reached) >= STEPS.indexOf("old_stopped")));
+    // One switch per agent until it is finished (a refused one is finished: it changed nothing).
+    const busy = this.ops.find((o) => o.agentId === a.agentId && !this.terminal(o));
     if (busy) throw new HttpError(409, "conflict", `a switch of ${a.name} is already ${busy.step === "interrupted" || busy.step === "failed" ? "waiting for recovery" : "running"} (${busy.id})`);
     const from = a.binding.account ?? ".claude";
     if (from === input.to) throw new HttpError(409, "conflict", `${a.name} already uses ${input.to}`);
@@ -292,6 +307,10 @@ export class SwitchEngine {
       if ("unknown" in parsed) return this.fail(op, "preflight", `the session's launch settings cannot be carried over exactly (${parsed.unknown.join(", ")}). Nothing was changed.`);
       flags = parsed.flags;
     } else {
+      // A tmux session that runs while no Claude Code process is found in any of its panes is not
+      // "stopped": it may be one Commander cannot see. Never start a second runtime next to it.
+      const here = await rt.pane(...P).catch(() => ({ command: "", lines: null, dead: false }));
+      if (!here.dead) return this.fail(op, "preflight", "the session runs, but no Claude Code process was identified in it; nothing was changed");
       const prior = this.ops.filter((o) => o.agentId === op.agentId && o.step === "committed" && o.snapshot).at(-1);
       flags = (prior?.snapshot?.flags as LaunchFlag[] | undefined) ?? [];
     }
@@ -315,7 +334,7 @@ export class SwitchEngine {
     // ---- safe point: hold messages, record the work in flight ----
     await this.deps.agents.rebind(op.agentId, { state: "switching", evidence: `switch ${op.id}` }, false);
     const open = this.deps.dispatcher.list({ agentId: op.agentId, open: true });
-    op.snapshot = { nativeSessionId: id, path, flags: flags as NonNullable<SwitchOp["snapshot"]>["flags"], pane: v?.cls ?? "stopped", unreadMessages: this.deps.dispatcher.pendingCount(op.agentId), openRequests: open.filter((m) => m.kind === "request" && m.actionState !== "done").length };
+    op.snapshot = { nativeSessionId: id, ...(snap ? { pid: snap.pid } : {}), path, flags: flags as NonNullable<SwitchOp["snapshot"]>["flags"], pane: v?.cls ?? "stopped", unreadMessages: this.deps.dispatcher.pendingCount(op.agentId), openRequests: open.filter((m) => m.kind === "request" && m.actionState !== "done").length };
     await this.mark(op, "safe_point", "ok", `messages held; ${op.snapshot.unreadMessages} unread, ${op.snapshot.openRequests} open request(s); terminal: ${op.snapshot.pane}`);
     await this.cutover(op, id, flags);
   }
@@ -329,10 +348,12 @@ export class SwitchEngine {
 
     if (STEPS.indexOf(op.reached) < STEPS.indexOf("old_stopped")) {
       await this.mark(op, "old_stopped", "started", "ending the old runtime");
-      if (await rt.snapshot(...P)) await rt.park(...P);
+      if (op.snapshot?.pid || (await rt.snapshot(...P))) await rt.park(...P);
+      // Gone means: no Claude Code in any pane of the session AND the recorded process itself has exited.
+      const pid = op.snapshot?.pid;
       let gone = false;
       for (let i = 0; i < 20 && !gone; i++) {
-        gone = (await rt.snapshot(...P)) === null;
+        gone = (await rt.snapshot(...P)) === null && !(pid && (await rt.alive(...P, pid)));
         if (!gone) await this.sleep(500);
       }
       if (!gone) return this.fail(op, "old_stopped", "the old Claude Code process is still running after the stop; the switch stops here so two runtimes never act at once");
@@ -402,6 +423,8 @@ export class SwitchEngine {
     if (!op) throw new HttpError(404, "not_found", "no such switch");
     if (this.running.has(id)) throw new HttpError(409, "conflict", "that switch is still running");
     if (op.step !== "failed" && op.step !== "interrupted") throw new HttpError(409, "conflict", `that switch is ${op.step}`);
+    const other = this.ops.find((o) => o.id !== op.id && o.agentId === op.agentId && !this.terminal(o));
+    if (other) throw new HttpError(409, "conflict", `another switch of ${op.agent} is not finished (${other.id})`);
     const allowed = op.failure?.recovery ?? this.recoveryFor(op);
     if (!allowed.includes(action)) throw new HttpError(409, "conflict", `possible now: ${allowed.join(", ")}`);
     if (this.deps.paused()) throw new HttpError(423, "unavailable", "AI actions are paused (Backup & Recovery).", true);
@@ -436,7 +459,9 @@ export class SwitchEngine {
     if (await rt.snapshot(...P)) await rt.park(...P);
     for (let i = 0; i < 20 && (await rt.snapshot(...P)); i++) await this.sleep(500);
     if (await rt.snapshot(...P)) return this.fail(op, "rolled_back", "the target runtime did not stop");
-    if (STEPS.indexOf(op.reached) >= STEPS.indexOf("launched")) {
+    // The target may have run (and written turns) as soon as its launch began: copy back whenever the
+    // conversation was transferred. The copy refuses a diverged file and accepts identical or longer ones.
+    if (STEPS.indexOf(op.reached) >= STEPS.indexOf("transferred")) {
       const back = await rt.transfer(...P, id, op.to, op.from);
       if (back.code !== "0" && back.code !== "3") return this.fail(op, "rolled_back", `copying the target's part of the conversation back failed (code ${back.code}); both copies are kept`);
     }

@@ -36,8 +36,8 @@ export function mcpServices(ctx: AppContext, opts: McpServiceOptions): Commander
   const mayWrite = (projectId: string) => opts.writeProjects.includes("*") || opts.writeProjects.includes(projectId);
 
   const agentRows = async (projectId: string) => {
+    // Read only: the identities as of the server loop's last pass (writes refresh them).
     const c = comms();
-    await c.refreshAgents(projectId);
     return c.agents.list(projectId).map((a) => {
       const v = c.dispatcher.lastVerdict.get(a.agentId);
       const life = c.lifecycle.get(a.agentId);

@@ -287,9 +287,31 @@ export class CommsJournal {
     await this.files.mutex.run("comms:journal", async () => {
       await this.log.append(() => parsed);
       this.applyOne(parsed);
-      if (this.log.byteSize > this.opts.compactBytes) await this.compactLocked();
+      if (this.log.byteSize > this.compactAt()) await this.compactLocked();
     });
   }
+
+  /**
+   * Appends a "submitted" event only if no message with that id exists, as one step under the journal
+   * lock: two concurrent submissions with one key cannot both land. Returns the stored message.
+   */
+  async submitOnce(e: Extract<CommsEvent, { t: "submitted" }>): Promise<{ inserted: boolean; message: MessageState }> {
+    const parsed = CommsEvent.parse(e) as Extract<CommsEvent, { t: "submitted" }>;
+    return this.files.mutex.run("comms:journal", async () => {
+      const prior = this.state.get(parsed.id);
+      if (prior) return { inserted: false, message: prior };
+      await this.log.append(() => parsed);
+      this.applyOne(parsed);
+      if (this.log.byteSize > this.compactAt()) await this.compactLocked();
+      return { inserted: true, message: this.state.get(parsed.id)! };
+    });
+  }
+
+  /** Compact when the segment is past the threshold and has at least doubled since the last compaction. */
+  private compactAt(): number {
+    return Math.max(this.opts.compactBytes, 2 * this.keptBytes);
+  }
+  private keptBytes = 0;
 
   get bytes(): number {
     return this.log.byteSize;
@@ -344,6 +366,7 @@ export class CommsJournal {
       } else if (keep.has(e.id)) kept.push(e);
     }
     for (const e of kept) await log.append(() => e);
+    this.keptBytes = log.byteSize;
     await this.files.writeJson([...DIR, "current.json"], Pointer, { schemaVersion: 1, segment: next });
     const old = [...DIR, this.segmentName(this.segment)];
     this.log = log;

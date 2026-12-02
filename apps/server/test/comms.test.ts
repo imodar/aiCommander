@@ -254,6 +254,43 @@ describe("dispatcher: durable, acknowledged delivery", () => {
     expect(d.get(m.message.id)!.actionState).toBe("done");
   });
 
+  it("two concurrent submissions with one key: one message, the other is refused (not silently merged)", async () => {
+    const { d } = await setup();
+    const r = await Promise.allSettled([
+      d.submit({ projectId: "prj_1", from: advisor, to: "orch", text: "first", idempotencyKey: "race-000001" }),
+      d.submit({ projectId: "prj_1", from: advisor, to: "orch", text: "second", idempotencyKey: "race-000001" }),
+    ]);
+    expect(r.filter((x) => x.status === "fulfilled")).toHaveLength(1);
+    expect(r.filter((x) => x.status === "rejected").map((x) => String((x as PromiseRejectedResult).reason))).toEqual([expect.stringMatching(/different message/)]);
+    expect(d.list({ projectId: "prj_1" })).toHaveLength(1);
+  });
+
+  it("FREEZE also holds requests stored before it; the owner's own instruction can still be answered under STOP", async () => {
+    const { d, orch } = await setup();
+    const req = await d.submit({ projectId: "prj_1", from: advisor, to: "orch", text: "please rebase", action: "rebase PR 12", idempotencyKey: "pre-frz-0001" });
+    const own = await d.submit({ projectId: "prj_1", from: { kind: "owner", id: "owner", name: "Modar" }, to: "orch", text: "status?", idempotencyKey: "own-q-000001" });
+    control = "freeze";
+    const read = await d.receive(orch);
+    expect(read.map((m) => m.id)).toEqual([own.message.id]);
+    expect(d.view(d.get(req.message.id)!).waitReason).toMatch(/FREEZE/);
+    control = "stop";
+    await expect(d.reply(orch, own.message.id, "all green")).resolves.toMatchObject({ duplicate: false });
+  });
+
+  it("unread messages expire instead of being kept forever, and one receiver's queue is capped", async () => {
+    connected = false;
+    const journal = await CommsJournal.open(store.files, { now: () => clock });
+    const agents = await AgentRegistry.load(store.files);
+    await agents.observe({ projectId: "prj_1", name: "orch", origin: "native", source: "s", session: "orch", host: { kind: "local" } });
+    const d = new Dispatcher({ journal, agents, transport: term, policy: { paused: () => false, projectStatus: async () => "active", control: () => "none" }, canReceive: () => false, now: () => clock, sleep: async () => {}, maxQueued: 2, unreadTtlMs: 60_000 });
+    const a = await d.submit({ projectId: "prj_1", from: advisor, to: "orch", text: "a", idempotencyKey: "cap-0000001" });
+    await d.submit({ projectId: "prj_1", from: advisor, to: "orch", text: "b", idempotencyKey: "cap-0000002" });
+    await expect(d.submit({ projectId: "prj_1", from: advisor, to: "orch", text: "c", idempotencyKey: "cap-0000003" })).rejects.toThrow(/unread messages/);
+    clock += 120_000;
+    await d.pump();
+    expect(d.get(a.message.id)).toMatchObject({ status: "failed", failedReason: expect.stringMatching(/expired/) });
+  });
+
   it("compaction keeps unfinished messages and bounds the journal", async () => {
     const journal = await CommsJournal.open(store.files, { now: () => clock, compactBytes: 4000, retainFinished: 2 });
     const agents = await AgentRegistry.load(store.files);

@@ -22,11 +22,14 @@ const busy = readFileSync(path.join(__dirname, "fixtures", "panes", "claude-busy
 
 class FakeRuntime implements SwitchRuntime {
   /** The process in the pane: null = none. */
-  proc: { sessionId: string; config: string; argv: string[] } | null = { sessionId: ID, config: ".claude", argv: ["/home/u/.local/bin/claude", "--resume", ID, "--model", "opus"] };
+  proc: { sessionId: string; config: string; pid: number; argv: string[] } | null = { sessionId: ID, config: ".claude", pid: 4242, argv: ["/home/u/.local/bin/claude", "--resume", ID, "--model", "opus"] };
   screen = idle;
   auth: Record<string, Record<string, unknown>> = { ".claude-b": { loggedIn: true, authMethod: "claude.ai", apiProvider: "firstParty" } };
   transcripts: Record<string, string> = { ".claude": "turn1\n" };
   parkIgnored = false;
+  /** A process that survives the stop outside every pane (reparented): only the pid check sees it. */
+  survivor: number | null = null;
+  sessionExists = true;
   crashOnLaunch = false;
   channelFails = false;
   calls: string[] = [];
@@ -44,7 +47,11 @@ class FakeRuntime implements SwitchRuntime {
     return this.proc;
   }
   async pane() {
+    if (!this.sessionExists) return { command: "", lines: null, dead: true };
     return { command: this.proc ? "claude" : "sleep", lines: this.proc ? this.screen : ["$ "] };
+  }
+  async alive(_p: string, _s: string, _n: string, pid: number) {
+    return pid === this.survivor || (this.proc?.pid === pid);
   }
   async park() {
     this.calls.push("park");
@@ -62,7 +69,8 @@ class FakeRuntime implements SwitchRuntime {
   async launch(_p: string, _s: string, _n: string, id: string, config: string, flags: LaunchFlag[]) {
     this.calls.push(`launch ${config} ${JSON.stringify(flags)}`);
     if (this.crashOnLaunch) throw new Error("Commander stopped here");
-    this.proc = { sessionId: id, config, argv: ["/home/u/.local/bin/claude", "--resume", id, ...flags.flat().filter((x): x is string => x !== undefined)] };
+    this.sessionExists = true;
+    this.proc = { sessionId: id, config, pid: 5000 + this.calls.length, argv: ["/home/u/.local/bin/claude", "--resume", id, ...flags.flat().filter((x): x is string => x !== undefined)] };
     this.screen = idle;
     // The new runtime connects to the channel with the prepared token, and adds to the conversation.
     this.channelCall = { at: Date.now() + 1, pending: false };
@@ -141,7 +149,7 @@ describe("account switch: recoverable operation (simulated runtime)", () => {
     const { agents, engine, a } = await setup();
     const fail = async (to: string) => (await engine.settle((await engine.request({ agent: agents.get(a.agentId)!, to, by })).id))!;
     const notSigned = await fail(".claude-c");
-    expect(notSigned.step).toBe("failed");
+    expect(notSigned.step).toBe("refused");
     expect(notSigned.failure?.reason).toMatch(/not signed in/);
     rt.auth[".claude-d"] = { loggedIn: true, authMethod: "oauth_token", apiProvider: "firstParty" };
     const inherited = await fail(".claude-d");
@@ -157,7 +165,8 @@ describe("account switch: recoverable operation (simulated runtime)", () => {
     expect(rt.calls.filter((c) => c === "park" || c.startsWith("launch"))).toEqual([]);
     expect(rt.proc?.config).toBe(".claude");
     expect(agents.get(a.agentId)!.binding.state).toBe("active");
-    for (const op of [notSigned, inherited, missing, chan]) expect(op.failure?.recovery).toEqual(["retry", "abandon"]);
+    // Refused: finished, nothing to recover, and it does not block the next request.
+    for (const op of [notSigned, inherited, missing, chan]) expect(op).toMatchObject({ step: "refused", failure: { recovery: [] } });
   });
 
   it("refuses a busy session unless interruption was chosen, and a session waiting on a prompt", async () => {
@@ -165,6 +174,7 @@ describe("account switch: recoverable operation (simulated runtime)", () => {
     rt.screen = busy;
     const op = (await engine.settle((await engine.request({ agent: a, to: ".claude-b", by })).id))!;
     expect(op.failure?.reason).toMatch(/not idle/);
+    expect(op.step).toBe("refused");
     const op2 = (await engine.settle((await engine.request({ agent: agents.get(a.agentId)!, to: ".claude-b", by, mode: "interrupt" })).id))!;
     expect(op2.step).toBe("committed");
     expect(op2.workers?.[0]).toMatchObject({ state: "unknown" });
@@ -177,6 +187,34 @@ describe("account switch: recoverable operation (simulated runtime)", () => {
     const op = (await engine.settle((await engine.request({ agent: a, to: ".claude-b", by })).id))!;
     expect(op.step).toBe("failed");
     await expect(engine.request({ agent: a, to: ".claude-b", by })).rejects.toThrow(/waiting for recovery/);
+  });
+
+  it("a running session whose Claude Code process cannot be identified is not treated as stopped", async () => {
+    const { engine, a } = await setup();
+    rt.proc = null; // e.g. Claude Code runs in another window, or registered no session file
+    const op = (await engine.settle((await engine.request({ agent: a, to: ".claude-b", by })).id))!;
+    expect(op.step).toBe("refused");
+    expect(op.failure?.reason).toMatch(/no Claude Code process was identified/);
+    expect(rt.calls.some((c) => c === "park" || c.startsWith("launch"))).toBe(false);
+  });
+
+  it("a stopped session (no tmux session) can still be switched, with the last known flags", async () => {
+    const { engine, a } = await setup();
+    rt.proc = null;
+    rt.sessionExists = false;
+    const op = (await engine.settle((await engine.request({ agent: a, to: ".claude-b", by })).id))!;
+    expect(op.step).toBe("committed");
+    expect(rt.calls).not.toContain("park");
+  });
+
+  it("an old process that survives the stop outside the pane is caught by its pid", async () => {
+    const { engine, a } = await setup();
+    rt.survivor = 4242;
+    const op = (await engine.settle((await engine.request({ agent: a, to: ".claude-b", by })).id))!;
+    expect(op.step).toBe("failed");
+    expect(op.failure?.reason).toMatch(/still running/);
+    expect(rt.calls.some((c) => c.startsWith("launch"))).toBe(false);
+    expect(op.failure?.recovery).toEqual(["retry", "rollback"]);
   });
 
   it("never lets two runtimes run: if the old process does not stop, the switch stops there", async () => {

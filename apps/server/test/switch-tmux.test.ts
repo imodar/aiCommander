@@ -136,7 +136,7 @@ describe.skipIf(!hasTmux)("account switch through tmux (stand-in claude: simulat
         for (let i = 0; i < 200; i++) {
           const op = (await s!.app.inject({ method: "GET", url: `/api/direct/switch/${id}`, headers: b.headers() })).json() as { operation: { step: string; failure?: { reason: string }; history: Array<{ step: string; outcome: string; detail: string }> } };
           last = op.operation.history.slice(-3);
-          if (["committed", "failed", "rolled_back"].includes(op.operation.step)) return op.operation;
+          if (["committed", "failed", "refused", "rolled_back"].includes(op.operation.step)) return op.operation;
           await new Promise((res) => setTimeout(res, 250));
         }
         throw new Error(`switch did not finish: ${JSON.stringify(last)} pane=${execFileSync("tmux", ["-L", sock, "capture-pane", "-p", "-t", "=orch:"]).toString().slice(-300)}`);
@@ -145,7 +145,7 @@ describe.skipIf(!hasTmux)("account switch through tmux (stand-in claude: simulat
 
       // Refused: the target is not signed in. orch keeps running, untouched.
       const refused = await switchTo(".claude-c");
-      expect(refused.step).toBe("failed");
+      expect(refused.step).toBe("refused");
       expect(refused.failure?.reason).toMatch(/not signed in/);
       expect(execFileSync("tmux", ["-L", sock, "display-message", "-p", "-t", "=orch:", "#{pane_pid}"]).toString().trim()).toBe(pidBefore);
 
