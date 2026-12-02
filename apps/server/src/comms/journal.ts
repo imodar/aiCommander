@@ -310,6 +310,25 @@ export class CommsJournal {
   readonly state = new Map<string, MessageState>();
   private readonly wakes = new Map<string, string[]>();
   private readonly events: CommsEvent[] = [];
+
+  /** Every journaled event that concerns one message, in order (its wakes and their results, hook notices). */
+  eventsOf(id: string): CommsEvent[] {
+    const wakes = new Set<string>();
+    const out: CommsEvent[] = [];
+    for (const e of this.events) {
+      if (e.t === "wake") {
+        if (e.ids.includes(id)) {
+          wakes.add(e.wakeId);
+          out.push(e);
+        }
+      } else if (e.t === "wake_result") {
+        if (wakes.has(e.wakeId)) out.push(e);
+      } else if (e.t === "notified") {
+        if (e.ids.includes(id)) out.push(e);
+      } else if (e.id === id) out.push(e);
+    }
+    return out;
+  }
   private log!: AppendLog<CommsEvent>;
   private segment = 1;
   /** Wake ids whose outcome was unknown at load (reconciled by the dispatcher). */

@@ -239,12 +239,12 @@ function MessageItem({ m, onChanged }: { m: CommsMessage; onChanged?: () => void
   const [open, setOpen] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const unread = !m.receivedAt && m.status !== "failed" && m.status !== "cancelled" && m.status !== "expired" && !m.to.agentId.startsWith("principal:");
-  const [detail, setDetail] = useState<{ text: string; replies: Array<{ id: string; from: string; text: string; at: string }> } | null>(null);
+  const [detail, setDetail] = useState<{ text: string; replies: Array<{ id: string; from: string; text: string; at: string }>; timeline: Array<{ at: string; step: string; detail: string }> } | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     if (!open) return;
     commsApi.message(m.id).then(
-      (r) => setDetail({ text: r.message.text, replies: r.replies.map((x) => ({ id: x.id, from: x.from.name, text: x.text, at: x.submittedAt })) }),
+      (r) => setDetail({ text: r.message.text, replies: r.replies.map((x) => ({ id: x.id, from: x.from.name, text: x.text, at: x.submittedAt })), timeline: r.timeline ?? [] }),
       (e: unknown) => setError(errText(e)),
     );
   }, [open, m.id, m.status]);
@@ -276,6 +276,16 @@ function MessageItem({ m, onChanged }: { m: CommsMessage; onChanged?: () => void
                 </span>
               ))}
               {m.actionNote && <span className="text-on-surface-variant">Action note: {m.actionNote}</span>}
+              {detail.timeline.length > 0 && (
+                <ol className="flex flex-col gap-0.5 text-on-surface-variant" aria-label="Timeline">
+                  {detail.timeline.map((t, i) => (
+                    <li key={i}>
+                      <span className="tabular-nums">{new Date(t.at).toLocaleTimeString()}</span> · <span className="text-on-surface">{t.step}</span>
+                      {t.detail ? ` · ${t.detail}` : ""}
+                    </li>
+                  ))}
+                </ol>
+              )}
               {m.acks?.completion && <span className="text-on-surface-variant">Done {relativeTime(m.acks.completion.at)}: {m.acks.completion.evidence ? `evidence: ${m.acks.completion.evidence}` : "reported without evidence"}</span>}
               {unread && (
                 <Button

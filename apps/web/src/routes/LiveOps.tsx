@@ -1,4 +1,5 @@
 import { ProjectRepoPanel } from "../components/GitHub";
+import { AgentsCommCard, GlmCapacityCard } from "../components/CommsDashboard";
 import type { EventEnvelope } from "@aicommander/contracts";
 import { useEffect, useState } from "react";
 import { useParams } from "react-router-dom";
@@ -130,6 +131,8 @@ export function LiveOps() {
         <Kpi label="Operations running" icon="pending_actions" value={running} />
         <Kpi label="Reconnects" icon="sync" value={resyncs} hint={`watching for ${duration(now - openedAt)}`} />
       </KpiStrip>
+      <AgentsCommCard projectId={projectId} />
+      <GlmCapacityCard projectId={projectId} />
 
       <div className="grid gap-gutter-lg lg:grid-cols-5">
         <Card className="lg:col-span-3">

@@ -114,6 +114,8 @@ export interface MessageView {
   replies: string[];
   actionState?: ActionState | undefined;
   actionNote?: string | undefined;
+  /** When the receiver last reported on the action. */
+  actionAt?: string | undefined;
   wakes: number;
   lastWake?: MessageState["lastWake"];
   failedReason?: string | undefined;
@@ -180,6 +182,7 @@ export class Dispatcher {
       replies: m.replies,
       actionState: m.actionState,
       actionNote: m.actionNote,
+      actionAt: m.actionAt,
       wakes: m.wakes,
       lastWake: m.lastWake,
       failedReason: m.failedReason,
@@ -469,6 +472,57 @@ export class Dispatcher {
     return this.unread(agent.agentId)
       .filter((m) => !el.includes(m))
       .map((m) => ({ id: m.id, from: m.from.name, kind: m.kind, priority: m.priority, submittedAt: m.submittedAt, reason: this.waits.get(m.id) ?? "held" }));
+  }
+
+  /**
+   * Where a message's time went, step by step, from the journal: stored, each wake attempt and its result,
+   * each hook notice, the receiver's own read, its replies and action reports, a close. The last entry is why
+   * it waits now, when it does.
+   */
+  timeline(id: string): Array<{ at: string; step: string; detail: string }> | null {
+    const m = this.get(id);
+    if (!m) return null;
+    const VIA = { post_tool: "after a tool call", stop: "at the end of its turn", session_start: "at its session start", prompt: "with a prompt" } as const;
+    const out: Array<{ at: string; step: string; detail: string }> = [];
+    let n = 0;
+    for (const e of this.deps.journal.eventsOf(id)) {
+      switch (e.t) {
+        case "submitted":
+          out.push({ at: e.at, step: "stored", detail: `from ${e.from.name} (${authorityOf(e.from)}) to ${e.to.name}, ${e.priority ?? "normal"} priority${e.action ? `, asks: ${e.action}` : ""}` });
+          break;
+        case "mirrored":
+          out.push({ at: e.at, step: "copied to the shared log", detail: "" });
+          break;
+        case "wake":
+          out.push({ at: e.at, step: `wake ${++n}`, detail: `the wake line was typed into ${m.to.name}'s empty input box (runtime generation ${e.generation})` });
+          break;
+        case "wake_result":
+          out.push({ at: e.at, step: `wake ${n} result`, detail: `${e.result}: ${e.reason}` });
+          break;
+        case "notified":
+          out.push({ at: e.at, step: "told through its hooks", detail: `${VIA[e.via]}; nothing typed` });
+          break;
+        case "received":
+          out.push({ at: e.at, step: "read by the receiver", detail: `its own runtime (generation ${e.generation}) called ${e.via === "hook" ? "a hook" : "check_inbox"}` });
+          break;
+        case "replied":
+          out.push({ at: e.at, step: "answered", detail: `reply ${e.replyId}` });
+          break;
+        case "action":
+          out.push({ at: e.at, step: `action ${e.state}`, detail: [e.note, e.evidence ? `evidence: ${e.evidence}` : ""].filter(Boolean).join("; ").slice(0, 400) });
+          break;
+        case "failed":
+        case "expired":
+          out.push({ at: e.at, step: e.t, detail: e.reason });
+          break;
+        case "cancelled":
+          out.push({ at: e.at, step: "withdrawn", detail: `by ${e.by}${e.reason ? `: ${e.reason}` : ""}` });
+          break;
+      }
+    }
+    const wait = this.waits.get(id);
+    if (wait && !m.receivedAt && !isClosed(m)) out.push({ at: this.iso(), step: "waiting now", detail: wait });
+    return out;
   }
 
   /** Messages already read but not answered (a session can look at them again). */

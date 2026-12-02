@@ -4,6 +4,7 @@ import { z } from "zod";
 import type { MessageView, ProjectControl } from "../comms/dispatcher";
 import type { PaneClass } from "../comms/pane";
 import { type ToolBlock, toolBlockText } from "../comms/tool-access";
+import type { CommHealth } from "../comms/health";
 import type { LaneView } from "../direct/glm-lane";
 
 /*
@@ -30,9 +31,12 @@ export type RuleId =
   | "lost-heartbeat"
   | "host-pressure"
   | "account-limit"
-  | "inbox-tools-hidden";
+  | "inbox-tools-hidden"
+  | "urgent-unread"
+  | "action-stalled"
+  | "communication-broken";
 
-export const RULES: RuleId[] = ["message-queued", "blocked-prompt", "runtime-down", "glm-idle-with-work", "result-waiting", "pr-gate-waiting", "lost-heartbeat", "host-pressure", "account-limit", "inbox-tools-hidden"];
+export const RULES: RuleId[] = ["message-queued", "blocked-prompt", "runtime-down", "glm-idle-with-work", "result-waiting", "pr-gate-waiting", "lost-heartbeat", "host-pressure", "account-limit", "inbox-tools-hidden", "urgent-unread", "action-stalled", "communication-broken"];
 
 const ConfidenceZ = z.enum(["verified", "reported", "inferred"]);
 export const Evidence = z.strictObject({ source: z.string().max(200), observedAt: z.string().max(40), value: z.string().max(600), confidence: ConfidenceZ });
@@ -90,6 +94,8 @@ export interface AgentObs {
   openRequests: number;
   /** Its agent definition hides the commander inbox tools (null: they are allowed; absent: not read). */
   inboxBlock?: ToolBlock | null;
+  /** Can it read its inbox (from evidence); absent when not known. */
+  communication?: CommHealth | null;
 }
 
 export interface ProjectInput {
@@ -105,6 +111,8 @@ export interface ProjectInput {
   tlActivityAt: string | null;
   /** null: no GitHub client for the project. */
   github: { observedAt: string; pulls: number } | null;
+  /** The thresholds for messages to one agent (the owner's per-agent values); absent: the project's. */
+  agentThresholds?: (name: string) => Thresholds;
 }
 
 export interface HostServerObs {
@@ -121,6 +129,10 @@ export interface HostServerObs {
 export interface Thresholds {
   queueMs: number;
   maxWakes: number;
+  /** A critical or high message unread longer than this is escalated to the owner. */
+  urgentAckMs: number;
+  /** A requested action accepted but not started (or in progress without an update) longer than this. */
+  progressMs: number;
   promptMs: number;
   downMs: number;
   heartbeatMs: number;
@@ -134,6 +146,8 @@ export interface Thresholds {
 export const DEFAULT_THRESHOLDS: Thresholds = {
   queueMs: 15 * 60_000,
   maxWakes: 3,
+  urgentAckMs: 60_000,
+  progressMs: 30 * 60_000,
   promptMs: 10 * 60_000,
   downMs: 2 * 60_000,
   heartbeatMs: 10 * 60_000,
@@ -154,6 +168,8 @@ export function thresholdsFromEnv(env: NodeJS.ProcessEnv = process.env): Thresho
   return {
     queueMs: num("AICOMMANDER_OBSERVE_QUEUE_MINUTES", d.queueMs, 60_000),
     maxWakes: num("AICOMMANDER_OBSERVE_MAX_WAKES", d.maxWakes),
+    urgentAckMs: num("AICOMMANDER_OBSERVE_URGENT_ACK_SECONDS", d.urgentAckMs, 1000),
+    progressMs: num("AICOMMANDER_OBSERVE_PROGRESS_MINUTES", d.progressMs, 60_000),
     promptMs: num("AICOMMANDER_OBSERVE_PROMPT_MINUTES", d.promptMs, 60_000),
     downMs: num("AICOMMANDER_OBSERVE_DOWN_MINUTES", d.downMs, 60_000),
     heartbeatMs: num("AICOMMANDER_OBSERVE_HEARTBEAT_MINUTES", d.heartbeatMs, 60_000),
@@ -171,11 +187,11 @@ const mins = (ms: number) => `${Math.round(ms / 60_000)} min`;
 const SOURCE_ERROR = "not observable: the project's sessions could not be listed on this pass";
 
 /** Held by the owner's own choice (HOLD, STOP, pause): not a bottleneck to report. */
-const OWNER_HELD = /under (HOLD|STOP)|AI actions are paused|project is paused/i;
+const OWNER_HELD = /under (HOLD|STOP|FREEZE)|AI actions are paused|project is paused/i;
 const UNREAD: Array<MessageView["status"]> = ["stored", "queued", "woken", "uncertain"];
 
 /** Messages to an agent that its runtime has not read for too long, or that were woken N times without a read. */
-export function ruleMessageQueued(input: ProjectInput, t: Thresholds): RuleResult {
+export function ruleMessageQueued(input: ProjectInput, t0: Thresholds): RuleResult {
   const out: RuleResult = { rule: "message-queued", findings: [], clear: [] };
   const byAgent = new Map<string, { name: string; msgs: MessageView[] }>();
   for (const m of input.messages) {
@@ -187,6 +203,7 @@ export function ruleMessageQueued(input: ProjectInput, t: Thresholds): RuleResul
   const at = iso(input.now);
   for (const [agentId, g] of byAgent) {
     const subject = `agent:${agentId}`;
+    const t = input.agentThresholds?.(g.name) ?? t0;
     const stuck = g.msgs
       .filter((m) => UNREAD.includes(m.status) && !OWNER_HELD.test(m.waitReason ?? ""))
       .filter((m) => (age(input.now, m.submittedAt) ?? 0) > t.queueMs || m.wakes >= t.maxWakes)
@@ -509,6 +526,96 @@ export function ruleInboxToolsHidden(input: ProjectInput): RuleResult {
   return out;
 }
 
+const URGENT = new Set(["critical", "high"]);
+
+/** A critical or high message its receiver has not read within the urgent threshold: the owner is told. */
+export function ruleUrgentUnread(input: ProjectInput, t0: Thresholds): RuleResult {
+  const out: RuleResult = { rule: "urgent-unread", findings: [], clear: [] };
+  const at = iso(input.now);
+  for (const m of input.messages) {
+    if (m.to.agentId.startsWith("principal:") || !URGENT.has(m.priority) || !UNREAD.includes(m.status) || OWNER_HELD.test(m.waitReason ?? "")) continue;
+    const t = input.agentThresholds?.(m.to.name) ?? t0;
+    const waited = age(input.now, m.submittedAt) ?? 0;
+    if (waited <= t.urgentAckMs) continue;
+    const comm = input.agents?.find((a) => a.agentId === m.to.agentId)?.communication;
+    out.findings.push({
+      rule: "urgent-unread",
+      subject: `message:${m.id}`,
+      scope: "message",
+      title: `${m.priority} message to ${m.to.name} not read after ${Math.round(waited / 1000)} s`,
+      impact: `${m.from.name} asked ${m.to.name} with ${m.priority} priority${m.action ? ` to: ${m.action}` : ""}; it has not read it (target ${Math.round(t.urgentAckMs / 1000)} s).`,
+      responsibleActor: "owner",
+      allowedNextAction: "owner_decision",
+      evidence: [
+        { source: "comms journal", observedAt: at, value: `${m.id} ${m.priority} submitted ${m.submittedAt}, status ${m.status}, ${m.wakes} wake(s), ${m.notices} hook notice(s)`, confidence: "verified" },
+        { source: "dispatcher", observedAt: at, value: `waiting because: ${m.waitReason ?? "no delivery step recorded yet"}`.slice(0, 600), confidence: "verified" },
+        ...(comm ? [{ source: "communication health", observedAt: at, value: `${comm.state}: ${comm.reason}`.slice(0, 600), confidence: "verified" as const }] : []),
+      ],
+      state: `${m.id}|${m.status}`,
+    });
+  }
+  return out;
+}
+
+/**
+ * A requested action that was accepted and never started, or is in progress without any update, past the
+ * progress threshold: the receiver is asked to report (in_progress, blocked with why, done with evidence).
+ */
+export function ruleActionStalled(input: ProjectInput, t0: Thresholds): RuleResult {
+  const out: RuleResult = { rule: "action-stalled", findings: [], clear: [] };
+  const at = iso(input.now);
+  for (const m of input.messages) {
+    if (m.kind !== "request" || (m.actionState !== "accepted" && m.actionState !== "in_progress")) continue;
+    const t = input.agentThresholds?.(m.to.name) ?? t0;
+    const since = m.actionState === "accepted" ? m.acks.execution : (m.actionAt ?? m.acks.execution);
+    const limit = m.actionState === "accepted" ? t.progressMs : 2 * t.progressMs;
+    const waited = age(input.now, since);
+    if (waited === null || waited <= limit) continue;
+    out.findings.push({
+      rule: "action-stalled",
+      subject: `message:${m.id}`,
+      scope: "message",
+      title: m.actionState === "accepted" ? `${m.to.name} accepted "${m.action ?? "a request"}" and has not started it` : `${m.to.name}'s "${m.action ?? "request"}" has no update`,
+      impact: `${m.from.name} waits on it since ${since}; no progress is reported.`,
+      responsibleActor: m.to.name,
+      allowedNextAction: "notify_responsible_agent",
+      evidence: [{ source: "comms journal", observedAt: at, value: `${m.id}: action ${m.actionState} since ${since}${m.actionNote ? `; note: ${m.actionNote}` : ""}`.slice(0, 600), confidence: "verified" }],
+      state: `${m.id}|${m.actionState}`,
+      notice: `Request ${m.id} from ${m.from.name} ("${(m.action ?? "").slice(0, 120)}") is ${m.actionState} since ${since} with no update. Report it with update_action: in_progress, blocked (say why), done (with evidence) or declined (say why).`,
+    });
+  }
+  return out;
+}
+
+/** An agent that cannot read its inbox (communication health broken or not connected) while messages wait for it. */
+export function ruleCommunicationBroken(input: ProjectInput): RuleResult {
+  const out: RuleResult = { rule: "communication-broken", findings: [], clear: [] };
+  if (!input.agents) return { ...out, coverage: SOURCE_ERROR };
+  const at = iso(input.now);
+  for (const a of input.agents) {
+    if (!a.agentId || !a.communication) continue;
+    const subject = `agent:${a.agentId}`;
+    const c = a.communication;
+    // A definition that hides the tools has its own incident (inbox-tools-hidden).
+    if ((c.state !== "broken" && c.state !== "not_connected") || c.missingTools || c.unread === 0) {
+      out.clear.push({ subject, evidence: [{ source: "communication health", observedAt: at, value: `${c.state}, ${c.unread} unread`, confidence: "verified" }] });
+      continue;
+    }
+    out.findings.push({
+      rule: "communication-broken",
+      subject,
+      scope: "agent",
+      title: `${a.name} cannot read its inbox (${c.unread} waiting)`,
+      impact: c.reason,
+      responsibleActor: "owner",
+      allowedNextAction: "owner_decision",
+      evidence: [{ source: "communication health", observedAt: at, value: `${c.state}: ${c.reason}${c.runtimeStartedAt ? `; runtime started ${c.runtimeStartedAt}` : ""}${c.lastCallAt ? `; last channel call ${c.lastCallAt}` : "; no channel call known"}`.slice(0, 600), confidence: "verified" }],
+      state: `${c.state}|${c.runtimeStartedAt ?? "-"}`,
+    });
+  }
+  return out;
+}
+
 /** Host or container pressure from the host bridge (disk, memory, load per core). Host-wide, not per project. */
 export function ruleHostPressure(servers: HostServerObs[] | null, t: Thresholds, now: number): RuleResult {
   const out: RuleResult = { rule: "host-pressure", findings: [], clear: [] };
@@ -548,7 +655,7 @@ export function ruleHostPressure(servers: HostServerObs[] | null, t: Thresholds,
 
 /** Every project rule, in a fixed order. */
 export function evaluateProject(input: ProjectInput, t: Thresholds): RuleResult[] {
-  return [ruleMessageQueued(input, t), ruleBlockedPrompt(input, t), ruleRuntimeDown(input, t), ruleGlmIdle(input, t), ruleResultWaiting(input, t), rulePrGate(input), ruleLostHeartbeat(input, t), ruleAccountLimit(input), ruleInboxToolsHidden(input)];
+  return [ruleMessageQueued(input, t), ruleBlockedPrompt(input, t), ruleRuntimeDown(input, t), ruleGlmIdle(input, t), ruleResultWaiting(input, t), rulePrGate(input), ruleLostHeartbeat(input, t), ruleAccountLimit(input), ruleInboxToolsHidden(input), ruleUrgentUnread(input, t), ruleActionStalled(input, t), ruleCommunicationBroken(input)];
 }
 
 // ---- incident records ----------------------------------------------------------

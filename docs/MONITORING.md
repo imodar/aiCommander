@@ -146,6 +146,9 @@ and, after 3 days unseen, is closed as `unobservable` (outcome unknown, not coun
 | `host-pressure` | host bridge metrics (not stale): disk or memory used, or load per core, at or over the threshold | owner, `owner_decision` | `AICOMMANDER_OBSERVE_DISK_PERCENT` 90, `..._MEM_PERCENT` 90, `..._LOAD_PER_CORE` 2 |
 | `account-limit` | the screen shows Claude Code's own usage-limit or sign-in error (the line is quoted); a network error, overload or timeout does not count | owner (switching accounts), `owner_decision` | none |
 | `inbox-tools-hidden` | a running session started with `--agent X` whose definition's `tools:` line (as last imported) does not allow `mcp__commander__check_inbox` / `reply_to_message`: it is connected, yet cannot read or answer a message. Read from the session's launch arguments (only `--agent`) at most every 10 minutes per runtime; Commander never edits the definition | owner (the project's definition, then a restart), `owner_decision` | none |
+| `urgent-unread` | a critical or high message its receiver has not read within the urgent target (messages held by the owner's controls are left out); the receiver's communication health is in the evidence | owner, `owner_decision` (and a push to the owner's devices) | `AICOMMANDER_OBSERVE_URGENT_ACK_SECONDS` 60 |
+| `action-stalled` | a requested action accepted and not started, or in progress without an update for twice the threshold | the receiver, `notify_responsible_agent` (asked to report with `update_action`) | `AICOMMANDER_OBSERVE_PROGRESS_MINUTES` 30 |
+| `communication-broken` | an agent whose communication health is broken or not connected while messages wait for it (a definition that hides the tools is `inbox-tools-hidden`) | owner, `owner_decision` | none |
 | `pr-gate-waiting` | never fires yet: see below | | |
 
 Actions: a notice to an agent goes through the shared dispatcher as the service sender
@@ -174,3 +177,12 @@ window, at most 2000.
 - Past concurrency (no samples are kept), approval and capacity waits, tokens and cost.
 - tl's activity is inferred from its screen changing and its own journal events; before the first
   change is seen it is unknown, and GLM outcomes are then not judged as waiting.
+
+## Thresholds per project and per agent
+
+The environment variables above are the defaults. The owner sets a project's own values, and per agent the four that concern its messages (urgent read, any read, wakes, start of an accepted request), on Live Operations → Agents and communication → Watchdog thresholds (`GET/PUT /api/observe/projects/:pid/thresholds`, stored in `settings/observe-thresholds.json`). The watchdog uses them from its next pass; an empty value falls back to the default. Messages held by the owner's HOLD, FREEZE, STOP or pause never count against an agent.
+
+## Communication dashboard and message timeline
+
+Live Operations shows, per running agent: its runtime state, whether it can read its inbox (verified / not confirmed / cannot read / not connected, with the reason), unread messages, requests read but not started, actions in flight, its last read, its median read time and when it was last seen; and the GLM lane's lanes, active and idle, what runs, what waits, results waiting for the Team Lead, today's done and not-done rounds, throughput, and why capacity is idle (paused, heartbeat lost, daily cap, nothing sent to it). Each message in the project's Messages box opens its timeline: stored, every wake attempt and result, every hook notice, the receiver's own read, its replies and action reports, a close, and why it waits now. The same timeline is in `get_message_status` for an advisor.
+

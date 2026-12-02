@@ -69,6 +69,7 @@ import { listProjectAgents } from "./agents/project-agents";
 import { ToolAccess, toolBlockText } from "./comms/tool-access";
 import { type CommHealth, commHealth } from "./comms/health";
 import { PushService } from "./push/service";
+import { ThresholdStore } from "./observe/thresholds";
 import { registerPush } from "./push/routes";
 import { mkdir, writeFile } from "node:fs/promises";
 import { cliCommand } from "./runtimes/registry";
@@ -873,6 +874,8 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
     const reconciler = new ChannelReconciler({ ctx, direct, channel, channelUrls, autoConnect: process.env.AICOMMANDER_DIRECT_AUTOCONNECT !== "0", loopActive: () => intervalMs > 0 });
     registerDirect(app, ctx, direct, { channel, channelUrls, reconciler, switches });
     const ghMinutes = Number(process.env.AICOMMANDER_OBSERVE_GITHUB_MINUTES ?? 10);
+    // The owner's watchdog thresholds per project and per agent (observe/thresholds.ts), over the environment's.
+    const thresholdStore = await ThresholdStore.load(store.files, thresholdsFromEnv());
     const observer = new Observer({
       store,
       direct,
@@ -897,11 +900,13 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
         if (pid) bus.notify(pid as ProjectIdT);
         else void store.listProjects().then((ps) => ps.forEach((x) => bus.notify(x.id))).catch(() => undefined);
       },
-      thresholds: thresholdsFromEnv(),
+      thresholds: thresholdStore.defaults(),
+      thresholdsFor: (pid) => thresholdStore.forProject(pid),
+      agentThresholds: (pid, name) => thresholdStore.forAgent(pid, name),
       intervalMs,
       githubEveryMs: Number.isFinite(ghMinutes) && ghMinutes >= 0 ? ghMinutes * 60_000 : 600_000,
     });
-    registerObserve(app, ctx, observer);
+    registerObserve(app, ctx, observer, thresholdStore);
     registerPush(app, ctx, push);
     ctx.incidents = async (pid) => observer.incidentsView(pid);
     if (intervalMs > 0) {
