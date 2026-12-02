@@ -88,8 +88,6 @@ export const directApi = {
     request<{ accounts: NativeAccount[] }>(`/api/direct/projects/${seg(projectId)}/native/accounts?source=${encodeURIComponent(source)}${fresh ? "&fresh=1" : ""}`).then((r) => r.data.accounts),
   nativeSignin: (projectId: string, body: { source: string; account: string }) =>
     request<{ session: string; config: string }>(`/api/direct/projects/${seg(projectId)}/native/signin`, { method: "POST", body }).then((r) => r.data),
-  switchAccount: (projectId: string, body: { source: string; session: string; account: string }) =>
-    request<{ restarted: boolean; from: string; to: string; channelProblem?: string }>(`/api/direct/projects/${seg(projectId)}/native/switch`, { method: "POST", body }).then((r) => r.data),
   forgetNative: (projectId: string, body: { source: string; session: string }) => request<void>(`/api/direct/projects/${seg(projectId)}/native/forget`, { method: "POST", body }),
   streamUrl: (id: string) => `/api/direct/attach/${seg(id)}/stream`,
 };

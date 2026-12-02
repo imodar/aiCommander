@@ -306,6 +306,28 @@ account's email from its `.claude.json`; the sign-in itself is never read).
   exits the pane ends with it (no shell is left to type into). After updating, run
   `docker-access.sh --refresh` as root: the helper accepts only the new lines.
 
+## Messages, project control, switches and bottlenecks on the project screen
+
+The column beside the terminal also has:
+
+- **Messages to sessions**: write to orch, tl or another connected session. The message is stored
+  first, and the session is told to read its Commander inbox only when its screen shows Claude Code's
+  empty input box (never typed over a prompt, a question or a shell). Each message shows its real
+  state: *Stored*, *Waiting* (with the reason), *Told to read*, *Unclear, rechecking* (what was seen),
+  *Read* (the session read it itself), *Answered* (open it to see the answer), *Failed*. Tick "Ask it to
+  do something" for a request: its action state (accepted, in progress, blocked, done, declined) is
+  shown apart from the answer. This is separate from typing in the terminal, which still goes to the
+  session exactly as typed.
+- **Project control**: Normal, Hold, Freeze or Stop, with an optional reason (see [COMMS.md](COMMS.md)).
+- **Switch account** (under a session): after "Yes, move it", each step shows as the server reports it
+  (check, hold messages, stop the old runtime, copy and verify the conversation, start, verify) and
+  "Switched" appears only after verification. A refusal says why and that nothing changed; a switch
+  that stopped part-way offers the recovery the server allows (retry, roll back, abandon). A busy
+  session is only interrupted if you tick that. **Unfinished account switches** lists any switch that
+  waits for your recovery choice, also after a Commander restart.
+- **Bottlenecks**: what the server-side observer found stuck, with its evidence, who can unblock it and
+  what Commander does about it; "What Commander cannot see yet" lists the rules it cannot evaluate.
+
 ## The conversation view (chat and screen tabs)
 
 On the project screen, an open Claude Code session shows two tabs: **Chat** (the default) and

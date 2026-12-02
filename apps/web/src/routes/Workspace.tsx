@@ -6,6 +6,8 @@ import { directApi, type LaneRound, type LaneScreen as LaneScreenData, type Lane
 import { api } from "../api/endpoints";
 import { type IssueThread, type RemoteAgentView, remoteApi } from "../api/remote";
 import { DirectTerminal } from "../components/DirectTerminal";
+import { commsApi, type SwitchOperation, switchApi } from "../api/comms";
+import { ControlBar, IncidentsPanel, MessagesPanel, OpenSwitches, SwitchProgress } from "../components/ProjectOps";
 import { Badge, Button, Icon, Loading, StateBox, type Tone } from "../components/ui";
 import type { IconName } from "../icons";
 import { relativeTime } from "../lib/format";
@@ -124,6 +126,7 @@ export function Workspace() {
 
   const sessions = live.data?.sessions ?? [];
   const remote = usePoll((signal) => remoteApi.list(projectId, signal), SLOW_MS * 3, [projectId]);
+  const comms = usePoll((signal) => commsApi.messages(projectId, signal), 4000, [projectId]);
   const laneTarget = picked?.startsWith("glm/") && live.data?.lane ? picked.slice(4) : null;
   const remoteTarget = picked?.startsWith("remote/")
     ? (() => {
@@ -233,7 +236,11 @@ export function Workspace() {
           aria-label="Everything in this project"
         >
           <Agents view={live.data} current={current} onPick={pick} projectId={projectId} onChanged={live.refresh} laneTarget={laneTarget} onOpenLane={openLane} remote={remote.data} remoteError={remote.error} remotePicked={remoteTarget ? remoteTarget.agent.name : null} onOpenRemote={openRemote} onRemoteChanged={remote.refresh} />
+          <OpenSwitches projectId={projectId} accountName={(c) => accountName(c, null)} />
           <Problems view={live.data} />
+          <IncidentsPanel projectId={projectId} />
+          <MessagesPanel projectId={projectId} paused={live.data.paused} msgs={comms} />
+          <ControlBar projectId={projectId} control={comms.data?.control ?? null} onChanged={comms.refresh} />
           <Channel view={live.data} />
           <Tasks tasks={tasks.data} error={tasks.error} projectId={projectId} />
           <Code view={live.data} gh={gh.data} ghError={gh.error} projectId={projectId} />
@@ -828,6 +835,8 @@ function AccountLine({ s, projectId, onChanged }: { s: LiveSession; projectId: s
   const [slug, setSlug] = useState("");
   const [note, setNote] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [op, setOp] = useState<SwitchOperation | null>(null);
+  const [interrupt, setInterrupt] = useState(false);
   const current = s.native!.account;
   const fail = (e: unknown) => {
     setBusy(false);
@@ -896,11 +905,16 @@ function AccountLine({ s, projectId, onChanged }: { s: LiveSession; projectId: s
               </span>
             </>
           )}
-          {pick && (
+          {pick && !op && (
             <>
               <span>
-                Move {s.name} to {accountName(pick.config, list)}? {s.running ? "It stops what it is doing, " : ""}Claude Code {s.running ? "starts again" : "starts"} there with the same conversation.
+                Move {s.name} to {accountName(pick.config, list)}? Claude Code {s.running ? "starts again" : "starts"} there with the same conversation and the same settings. Commander checks the account first and reports success only after it has verified the result.
               </span>
+              {s.running && s.state !== "idle" && (
+                <label className="flex items-center gap-gutter-xs">
+                  <input type="checkbox" checked={interrupt} onChange={(e) => setInterrupt(e.target.checked)} /> It is busy: interrupt what it is doing (otherwise wait until it is idle)
+                </label>
+              )}
               <span className="flex flex-wrap gap-gutter-xs">
                 <Button
                   variant="primary"
@@ -909,16 +923,13 @@ function AccountLine({ s, projectId, onChanged }: { s: LiveSession; projectId: s
                   onClick={() => {
                     setBusy(true);
                     setError(null);
-                    directApi.switchAccount(projectId, { source: s.source, session: s.name, account: pick.config }).then((r) => {
+                    switchApi.start(projectId, { source: s.source, session: s.name, account: pick.config, mode: interrupt ? "interrupt" : "idle" }).then((o) => {
                       setBusy(false);
-                      setPick(null);
-                      setOpen(false);
-                      setNote(`${s.name} now runs on ${accountName(r.to, list)}, same conversation.${r.channelProblem ? ` Agent channel: ${r.channelProblem}` : ""}`);
-                      onChanged();
+                      setOp(o);
                     }, fail);
                   }}
                 >
-                  {busy ? "Moving…" : "Yes, move it"}
+                  {busy ? "Starting…" : "Yes, move it"}
                 </Button>
                 <Button className="py-0.5" disabled={busy} onClick={() => setPick(null)}>
                   Cancel
@@ -926,7 +937,25 @@ function AccountLine({ s, projectId, onChanged }: { s: LiveSession; projectId: s
               </span>
             </>
           )}
-          <Button variant="ghost" className="self-start py-0.5" onClick={() => setOpen(false)}>
+          {op && (
+            <SwitchProgress
+              initial={op}
+              accountName={(c) => accountName(c, list)}
+              onFinished={(o) => {
+                if (o.step === "committed") setNote(`${s.name} now runs on ${accountName(o.to, list)}, same conversation (verified).`);
+                onChanged();
+              }}
+            />
+          )}
+          <Button
+            variant="ghost"
+            className="self-start py-0.5"
+            onClick={() => {
+              setOpen(false);
+              setPick(null);
+              setOp(null);
+            }}
+          >
             Close
           </Button>
         </div>
