@@ -101,7 +101,7 @@ export interface MessageView {
   projectId: string;
   from: Sender;
   /** How the receiver must weigh it. Derived from the authenticated sender, never from the text. */
-  authority: "owner-instruction" | "advice" | "peer-request" | "commander-notice";
+  authority: "owner-instruction" | "owner-delegated" | "advice" | "peer-request" | "commander-notice";
   to: { agentId: string; name: string };
   kind: "message" | "request";
   action?: string | undefined;
@@ -139,7 +139,7 @@ const RANK: Record<Priority, number> = { critical: 0, high: 1, normal: 2, low: 3
 const byPriority = (a: MessageState, b: MessageState) => RANK[a.priority] - RANK[b.priority] || a.submittedAt.localeCompare(b.submittedAt);
 
 export const authorityOf = (from: Sender): MessageView["authority"] =>
-  from.kind === "owner" ? "owner-instruction" : from.kind === "advisor" ? "advice" : from.kind === "agent" ? "peer-request" : "commander-notice";
+  from.kind === "owner" ? "owner-instruction" : from.kind === "advisor" ? (from.delegation ? "owner-delegated" : "advice") : from.kind === "agent" ? "peer-request" : "commander-notice";
 
 const KEY = /^[\x21-\x7e]{8,128}$/;
 const PRINCIPAL = "principal:";

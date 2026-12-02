@@ -20,6 +20,8 @@ export const Sender = z.strictObject({
   /** Authenticated principal: owner id, "mcp:<oauth client>", agent id, service name. Never taken from message text. */
   id: z.string().min(1).max(160),
   name: z.string().min(1).max(120),
+  /** An advisor sending as the owner under the owner's delegation (comms/delegation.ts), checked by the server. */
+  delegation: z.strictObject({ id: z.string().regex(/^dlg_[0-9a-f]{16}$/), by: z.string().max(120) }).optional(),
 });
 export type Sender = z.infer<typeof Sender>;
 

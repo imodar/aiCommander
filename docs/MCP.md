@@ -18,6 +18,8 @@ Advisor tools over Commander's shared services (read, `readOnlyHint: true`): `ge
 
 `list_my_messages` (read): the messages this connection sent, newest first, with their state, why they wait and the replies' text, so a new conversation finds the answers without a message id. Only this connection's own messages: a connector added again in ChatGPT is a new connection.
 
+More read tools: `get_communication_health` {projectId} (per agent: can its current runtime read its inbox, verified / unverified / broken / not_connected with the reason and the exact missing tools; unread, read-not-started, actions in flight, last read; open communication incidents); `get_message_history` {projectId, agent?, limit?} (the project's messages as metadata: who to whom, authority, kind, priority, state, why it waits, action state, the four acknowledgments; the text only of this connection's own messages). `get_message_status` also returns the message's timeline (stored, wakes and results, hook notices, the receiver's read, replies, action reports, close, why it waits now).
+
 Write tools (scope `commander:write`) are **off** unless the owner sets `AICOMMANDER_MCP_WRITE=1`; even then the token only gets the scope if the client asked for it and the owner approved it on the consent page, and an external client writes only to projects listed in `AICOMMANDER_MCP_WRITE_PROJECTS` (ids, comma-separated, or `*`):
 - `send_to_agent` `{projectId, to, text, action?, idempotencyKey}`: through the same dispatcher as the agents and the owner ([COMMS.md](COMMS.md)). The message reaches the agent as **advice** from this client, never as an owner instruction. Returns a `messageId` at once; follow it with `get_message_status` (received, replied, action state, reply text). Never creates an agent: `orch` means the existing bound session.
 - `request_account_switch` `{projectId, agent, toAccount, reason, idempotencyKey}`: files an owner approval (`direct.account_switch`, high risk); nothing switches until the owner approves and starts it.
@@ -69,3 +71,14 @@ Plan limits: **not verified** in this round. The OpenAI documentation hosts (pla
 
 - CIMD client ids (ChatGPT also accepts DCR, which is implemented).
 - Live test from ChatGPT. The round trip was shown with the MCP SDK client over the same OAuth flow (scripts/canary-roundtrip.ts), not from ChatGPT.
+
+### Writes added for reliable communication
+
+- `send_to_agent` takes `priority` (`high` | `normal` | `low`; critical is the owner's), `refs` (task ids, PR numbers) and `asOwnerDelegate`. With `asOwnerDelegate` the message is the owner's instruction (`owner-delegated`) only within a delegation the owner made for this connection in Commander (project, agents, kinds, highest priority, expiry; revocable; every use in the security log). Without a matching delegation it is refused, never sent as something else. A delegated message never lifts the owner's HOLD / FREEZE / STOP. `get_capabilities` lists the connection's delegations.
+- `cancel_message` {messageId, reason?}: withdraws a message this connection sent that its receiver has not read yet.
+- `request_recovery` {projectId, agent, action: `restart_session` | `enable_hooks`, reason, idempotencyKey}: files an owner approval (`direct.recovery`); nothing runs until the owner approves and runs it in Commander.
+
+### Events
+
+The MCP endpoint answers requests; it does not push. ChatGPT's connectors do not subscribe to server events, so an advisor learns of answers by asking (`list_my_messages`, `get_message_status`), and the owner is notified on their devices (Web Push) when an agent answers them or an advisor, or a message is stuck.
+

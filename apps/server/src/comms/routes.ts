@@ -1,6 +1,7 @@
 import type { ProjectId } from "@aicommander/contracts";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
+import { DelegationInput } from "./delegation";
 import type { AppContext } from "../app";
 import { HttpError } from "../http/errors";
 import type { ProjectControls } from "./controls";
@@ -62,6 +63,61 @@ export function registerComms(app: FastifyInstance, ctx: AppContext, deps: { dis
       await ctx.security.record({ type: "comms.message_sent", outcome: "succeeded", actor: p.actor, ip: req.ip, projectId: pid, detail: `${r.message.id} to ${r.message.to.name}${body.action ? ` (request: ${body.action.slice(0, 120)})` : ""}` }).catch(() => undefined);
     }
     return reply.status(r.duplicate ? 200 : 201).send(r);
+  });
+
+  /** The optional audit digest of operational messages to one GitHub issue (never the delivery path). */
+  app.get("/api/comms/projects/:pid/mirror", async (req) => {
+    owner(req);
+    const pid = await project(req);
+    if (!ctx.comms?.mirror) throw new HttpError(404, "not_found", "messaging is not available on this server");
+    return ctx.comms.mirror.get(pid);
+  });
+
+  app.put("/api/comms/projects/:pid/mirror", async (req) => {
+    const p = owner(req);
+    const pid = await project(req);
+    if (!ctx.comms?.mirror) throw new HttpError(404, "not_found", "messaging is not available on this server");
+    const body = z.strictObject({ issue: z.number().int().min(1).max(10_000_000), enabled: z.boolean() }).parse(req.body ?? {});
+    try {
+      await ctx.comms.mirror.set(pid, body.issue, body.enabled, p.actor.displayName ?? p.actor.id);
+    } catch (e) {
+      throw new HttpError(409, "conflict", e instanceof Error ? e.message : "not possible");
+    }
+    await ctx.security.record({ type: "comms.mirror_changed", outcome: "succeeded", actor: p.actor, ip: req.ip, projectId: pid, detail: `issue #${body.issue}: ${body.enabled ? "on" : "off"}` }).catch(() => undefined);
+    return ctx.comms.mirror.get(pid);
+  });
+
+  /** The owner's delegations to advisor connections in this project, and the connections that exist. */
+  app.get("/api/comms/projects/:pid/delegations", async (req) => {
+    const p = owner(req);
+    const pid = await project(req);
+    const store = ctx.comms?.delegations;
+    if (!store) throw new HttpError(404, "not_found", "messaging is not available on this server");
+    return { delegations: store.list(pid), clients: ctx.mcpClients?.(p.actor.id) ?? [] };
+  });
+
+  /** The owner authorizes one advisor connection to send specific messages on the owner's behalf. */
+  app.post("/api/comms/projects/:pid/delegations", async (req, reply) => {
+    const p = owner(req);
+    const pid = await project(req);
+    const store = ctx.comms?.delegations;
+    if (!store) throw new HttpError(404, "not_found", "messaging is not available on this server");
+    const body = DelegationInput.parse(req.body ?? {});
+    const known = ctx.mcpClients?.(p.actor.id) ?? [];
+    const client = known.find((c) => c.clientId === body.clientId);
+    if (!client) throw new HttpError(400, "invalid_input", "that advisor connection is not connected to your Commander (connect it first)");
+    const g = await store.create(pid, { ...body, clientName: client.clientName ?? body.clientName }, p.actor.displayName ?? p.actor.id);
+    await ctx.security.record({ type: "comms.delegation_created", outcome: "succeeded", actor: p.actor, ip: req.ip, projectId: pid, detail: `${g.id} to ${g.clientName || g.clientId}: ${g.kinds.join("+")} to ${g.agents.join(",")} up to ${g.maxPriority}, until ${g.expiresAt}` }).catch(() => undefined);
+    return reply.status(201).send({ delegation: g });
+  });
+
+  app.post("/api/comms/projects/:pid/delegations/:id/revoke", async (req) => {
+    const p = owner(req);
+    const pid = await project(req);
+    const g = await ctx.comms?.delegations?.revoke(pid, (req.params as { id: string }).id, p.actor.displayName ?? p.actor.id);
+    if (!g) throw new HttpError(404, "not_found", "no such delegation in this project");
+    await ctx.security.record({ type: "comms.delegation_revoked", outcome: "succeeded", actor: p.actor, ip: req.ip, projectId: pid, detail: g.id }).catch(() => undefined);
+    return { delegation: g };
   });
 
   /** The owner withdraws a message nobody has read yet (any sender's). */

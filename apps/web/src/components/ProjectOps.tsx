@@ -256,6 +256,7 @@ function MessageItem({ m, onChanged }: { m: CommsMessage; onChanged?: () => void
           <Badge tone={statusTone[m.status]}>{statusText[m.status]}</Badge>
           {m.kind === "request" && <Badge tone={m.actionState === "done" ? "success" : m.actionState === "blocked" || m.actionState === "declined" ? "warning" : "neutral"}>{`Action: ${m.actionState ?? "not started"}`}</Badge>}
           {m.authority === "advice" && <Badge>advice</Badge>}
+          {m.authority === "owner-delegated" && <Badge tone="primary">{`on your behalf${m.from.delegation ? ` (${m.from.delegation.id})` : ""}`}</Badge>}
           {m.priority && m.priority !== "normal" && <Badge tone={m.priority === "critical" ? "error" : m.priority === "high" ? "warning" : "neutral"}>{m.priority}</Badge>}
           <span>· {relativeTime(m.submittedAt)}</span>
         </span>

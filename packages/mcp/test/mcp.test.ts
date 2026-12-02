@@ -661,12 +661,15 @@ describe("advisor tools over Commander's services", () => {
     bottlenecks: async () => ({ data: { incidents: [] }, sources: [], unknowns: [] }),
     pendingApprovals: async () => ({ data: { approvals: [] }, sources: [], unknowns: [] }),
     messageStatus: async () => ({ data: {}, sources: [], unknowns: [] }),
+    communicationHealth: async () => ({ data: { agents: [] }, sources: [], unknowns: [] }),
+    messageHistory: async () => ({ data: { messages: [] }, sources: [], unknowns: [] }),
+    requestRecovery: async (caller, input) => (calls.push({ fn: "recovery", caller, args: input }), { requestId: "apr_000000000000000000000001", state: "pending", next: "owner decides", duplicate: false }),
     cancelMessage: async (caller, input) => (calls.push({ fn: "cancel", caller, args: input }), { messageId: input.messageId, status: "cancelled" }),
     myMessages: async (caller, input) => (calls.push({ fn: "mine", caller, args: input }), { data: { messages: [], total: 0, answered: 0, waiting: 0 }, sources: [], unknowns: [] }),
     sendToAgent: async (caller, input) => (calls.push({ fn: "send", caller, args: input }), { messageId: "cm_00000000000000000000000000", status: "stored", duplicate: false }),
     requestAccountSwitch: async (caller, input) => (calls.push({ fn: "switch", caller, args: input }), { operationId: "apr_000000000000000000000000", state: "pending", next: "owner decides", duplicate: false }),
   };
-  const READS = ["get_agent_status", "get_bottlenecks", "get_capabilities", "get_message_status", "get_pending_approvals", "get_project_status", "list_agents", "list_my_messages"];
+  const READS = ["get_agent_status", "get_bottlenecks", "get_capabilities", "get_communication_health", "get_message_history", "get_message_status", "get_pending_approvals", "get_project_status", "list_agents", "list_my_messages"];
 
   it("read-only token: read tools with evidence, no write tools; annotations say read-only", async () => {
     const h = await start({ services, enableWriteTools: true });
