@@ -67,6 +67,7 @@ import { IncidentBook, thresholdsFromEnv } from "./observe/incidents";
 import { registerObserve } from "./observe/routes";
 import { listProjectAgents } from "./agents/project-agents";
 import { ToolAccess, toolBlockText } from "./comms/tool-access";
+import { type CommHealth, commHealth } from "./comms/health";
 import { PushService } from "./push/service";
 import { registerPush } from "./push/routes";
 import { mkdir, writeFile } from "node:fs/promises";
@@ -178,6 +179,8 @@ export interface CommsContext {
   refreshAgents(projectId?: string): Promise<void>;
   /** What sessions report about themselves through lifecycle hooks (where installed). */
   lifecycle: Lifecycle;
+  /** Communication health of an agent, from evidence (comms/health.ts). Read-only: it may start a background reading. */
+  health?: (agent: AgentIdentity) => CommHealth;
 }
 
 const BODY_LIMIT = 256 * 1024;
@@ -587,7 +590,10 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
   const push = await PushService.load({ files: store.files, vault: deps.vault ?? null, origin: pushOrigin, log: (m) => app.log.warn(m) });
     // Whether a session's agent definition (--agent X) hides its commander inbox tools (comms/tool-access.ts).
   const toolAccess = new ToolAccess({
-    argv: async (a) => (direct ? ((await direct.snapshot(a.projectId, a.source, a.session))?.argv ?? null) : null),
+    probe: async (a) => {
+      const snap = direct ? await direct.snapshot(a.projectId, a.source, a.session) : null;
+      return snap ? { argv: snap.argv, startedAt: snap.startedAt } : null;
+    },
     definitions: async (pid) => (await listProjectAgents(ctx.brain, deps.runtimeLookup, pid)).view.agents.map((d) => ({ name: d.name, path: d.path, tools: d.tools })),
   });
   const dispatcher = new Dispatcher({
@@ -624,7 +630,19 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
     }
   };
   const lifecycle = new Lifecycle();
-  ctx.comms = { dispatcher, agents: agentRegistry2, controls, identityOf, refreshAgents, lifecycle };
+  const health = (a: AgentIdentity): CommHealth => {
+    const m = channelRef?.byTarget(a.projectId, a.source, a.session) ?? null;
+    return commHealth({
+      agent: a,
+      connected: !!m,
+      lastCallAt: m ? (channelRef?.lastCall(m.id)?.at ?? null) : null,
+      runtimeStartedAt: toolAccess.startedAt(a),
+      block: toolAccess.peek(a),
+      messages: dispatcher.list({ agentId: a.agentId }),
+      maxWakes: 3,
+    });
+  };
+  ctx.comms = { dispatcher, agents: agentRegistry2, controls, identityOf, refreshAgents, lifecycle, health };
   const channel = await ChannelService.load({
     store,
     comms: { dispatcher, identity: identityOf },

@@ -7,7 +7,8 @@ import { request } from "./client";
 
 const seg = encodeURIComponent;
 
-export type DeliveryStatus = "stored" | "queued" | "woken" | "uncertain" | "received" | "replied" | "failed";
+export type DeliveryStatus = "stored" | "queued" | "woken" | "uncertain" | "received" | "replied" | "failed" | "cancelled" | "expired";
+export type Priority = "critical" | "high" | "normal" | "low";
 export type ActionState = "accepted" | "in_progress" | "blocked" | "done" | "declined";
 export type ProjectControlState = "none" | "hold" | "freeze" | "stop";
 
@@ -31,6 +32,12 @@ export interface CommsMessage {
   wakes: number;
   lastWake?: { at: string; result: "pending" | "submitted" | "not_typed" | "uncertain"; reason?: string };
   failedReason?: string;
+  priority?: Priority;
+  refs?: string[];
+  correlationId?: string;
+  expiresAt?: string;
+  /** transport: stored; agent: the receiver itself read it; execution: it accepted the action; completion: reported done. */
+  acks?: { transport: string; agent: string | null; execution: string | null; completion: { at: string; evidence: string | null } | null };
 }
 
 export interface CommsAgent {
@@ -41,6 +48,18 @@ export interface CommsAgent {
   session: string;
   binding: { generation: number; state: "active" | "switching" | "stopped" | "unknown"; account: string | null; nativeSessionId: string | null };
   pending: number;
+  /** Can it read its inbox: verified only by a channel call from its current runtime. */
+  communication?: CommHealth | null;
+}
+
+export interface CommHealth {
+  state: "verified" | "unverified" | "broken" | "not_connected";
+  reason: string;
+  runtimeStartedAt: string | null;
+  lastCallAt: string | null;
+  unread: number;
+  oldestUnreadAt: string | null;
+  missingTools?: string[];
 }
 
 export interface ControlEntry {
@@ -117,7 +136,8 @@ export const commsApi = {
   messages: (projectId: string, signal?: AbortSignal) =>
     request<{ messages: CommsMessage[]; control: ControlEntry }>(`/api/comms/projects/${seg(projectId)}/messages`, signal ? { signal } : {}).then((r) => r.data),
   message: (id: string) => request<{ message: CommsMessage & { text: string }; replies: Array<CommsMessage & { text: string }> }>(`/api/comms/messages/${seg(id)}`).then((r) => r.data),
-  send: (projectId: string, body: { to: string; text: string; action?: string; idempotencyKey: string }) =>
+  cancel: (id: string, reason?: string) => request<{ message: CommsMessage }>(`/api/comms/messages/${seg(id)}/cancel`, { method: "POST", body: reason ? { reason } : {} }).then((r) => r.data.message),
+  send: (projectId: string, body: { to: string; text: string; action?: string; idempotencyKey: string; priority?: Priority }) =>
     request<{ message: CommsMessage; duplicate: boolean }>(`/api/comms/projects/${seg(projectId)}/messages`, { method: "POST", body }).then((r) => r.data),
   agents: (projectId: string, signal?: AbortSignal) => request<{ agents: CommsAgent[] }>(`/api/comms/projects/${seg(projectId)}/agents`, signal ? { signal } : {}).then((r) => r.data.agents),
   setControl: (projectId: string, body: { state: ProjectControlState; reason: string }) =>

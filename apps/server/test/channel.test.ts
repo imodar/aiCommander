@@ -114,7 +114,7 @@ describe.skipIf(!hasTmux)("agent channel: native sessions talk to Commander and 
 
       const orch = await mcp(url, orchToken);
       const tools = (await orch.listTools()).tools.map((t) => t.name).sort();
-      expect(tools).toEqual(["check_inbox", "forget_memory", "get_message_status", "list_agents", "post_note", "read_channel", "read_memory", "read_project_document", "reply_to_message", "save_memory", "send_to_agent", "update_action"]);
+      expect(tools).toEqual(["cancel_message", "check_inbox", "forget_memory", "get_message_status", "list_agents", "post_note", "read_channel", "read_memory", "read_project_document", "reply_to_message", "save_memory", "send_to_agent", "update_action"]);
       // Memory lives in Commander: the instructions say so, and the tools write the project's Agent notes.
       expect(orch.getInstructions()).toContain("this project's memory lives in Commander");
       expect(orch.getInstructions()!.length).toBeLessThan(2000);

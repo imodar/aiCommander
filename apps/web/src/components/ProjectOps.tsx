@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiRequestError } from "../api/client";
 import {
+  type CommHealth,
   type CommsAgent,
   type CommsMessage,
   commsApi,
   type ControlEntry,
   type DeliveryStatus,
+  type Priority,
   type Incident,
   type IncidentsView,
   newKey,
@@ -175,7 +177,7 @@ export function OpenSwitches({ projectId, accountName }: { projectId: string; ac
 
 // ---- messages -------------------------------------------------------------------
 
-const statusTone: Record<DeliveryStatus, Tone> = { stored: "neutral", queued: "warning", woken: "primary", uncertain: "warning", received: "primary", replied: "success", failed: "error" };
+const statusTone: Record<DeliveryStatus, Tone> = { stored: "neutral", queued: "warning", woken: "primary", uncertain: "warning", received: "primary", replied: "success", failed: "error", cancelled: "neutral", expired: "error" };
 const statusText: Record<DeliveryStatus, string> = {
   stored: "Stored",
   queued: "Waiting",
@@ -184,6 +186,8 @@ const statusText: Record<DeliveryStatus, string> = {
   received: "Read",
   replied: "Answered",
   failed: "Failed",
+  cancelled: "Withdrawn",
+  expired: "Expired",
 };
 
 /** Polls one fetcher while the tab is visible. */
@@ -231,8 +235,10 @@ export function waitText(m: CommsMessage): string | null {
   return m.waitReason ?? null;
 }
 
-function MessageItem({ m }: { m: CommsMessage }) {
+function MessageItem({ m, onChanged }: { m: CommsMessage; onChanged?: () => void }) {
   const [open, setOpen] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
+  const unread = !m.receivedAt && m.status !== "failed" && m.status !== "cancelled" && m.status !== "expired" && !m.to.agentId.startsWith("principal:");
   const [detail, setDetail] = useState<{ text: string; replies: Array<{ id: string; from: string; text: string; at: string }> } | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
@@ -250,6 +256,7 @@ function MessageItem({ m }: { m: CommsMessage }) {
           <Badge tone={statusTone[m.status]}>{statusText[m.status]}</Badge>
           {m.kind === "request" && <Badge tone={m.actionState === "done" ? "success" : m.actionState === "blocked" || m.actionState === "declined" ? "warning" : "neutral"}>{`Action: ${m.actionState ?? "not started"}`}</Badge>}
           {m.authority === "advice" && <Badge>advice</Badge>}
+          {m.priority && m.priority !== "normal" && <Badge tone={m.priority === "critical" ? "error" : m.priority === "high" ? "warning" : "neutral"}>{m.priority}</Badge>}
           <span>· {relativeTime(m.submittedAt)}</span>
         </span>
         {m.action && <span className="font-body text-body-sm">Asked: {m.action}</span>}
@@ -269,6 +276,28 @@ function MessageItem({ m }: { m: CommsMessage }) {
                 </span>
               ))}
               {m.actionNote && <span className="text-on-surface-variant">Action note: {m.actionNote}</span>}
+              {m.acks?.completion && <span className="text-on-surface-variant">Done {relativeTime(m.acks.completion.at)}: {m.acks.completion.evidence ? `evidence: ${m.acks.completion.evidence}` : "reported without evidence"}</span>}
+              {unread && (
+                <Button
+                  className="self-start py-0.5"
+                  disabled={cancelling}
+                  onClick={() => {
+                    setCancelling(true);
+                    commsApi.cancel(m.id).then(
+                      () => {
+                        setCancelling(false);
+                        onChanged?.();
+                      },
+                      (e: unknown) => {
+                        setCancelling(false);
+                        setError(errText(e));
+                      },
+                    );
+                  }}
+                >
+                  Withdraw (not read yet)
+                </Button>
+              )}
             </>
           ) : error ? (
             <span className="text-error">{error}</span>
@@ -291,6 +320,7 @@ export function MessagesPanel({ projectId, paused, msgs }: { projectId: string; 
   const [text, setText] = useState("");
   const [action, setAction] = useState("");
   const [asRequest, setAsRequest] = useState(false);
+  const [priority, setPriority] = useState<Priority>("normal");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // One key per composed message: pressing Send again after a failed attempt is the same message.
@@ -300,12 +330,13 @@ export function MessagesPanel({ projectId, paused, msgs }: { projectId: string; 
   const send = () => {
     setBusy(true);
     setError(null);
-    commsApi.send(projectId, { to: target, text, ...(asRequest && action.trim() ? { action: action.trim() } : {}), idempotencyKey: key.current }).then(
+    commsApi.send(projectId, { to: target, text, ...(asRequest && action.trim() ? { action: action.trim() } : {}), ...(priority !== "normal" ? { priority } : {}), idempotencyKey: key.current }).then(
       () => {
         setBusy(false);
         setText("");
         setAction("");
         setAsRequest(false);
+        setPriority("normal");
         key.current = newKey("owner");
         msgs.refresh();
       },
@@ -339,8 +370,19 @@ export function MessagesPanel({ projectId, paused, msgs }: { projectId: string; 
                   {a.name}
                   {a.binding.state === "switching" ? " (switching)" : ""}
                   {a.pending ? ` · ${a.pending} unread` : ""}
+                  {a.communication?.state === "broken" ? " · cannot read its inbox" : ""}
                 </option>
               ))}
+            </select>
+          </label>
+          <CommLine c={list.find((a) => a.name === target)?.communication ?? null} />
+          <label className="flex items-center gap-gutter-xs">
+            Priority
+            <select className="px-gutter-xs py-0.5 rounded border border-outline-variant bg-surface" value={priority} onChange={(e) => setPriority(e.target.value as Priority)}>
+              <option value="low">Low</option>
+              <option value="normal">Normal</option>
+              <option value="high">High: at its next safe point</option>
+              <option value="critical">Critical</option>
             </select>
           </label>
           <textarea
@@ -370,11 +412,27 @@ export function MessagesPanel({ projectId, paused, msgs }: { projectId: string; 
       {shown.length > 0 && (
         <ul className="flex flex-col gap-gutter-xs" aria-label="Recent messages">
           {shown.map((m) => (
-            <MessageItem key={m.id} m={m} />
+            <MessageItem key={m.id} m={m} onChanged={msgs.refresh} />
           ))}
         </ul>
       )}
     </section>
+  );
+}
+
+const commTone: Record<CommHealth["state"], Tone> = { verified: "success", unverified: "warning", broken: "error", not_connected: "error" };
+const commText: Record<CommHealth["state"], string> = { verified: "Reads its inbox", unverified: "Not confirmed yet", broken: "Cannot read its inbox", not_connected: "Not connected" };
+
+/** Whether the selected session can read its inbox, from evidence (a channel call from its current runtime). */
+export function CommLine({ c }: { c: CommHealth | null }) {
+  if (!c) return null;
+  return (
+    <p className="flex flex-wrap items-center gap-gutter-xs font-label text-label-sm text-on-surface-variant" aria-label="Inbox health">
+      <Badge tone={commTone[c.state]} dot>
+        {commText[c.state]}
+      </Badge>
+      {c.state !== "verified" && <span>{c.reason}</span>}
+    </p>
   );
 }
 

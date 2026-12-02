@@ -336,11 +336,14 @@ export function authCommand(config: string): string {
  * config folder and pid, plus its command line, into a buffer. r=2: no Claude Code process was found.
  */
 export const SNAP_BUFFER = "achan-00000000a090";
-export function snapCommand(name: string): string {
+export function snapCommand(name: string, withAge = true): string {
   if (!NAME.test(name)) throw new Error("invalid session name");
+  // withAge: the header also carries the process's age in seconds (from /proc: uptime minus its start time),
+  // so Commander can tell whether the runtime's last channel call came from this runtime or an earlier one.
+  const age = withAge ? ` $(( $(cut -d. -f1 /proc/uptime) - $(sed 's/.*) //' /proc/$p/stat | cut -d' ' -f20) / $(getconf CLK_TCK 2>/dev/null || echo 100) ))` : "";
   return [
     `t=" $(tmux list-panes -s -t '=${name}' -F '#{pane_pid}' | tr '\\n' ' ')"; o=$(mktemp) || exit 1; r=2`,
-    `for f in "$HOME"/.claude*/sessions/[0-9]*.json; do [ -f "$f" ] || continue; p=\${f##*/}; p=\${p%.json}; [ -d /proc/$p ] || continue; q=$p; n=0; while [ -n "$q" ] && [ "$q" != 0 ] && [ $n -lt 8 ]; do case "$t" in *" $q "*) s=$(sed -n 's/.*"sessionId": *"\\([0-9a-f-]\\{36\\}\\)".*/\\1/p' "$f" | head -n 1); c=\${f%/sessions/*}; { echo "sid $s \${c##*/} $p"; tr '\\000' '\\n' < /proc/$p/cmdline | head -c 8000; } > "$o" && r=0; break 2;; esac; q=$(sed 's/.*) //' /proc/$q/stat 2>/dev/null | cut -d' ' -f2); n=$((n+1)); done; done`,
+    `for f in "$HOME"/.claude*/sessions/[0-9]*.json; do [ -f "$f" ] || continue; p=\${f##*/}; p=\${p%.json}; [ -d /proc/$p ] || continue; q=$p; n=0; while [ -n "$q" ] && [ "$q" != 0 ] && [ $n -lt 8 ]; do case "$t" in *" $q "*) s=$(sed -n 's/.*"sessionId": *"\\([0-9a-f-]\\{36\\}\\)".*/\\1/p' "$f" | head -n 1); c=\${f%/sessions/*}; { echo "sid $s \${c##*/} $p${age}"; tr '\\000' '\\n' < /proc/$p/cmdline | head -c 8000; } > "$o" && r=0; break 2;; esac; q=$(sed 's/.*) //' /proc/$q/stat 2>/dev/null | cut -d' ' -f2); n=$((n+1)); done; done`,
     `[ $r = 0 ] && tmux load-buffer -b ${SNAP_BUFFER} "$o"; rm -f "$o"; tmux set-option -t '=${name}:' @achan-snap $r`,
   ].join("; ");
 }

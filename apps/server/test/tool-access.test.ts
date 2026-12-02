@@ -50,7 +50,7 @@ describe("does the session's agent definition hide its inbox tools?", () => {
     let reads = 0;
     let clock = 0;
     const ta = new ToolAccess({
-      argv: async () => (reads++, ["--resume", "abc", "--agent", "orchestrator"]),
+      probe: async () => (reads++, { argv: ["--resume", "abc", "--agent", "orchestrator"], startedAt: "2026-12-02T09:22:46.000Z" }),
       definitions: async () => [{ name: "orchestrator", path: ".claude/agents/orchestrator.md", tools: readAgentFile("o.md", ORCH).tools }],
       now: () => clock,
     });
@@ -68,11 +68,11 @@ describe("does the session's agent definition hide its inbox tools?", () => {
   });
 
   it("an unreadable session or a session without --agent is never reported as blocked", async () => {
-    const unreadable = new ToolAccess({ argv: async () => null, definitions: async () => [{ name: "orchestrator", path: "o.md", tools: ["Read"] }] });
+    const unreadable = new ToolAccess({ probe: async () => null, definitions: async () => [{ name: "orchestrator", path: "o.md", tools: ["Read"] }] });
     expect(await unreadable.check(agent())).toBeNull();
-    const plain = new ToolAccess({ argv: async () => ["--resume", "abc"], definitions: async () => [{ name: "orchestrator", path: "o.md", tools: ["Read"] }] });
+    const plain = new ToolAccess({ probe: async () => ({ argv: ["--resume", "abc"], startedAt: null }), definitions: async () => [{ name: "orchestrator", path: "o.md", tools: ["Read"] }] });
     expect(await plain.check(agent())).toBeNull();
-    const unknownDef = new ToolAccess({ argv: async () => ["--agent", "nobody"], definitions: async () => [{ name: "orchestrator", path: "o.md", tools: ["Read"] }] });
+    const unknownDef = new ToolAccess({ probe: async () => ({ argv: ["--agent", "nobody"], startedAt: null }), definitions: async () => [{ name: "orchestrator", path: "o.md", tools: ["Read"] }] });
     expect(await unknownDef.check(agent())).toBeNull();
   });
 });

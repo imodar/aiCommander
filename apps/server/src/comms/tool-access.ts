@@ -53,9 +53,16 @@ export function toolBlockText(name: string, b: ToolBlock): string {
   return `${name} cannot read its inbox: it runs as agent "${b.agent}", which may use only the tools on the tools: line of ${b.definition}, and ${b.missing.join(" and ")} ${b.missing.length > 1 ? "are" : "is"} not on it. Add ${add} to that line in the project, then restart ${name} (definition as last imported into Commander).`;
 }
 
+export interface RuntimeReading {
+  /** The running Claude Code's arguments. */
+  argv: string[];
+  /** When that process started (from its age), or null when not known. */
+  startedAt: string | null;
+}
+
 export interface ToolAccessDeps {
-  /** The running session's Claude Code arguments; null when not readable (not a native session, stopped). */
-  argv(agent: AgentIdentity): Promise<string[] | null>;
+  /** The running session's process; null when not readable (not a native session, stopped). */
+  probe(agent: AgentIdentity): Promise<RuntimeReading | null>;
   definitions(projectId: string): Promise<Array<{ name: string; path: string; tools: string[] }>>;
   now?: () => number;
   /** How long one reading is reused (default 10 minutes). */
@@ -63,7 +70,7 @@ export interface ToolAccessDeps {
 }
 
 export class ToolAccess {
-  private readonly cache = new Map<string, { at: number; generation: number; block: ToolBlock | null; read: boolean }>();
+  private readonly cache = new Map<string, { at: number; generation: number; block: ToolBlock | null; read: boolean; startedAt: string | null }>();
   private readonly inflight = new Map<string, Promise<ToolBlock | null>>();
 
   constructor(private readonly deps: ToolAccessDeps) {}
@@ -86,6 +93,11 @@ export class ToolAccess {
     return c?.block ?? null;
   }
 
+  /** When the running process started, from the last reading (null: not read yet, or not known). */
+  startedAt(agent: AgentIdentity): string | null {
+    return this.fresh(agent)?.startedAt ?? this.cache.get(agent.agentId)?.startedAt ?? null;
+  }
+
   /** Reads (or reuses) whether the session's agent definition hides its inbox tools. */
   check(agent: AgentIdentity): Promise<ToolBlock | null> {
     const c = this.fresh(agent);
@@ -99,7 +111,8 @@ export class ToolAccess {
 
   private async read(agent: AgentIdentity): Promise<ToolBlock | null> {
     const generation = agent.binding.generation;
-    const argv = await this.deps.argv(agent).catch(() => null);
+    const reading = await this.deps.probe(agent).catch(() => null);
+    const argv = reading?.argv ?? null;
     const flag = argv ? agentFlag(argv) : null;
     let block: ToolBlock | null = null;
     if (flag) {
@@ -110,7 +123,7 @@ export class ToolAccess {
       if (def && missing.length) block = { agent: flag, definition: def.path, tools: def.tools, missing, observedAt: new Date(this.now()).toISOString() };
     }
     // An unreadable session is never reported as blocked; it is read again after a short pause.
-    this.cache.set(agent.agentId, { at: this.now(), generation, block, read: argv !== null });
+    this.cache.set(agent.agentId, { at: this.now(), generation, block, read: argv !== null, startedAt: reading?.startedAt ?? null });
     return block;
   }
 }

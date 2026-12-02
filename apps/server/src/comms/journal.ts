@@ -46,6 +46,12 @@ export const CommsEvent = z.discriminatedUnion("t", [
     kind: z.enum(["message", "request"]),
     action: z.string().max(500).optional(),
     replyTo: Id.optional(),
+    /** critical: owner controls and security; high: expedited; normal (default); low: whenever convenient. */
+    priority: z.enum(["critical", "high", "normal", "low"]).optional(),
+    /** Related task or instruction references (task ids, PR numbers), as the sender gave them. */
+    refs: z.array(z.string().min(1).max(80)).max(5).optional(),
+    /** After this time an unread message is closed as expired instead of being delivered. */
+    expiresAt: At.optional(),
   }),
   z.strictObject({ t: z.literal("mirrored"), at: At, id: Id, logMessageId: z.string().max(40) }),
   /** A wake is about to be typed into the receiver's session (intent first, then its result). */
@@ -61,8 +67,12 @@ export const CommsEvent = z.discriminatedUnion("t", [
   /** The receiver's own authenticated runtime read the message: the receiver acknowledgment. */
   z.strictObject({ t: z.literal("received"), at: At, id: Id, agentId: z.string().max(40), generation: z.int().min(0), via: z.enum(["inbox", "hook"]) }),
   z.strictObject({ t: z.literal("replied"), at: At, id: Id, replyId: Id }),
-  z.strictObject({ t: z.literal("action"), at: At, id: Id, state: ActionState, note: z.string().max(2000).optional(), by: z.string().max(40) }),
+  z.strictObject({ t: z.literal("action"), at: At, id: Id, state: ActionState, note: z.string().max(2000).optional(), evidence: z.string().max(2000).optional(), by: z.string().max(40) }),
   z.strictObject({ t: z.literal("failed"), at: At, id: Id, reason: z.string().max(300) }),
+  /** Withdrawn by its sender or the owner before the receiver read it. */
+  z.strictObject({ t: z.literal("cancelled"), at: At, id: Id, by: z.string().max(160), reason: z.string().max(300).optional() }),
+  /** Not read before its expiry (its own expiresAt, or the journal's unread limit). */
+  z.strictObject({ t: z.literal("expired"), at: At, id: Id, reason: z.string().max(300) }),
 ]);
 export type CommsEvent = z.infer<typeof CommsEvent>;
 type Submitted = Extract<CommsEvent, { t: "submitted" }>;
@@ -80,7 +90,16 @@ export type DeliveryStatus =
   | "received"
   /** The receiver answered it (a correlated reply exists). */
   | "replied"
-  | "failed";
+  | "failed"
+  /** Withdrawn by its sender or the owner before it was read. */
+  | "cancelled"
+  /** Not read before it expired. */
+  | "expired";
+
+export type Priority = "critical" | "high" | "normal" | "low";
+
+/** A message that will not be delivered any more (failed, cancelled or expired). */
+export const isClosed = (m: { status: DeliveryStatus }) => m.status === "failed" || m.status === "cancelled" || m.status === "expired";
 
 export interface MessageState {
   id: string;
@@ -93,6 +112,11 @@ export interface MessageState {
   kind: "message" | "request";
   action?: string | undefined;
   replyTo?: string | undefined;
+  priority: Priority;
+  refs?: string[] | undefined;
+  expiresAt?: string | undefined;
+  /** The conversation it belongs to: its own id, or the correlation id of the message it answers. */
+  correlationId: string;
   submittedAt: string;
   mirrored: boolean;
   status: DeliveryStatus;
@@ -106,6 +130,12 @@ export interface MessageState {
   actionState?: ActionState;
   actionNote?: string;
   actionAt?: string;
+  /** First time the receiver accepted (or started) the requested action; when it reported it done, with evidence. */
+  acceptedAt?: string;
+  completedAt?: string;
+  completionEvidence?: string;
+  cancelledAt?: string;
+  cancelledBy?: string;
   failedReason?: string;
   /** Not journaled: why it waits right now (set by the dispatcher on each pass). */
   waitReason?: string;
@@ -143,6 +173,10 @@ export function apply(state: Map<string, MessageState>, wakes: Map<string, strin
         kind: s.kind,
         action: s.action,
         replyTo: s.replyTo,
+        priority: s.priority ?? "normal",
+        refs: s.refs,
+        expiresAt: s.expiresAt,
+        correlationId: (s.replyTo && state.get(s.replyTo)?.correlationId) || s.replyTo || s.id,
         submittedAt: s.at,
         mirrored: false,
         status: "stored",
@@ -199,6 +233,11 @@ export function apply(state: Map<string, MessageState>, wakes: Map<string, strin
       m.actionState = e.state;
       m.actionAt = e.at;
       if (e.note !== undefined) m.actionNote = e.note;
+      if ((e.state === "accepted" || e.state === "in_progress" || e.state === "done") && !m.acceptedAt) m.acceptedAt = e.at;
+      if (e.state === "done") {
+        m.completedAt = e.at;
+        if (e.evidence !== undefined) m.completionEvidence = e.evidence;
+      }
       m.receivedAt ??= e.at;
       if (m.status === "stored" || m.status === "queued" || m.status === "woken" || m.status === "uncertain") m.status = "received";
       return;
@@ -208,6 +247,22 @@ export function apply(state: Map<string, MessageState>, wakes: Map<string, strin
       if (!m) return;
       m.failedReason = e.reason;
       m.status = "failed";
+      return;
+    }
+    case "cancelled": {
+      const m = state.get(e.id);
+      if (!m || m.receivedAt) return;
+      m.cancelledAt = e.at;
+      m.cancelledBy = e.by;
+      if (e.reason !== undefined) m.failedReason = e.reason;
+      m.status = "cancelled";
+      return;
+    }
+    case "expired": {
+      const m = state.get(e.id);
+      if (!m || m.receivedAt) return;
+      m.failedReason = e.reason;
+      m.status = "expired";
       return;
     }
   }
@@ -333,7 +388,7 @@ export class CommsJournal {
     for (const m of this.state.values()) {
       // A message to a person or client (an answer to the owner or an advisor) is a record, not a delivery.
       const toPerson = m.to.agentId.startsWith("principal:");
-      const done = toPerson || m.status === "replied" || m.status === "failed" || (m.status === "received" && (m.kind === "message" || m.actionState === "done" || m.actionState === "declined"));
+      const done = toPerson || m.status === "replied" || isClosed(m) || (m.status === "received" && (m.kind === "message" || m.actionState === "done" || m.actionState === "declined"));
       if (!done) keep.add(m.id);
       else if (now - this.lastActivity(m) < this.opts.retainMs) finished.push(m);
     }

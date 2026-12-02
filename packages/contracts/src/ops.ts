@@ -48,6 +48,7 @@ export const SecurityEventType = z.enum([
   "remote_agents.changed",
   "direct.channel_disconnected",
   "comms.message_sent",
+  "comms.message_cancelled",
   "comms.control_changed",
   "direct.account_switch",
   "recovery.action",

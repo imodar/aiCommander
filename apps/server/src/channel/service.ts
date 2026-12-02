@@ -314,14 +314,21 @@ export class ChannelService {
    * receiver is told only when its terminal is verified to be idle (never a paste into a prompt or a
    * shell), and it counts as delivered only when the receiver's own runtime reads it.
    */
-  async send(me: MemberView, to: string, text: string, idempotencyKey: string, action?: string | undefined): Promise<{ message: MessageView; duplicate: boolean }> {
+  async send(me: MemberView, to: string, text: string, idempotencyKey: string, action?: string | undefined, extra: { priority?: "high" | "normal" | "low" | undefined; refs?: string[] | undefined; ttlMinutes?: number | undefined } = {}): Promise<{ message: MessageView; duplicate: boolean }> {
     const peer = this.peers(me).find((p) => p.name === to);
     if (!peer) throw new HttpError(404, "not_found", `no agent called "${to}" in this project. Call list_agents to see who is connected.`);
     if (this.deps.paused()) throw new HttpError(423, "unavailable", "AI actions are paused by the owner (Backup & Recovery).", true);
     const c = this.requireComms();
     const self = await c.identity(me);
     const target = await c.identity(peer);
-    return c.dispatcher.submit({ projectId: me.projectId, from: { kind: "agent", id: self.agentId, name: me.name }, to: target.agentId, text, idempotencyKey, ...(action ? { action, kind: "request" as const } : {}) });
+    return c.dispatcher.submit({ projectId: me.projectId, from: { kind: "agent", id: self.agentId, name: me.name }, to: target.agentId, text, idempotencyKey, ...(action ? { action, kind: "request" as const } : {}), priority: extra.priority, refs: extra.refs, ttlMinutes: extra.ttlMinutes });
+  }
+
+  /** Withdraws a message this session sent that the receiver has not read yet. */
+  async cancel(me: MemberView, messageId: string, reason?: string | undefined): Promise<MessageView> {
+    const c = this.requireComms();
+    const self = await c.identity(me);
+    return c.dispatcher.cancel({ kind: "agent", id: self.agentId, name: me.name }, messageId, reason);
   }
 
   /** This session's inbox: reading it is the receiver acknowledgment. */
@@ -337,9 +344,9 @@ export class ChannelService {
     return c.dispatcher.reply(await c.identity(me), messageId, text, idempotencyKey);
   }
 
-  async action(me: MemberView, messageId: string, state: ActionState, note?: string | undefined): Promise<MessageView> {
+  async action(me: MemberView, messageId: string, state: ActionState, note?: string | undefined, evidence?: string | undefined): Promise<MessageView> {
     const c = this.requireComms();
-    return c.dispatcher.actionUpdate(await c.identity(me), messageId, state, note);
+    return c.dispatcher.actionUpdate(await c.identity(me), messageId, state, note, evidence);
   }
 
   /** Messages this session sent, with their delivery and reply state. */

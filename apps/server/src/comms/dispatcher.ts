@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { HttpError } from "../http/errors";
 import type { AgentIdentity, AgentRegistry } from "./identity";
-import { type ActionState, type CommsJournal, type MessageState, type Sender, COMMS_ID, commsId, contentHash } from "./journal";
+import { type ActionState, isClosed, type Priority, type CommsJournal, type MessageState, type Sender, COMMS_ID, commsId, contentHash } from "./journal";
 import { classifyPane, type PaneObservation, type PaneVerdict, WAKE_TEXT } from "./pane";
 
 /*
@@ -88,6 +88,12 @@ export interface SubmitInput {
   replyTo?: string | undefined;
   /** Display name when `to` is a person or client ("principal:<id>"), not an agent. */
   toName?: string | undefined;
+  /** Default normal. critical is for the owner and Commander only. */
+  priority?: Priority | undefined;
+  /** Related task or instruction references (task ids, PR numbers). */
+  refs?: string[] | undefined;
+  /** Close it as expired if it is not read within this many minutes. */
+  ttlMinutes?: number | undefined;
 }
 
 export interface MessageView {
@@ -111,7 +117,21 @@ export interface MessageView {
   wakes: number;
   lastWake?: MessageState["lastWake"];
   failedReason?: string | undefined;
+  priority: Priority;
+  refs?: string[] | undefined;
+  correlationId: string;
+  expiresAt?: string | undefined;
+  /**
+   * The four acknowledgments, each with its time (null: not yet). transport: Commander stored it; agent: the
+   * receiver's own runtime read it (check_inbox with its token); execution: the receiver accepted the
+   * requested action; completion: it reported the action done (with its evidence, as given).
+   */
+  acks: { transport: string; agent: string | null; execution: string | null; completion: { at: string; evidence: string | null } | null };
+  cancelledAt?: string | undefined;
 }
+
+const RANK: Record<Priority, number> = { critical: 0, high: 1, normal: 2, low: 3 };
+const byPriority = (a: MessageState, b: MessageState) => RANK[a.priority] - RANK[b.priority] || a.submittedAt.localeCompare(b.submittedAt);
 
 export const authorityOf = (from: Sender): MessageView["authority"] =>
   from.kind === "owner" ? "owner-instruction" : from.kind === "advisor" ? "advice" : from.kind === "agent" ? "peer-request" : "commander-notice";
@@ -160,6 +180,17 @@ export class Dispatcher {
       wakes: m.wakes,
       lastWake: m.lastWake,
       failedReason: m.failedReason,
+      priority: m.priority,
+      refs: m.refs,
+      correlationId: m.correlationId,
+      expiresAt: m.expiresAt,
+      acks: {
+        transport: m.submittedAt,
+        agent: m.receivedAt ?? null,
+        execution: m.kind === "request" ? (m.acceptedAt ?? null) : null,
+        completion: m.completedAt ? { at: m.completedAt, evidence: m.completionEvidence ?? null } : null,
+      },
+      cancelledAt: m.cancelledAt,
     };
   }
 
@@ -173,7 +204,7 @@ export class Dispatcher {
       if (filter.projectId && m.projectId !== filter.projectId) continue;
       if (filter.agentId && m.to.agentId !== filter.agentId) continue;
       if (filter.senderId && m.from.id !== filter.senderId) continue;
-      if (filter.open && (m.status === "replied" || m.status === "failed")) continue;
+      if (filter.open && (m.status === "replied" || isClosed(m))) continue;
       out.push(this.view(m));
     }
     out.sort((a, b) => a.submittedAt.localeCompare(b.submittedAt));
@@ -210,6 +241,10 @@ export class Dispatcher {
     // the pause or STOP that would stop new automated messages.
     const answersOwner = !!input.replyTo && this.get(input.replyTo)?.from.kind === "owner" && kind === "message";
     if (!answersOwner) await this.authorize(input.from, input.projectId, kind);
+    const priority = input.priority ?? "normal";
+    if (priority === "critical" && input.from.kind !== "owner" && input.from.kind !== "service") throw new HttpError(403, "forbidden", "critical priority is for the owner and Commander only; use high");
+    const refs = (input.refs ?? []).map((r) => r.replace(/[\x00-\x1f\x7f]/g, "").trim().slice(0, 80)).filter(Boolean).slice(0, 5);
+    const ttl = input.ttlMinutes !== undefined ? Math.min(Math.max(Math.round(input.ttlMinutes), 1), 7 * 24 * 60) : null;
     this.limit(input.from);
     if (!to.agentId.startsWith(PRINCIPAL) && input.from.kind !== "owner" && this.unread(to.agentId).length >= (this.deps.maxQueued ?? 200)) {
       throw new HttpError(429, "unavailable", `${to.name} already has ${this.deps.maxQueued ?? 200} unread messages; wait until it reads them`, true);
@@ -228,6 +263,9 @@ export class Dispatcher {
       kind,
       ...(input.action ? { action: input.action.slice(0, 500) } : {}),
       ...(input.replyTo ? { replyTo: input.replyTo } : {}),
+      ...(priority !== "normal" ? { priority } : {}),
+      ...(refs.length ? { refs } : {}),
+      ...(ttl ? { expiresAt: new Date(this.now() + ttl * 60_000).toISOString() } : {}),
     });
     if (!once.inserted) {
       if (once.message.hash !== hash) throw new HttpError(409, "conflict", "this idempotencyKey was already used for a different message");
@@ -267,7 +305,7 @@ export class Dispatcher {
 
   /** Messages for this receiver that its runtime has not read yet, oldest first. */
   private unread(agentId: string): MessageState[] {
-    return [...this.deps.journal.state.values()].filter((m) => m.to.agentId === agentId && !m.receivedAt && m.status !== "failed").sort((a, b) => a.submittedAt.localeCompare(b.submittedAt));
+    return [...this.deps.journal.state.values()].filter((m) => m.to.agentId === agentId && !m.receivedAt && !isClosed(m)).sort(byPriority);
   }
 
   /** Starts one delivery pass for a receiver (serialized per receiver; other receivers are not blocked). */
@@ -286,12 +324,17 @@ export class Dispatcher {
     const receivers = new Set<string>();
     const ttl = this.deps.unreadTtlMs ?? 7 * 86_400_000;
     for (const m of [...this.deps.journal.state.values()]) {
-      if (!m.receivedAt && m.status !== "failed" && this.now() - Date.parse(m.submittedAt) > ttl) {
-        await this.deps.journal.append({ t: "failed", at: this.iso(), id: m.id, reason: `expired: not read within ${Math.round(ttl / 86_400_000)} days` });
+      if (!m.receivedAt && !isClosed(m) && m.expiresAt && this.now() > Date.parse(m.expiresAt)) {
+        await this.deps.journal.append({ t: "expired", at: this.iso(), id: m.id, reason: `not read before ${m.expiresAt}` });
+        this.deps.notify?.(m.projectId);
+        continue;
+      }
+      if (!m.receivedAt && !isClosed(m) && this.now() - Date.parse(m.submittedAt) > ttl) {
+        await this.deps.journal.append({ t: "expired", at: this.iso(), id: m.id, reason: `not read within ${Math.round(ttl / 86_400_000)} days` });
         continue;
       }
       if (!m.mirrored) await this.mirrorOne(m);
-      if (!m.receivedAt && m.status !== "failed" && !m.to.agentId.startsWith(PRINCIPAL)) receivers.add(m.to.agentId);
+      if (!m.receivedAt && !isClosed(m) && !m.to.agentId.startsWith(PRINCIPAL)) receivers.add(m.to.agentId);
     }
     await Promise.all([...receivers].map((a) => this.kick(a)));
   }
@@ -444,11 +487,27 @@ export class Dispatcher {
   }
 
   /** The receiver reports on a requested action. Separate from delivery and from replies. */
-  async actionUpdate(agent: AgentIdentity, messageId: string, state: ActionState, note?: string | undefined): Promise<MessageView> {
+  async actionUpdate(agent: AgentIdentity, messageId: string, state: ActionState, note?: string | undefined, evidence?: string | undefined): Promise<MessageView> {
     const m = this.get(messageId);
     if (!m || m.to.agentId !== agent.agentId) throw new HttpError(404, "not_found", "no message with that id was sent to you");
     if (m.kind !== "request") throw new HttpError(400, "invalid_input", "that message did not request an action; answer it with reply_to_message");
-    await this.deps.journal.append({ t: "action", at: this.iso(), id: messageId, state, by: agent.agentId, ...(note ? { note: note.slice(0, 2000) } : {}) });
+    await this.deps.journal.append({ t: "action", at: this.iso(), id: messageId, state, by: agent.agentId, ...(note ? { note: note.slice(0, 2000) } : {}), ...(evidence ? { evidence: evidence.slice(0, 2000) } : {}) });
+    this.deps.notify?.(m.projectId);
+    return this.view(this.get(messageId)!);
+  }
+
+  /**
+   * Withdraws a message its receiver has not read yet. Only its sender (the same principal) or the owner.
+   * A message already read cannot be withdrawn: the receiver has it; send a correction instead.
+   */
+  async cancel(by: Sender, messageId: string, reason?: string | undefined): Promise<MessageView> {
+    const m = this.get(messageId);
+    if (!m || (by.kind !== "owner" && m.from.id !== by.id)) throw new HttpError(404, "not_found", "no message with that id was sent by you");
+    if (m.status === "cancelled") return this.view(m);
+    if (m.receivedAt) throw new HttpError(409, "conflict", `${m.to.name} already read it at ${m.receivedAt}; send a correction instead`);
+    if (isClosed(m)) throw new HttpError(409, "conflict", `it is already closed (${m.status})`);
+    await this.deps.journal.append({ t: "cancelled", at: this.iso(), id: messageId, by: by.id.slice(0, 160), ...(reason ? { reason: reason.slice(0, 300) } : {}) });
+    this.waits.delete(messageId);
     this.deps.notify?.(m.projectId);
     return this.view(this.get(messageId)!);
   }

@@ -177,11 +177,12 @@ def auth_command(config):
     return 'PATH="$HOME/.local/bin:$PATH"; o=$(mktemp) || exit 1; %s claude auth status --json > "$o" 2>/dev/null; tmux load-buffer -b %s "$o"; r=$?; rm -f "$o"; tmux set-option -g @achan-auth $r' % (account_env(config), AUTH_BUFFER)
 
 
-def snap_command(name):
-    """The Claude Code process of a session: conversation, config folder, command line. Exactly snapCommand in tmux.ts."""
+def snap_command(name, with_age=True):
+    """The Claude Code process of a session: conversation, config folder, (age,) command line. Exactly snapCommand in tmux.ts."""
+    age = " $(( $(cut -d. -f1 /proc/uptime) - $(sed 's/.*) //' /proc/$p/stat | cut -d' ' -f20) / $(getconf CLK_TCK 2>/dev/null || echo 100) ))" if with_age else ""
     return "; ".join([
         "t=\" $(tmux list-panes -s -t '=%s' -F '#{pane_pid}' | tr '\\n' ' ')\"; o=$(mktemp) || exit 1; r=2" % name,
-        """for f in "$HOME"/.claude*/sessions/[0-9]*.json; do [ -f "$f" ] || continue; p=${f##*/}; p=${p%.json}; [ -d /proc/$p ] || continue; q=$p; n=0; while [ -n "$q" ] && [ "$q" != 0 ] && [ $n -lt 8 ]; do case "$t" in *" $q "*) s=$(sed -n 's/.*"sessionId": *"\\([0-9a-f-]\\{36\\}\\)".*/\\1/p' "$f" | head -n 1); c=${f%/sessions/*}; { echo "sid $s ${c##*/} $p"; tr '\\000' '\\n' < /proc/$p/cmdline | head -c 8000; } > "$o" && r=0; break 2;; esac; q=$(sed 's/.*) //' /proc/$q/stat 2>/dev/null | cut -d' ' -f2); n=$((n+1)); done; done""",
+        """for f in "$HOME"/.claude*/sessions/[0-9]*.json; do [ -f "$f" ] || continue; p=${f##*/}; p=${p%.json}; [ -d /proc/$p ] || continue; q=$p; n=0; while [ -n "$q" ] && [ "$q" != 0 ] && [ $n -lt 8 ]; do case "$t" in *" $q "*) s=$(sed -n 's/.*"sessionId": *"\\([0-9a-f-]\\{36\\}\\)".*/\\1/p' "$f" | head -n 1); c=${f%/sessions/*}; { echo "sid $s ${c##*/} $p""" + age + """"; tr '\\000' '\\n' < /proc/$p/cmdline | head -c 8000; } > "$o" && r=0; break 2;; esac; q=$(sed 's/.*) //' /proc/$q/stat 2>/dev/null | cut -d' ' -f2); n=$((n+1)); done; done""",
         """[ $r = 0 ] && tmux load-buffer -b %s "$o"; rm -f "$o"; tmux set-option -t '=%s:' @achan-snap $r""" % (SNAP_BUFFER, name),
     ])
 
@@ -334,7 +335,7 @@ def tmux_command(args, channels=frozenset()):
         ok = bool(m) and rest[3] == "-t" and target(rest[4], True) and rest[5] == auth_command(m.group(1) or ".claude")
     elif cmd == "new-window" and rest[:3] == ["-d", "-n", "achan-snap"]:
         # The session's own Claude Code process (switch steps): only this fixed line for that same session.
-        ok = len(rest) == 6 and rest[3] == "-t" and target(rest[4], True) and rest[5] == snap_command(rest[4][1:-1])
+        ok = len(rest) == 6 and rest[3] == "-t" and target(rest[4], True) and rest[5] in (snap_command(rest[4][1:-1]), snap_command(rest[4][1:-1], False))
     elif cmd == "new-window" and rest[:3] == ["-d", "-n", "achan-xfer"]:
         # Copy one conversation between two account folders of that user: only this fixed line.
         m = XFER_LINE.match(rest[5]) if len(rest) == 6 else None

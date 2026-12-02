@@ -1103,18 +1103,24 @@ export class DirectService {
   }
 
   /** The Claude Code process in the session's pane now: conversation, config folder and command line (null: none runs). */
-  async snapshot(projectId: string, source: string, name: string): Promise<{ sessionId: string; config: string; pid: number; argv: string[] } | null> {
+  async snapshot(projectId: string, source: string, name: string): Promise<{ sessionId: string; config: string; pid: number; argv: string[]; startedAt: string | null } | null> {
     const { src } = this.nativeSource(projectId, source, name);
     const list = await this.tmuxSessions(src);
     if ("error" in list) throw new HttpError(502, "unavailable", `could not reach that session's tmux: ${list.error}`);
     if (!list.sessions.some((t) => t.name === name)) return null;
-    const r = await this.hidden(src, { window: "achan-snap", target: name, cmd: snapCommand(name), option: "@achan-snap", global: false, buffer: SNAP_BUFFER, timeoutMs: 10_000 });
+    // With the process's age; a root helper not refreshed yet refuses that line, and the one without it is used.
+    const read = (withAge: boolean) => this.hidden(src, { window: "achan-snap", target: name, cmd: snapCommand(name, withAge), option: "@achan-snap", global: false, buffer: SNAP_BUFFER, timeoutMs: 10_000 });
+    const r = await read(true).catch(async (e: unknown) => {
+      if (src.kind !== "docker") throw e;
+      return read(false);
+    });
     if (r.code === "2") return null;
     if (r.code !== "0" || !r.text) throw new HttpError(502, "unavailable", "could not read the session's process");
     const [head = "", ...argv] = r.text.replace(/\n$/, "").split("\n");
-    const m = /^sid ([0-9a-f-]{36}) (\S+) ([0-9]{1,8})$/.exec(head);
+    const m = /^sid ([0-9a-f-]{36}) (\S+) ([0-9]{1,8})(?: (-?[0-9]{1,10}))?$/.exec(head);
     if (!m || !NATIVE_ID.test(m[1]!) || !CONFIG_SUFFIX.test(m[2]!)) throw new HttpError(502, "unavailable", "the session's process could not be identified");
-    return { sessionId: m[1]!, config: m[2]!, pid: Number(m[3]), argv };
+    const age = m[4] !== undefined && Number(m[4]) >= 0 ? Number(m[4]) : null;
+    return { sessionId: m[1]!, config: m[2]!, pid: Number(m[3]), argv, startedAt: age === null ? null : new Date(Date.now() - age * 1000).toISOString() };
   }
 
   /** Whether that exact process still runs in the session's container (the old runtime after a stop). */

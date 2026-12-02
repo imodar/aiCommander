@@ -69,6 +69,9 @@ const msg = (o: Partial<MessageView> = {}): MessageView => ({
   submittedAt: iso(T0),
   replies: [],
   wakes: 0,
+  priority: "normal",
+  correlationId: "cm_x",
+  acks: { transport: iso(T0), agent: null, execution: null, completion: null },
   ...o,
 });
 const round = (o: Partial<LaneRound> = {}): LaneRound => ({ id: "r-001", state: "queued", summary: "Port the router", role: "backend-dev", branch: "task/P2-1", requestedAt: iso(T0), startedAt: null, updatedAt: null, commits: [], uncommitted: null, log: null, outcome: null, outcomeAt: null, ...o });

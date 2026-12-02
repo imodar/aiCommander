@@ -219,6 +219,51 @@ describe("dispatcher: durable, acknowledged delivery", () => {
     expect(d.list({ projectId: "prj_1" }).find((m) => m.replyTo === sent.message.id)?.from.name).toBe("orch");
   });
 
+  it("priority orders the inbox; critical is the owner's; refs and correlation are kept; the four acknowledgments are distinct", async () => {
+    const { d, orch } = await setup();
+    term.screen = "busy";
+    await expect(d.submit({ projectId: "prj_1", from: advisor, to: "orch", text: "now!", idempotencyKey: "crit-000001", priority: "critical" })).rejects.toThrow(/critical priority is for the owner/);
+    const low = await d.submit({ projectId: "prj_1", from: advisor, to: "orch", text: "whenever", idempotencyKey: "low-0000001", priority: "low" });
+    const normal = await d.submit({ projectId: "prj_1", from: advisor, to: "orch", text: "status?", idempotencyKey: "nor-0000001" });
+    const high = await d.submit({ projectId: "prj_1", from: advisor, to: "orch", text: "resume GLM", action: "resume the GLM lane", idempotencyKey: "hig-0000001", priority: "high", refs: ["P2-FE-ROLE-ACCESS-P01", "#666"] });
+    expect(high.message).toMatchObject({ priority: "high", refs: ["P2-FE-ROLE-ACCESS-P01", "#666"], correlationId: high.message.id, acks: { transport: expect.any(String), agent: null, execution: null, completion: null } });
+    const inbox = await d.receive(orch);
+    expect(inbox.map((m) => m.text)).toEqual(["resume GLM", "status?", "whenever"]);
+    expect(d.view(d.get(high.message.id)!).acks.agent).toBeTruthy();
+    await d.actionUpdate(orch, high.message.id, "accepted");
+    expect(d.view(d.get(high.message.id)!).acks.execution).toBeTruthy();
+    await d.actionUpdate(orch, high.message.id, "done", "lane resumed", "rounds P2-FE-ROLE-ACCESS-P01-r1 started");
+    expect(d.view(d.get(high.message.id)!).acks.completion).toEqual({ at: expect.any(String), evidence: "rounds P2-FE-ROLE-ACCESS-P01-r1 started" });
+    const r = await d.reply(orch, normal.message.id, "idle");
+    expect(r.reply.correlationId).toBe(normal.message.id);
+    expect(low.message.priority).toBe("low");
+  });
+
+  it("a message can be withdrawn before it is read, by its sender or the owner only; after the read it cannot", async () => {
+    const { d, orch } = await setup();
+    term.screen = "busy";
+    const a = await d.submit({ projectId: "prj_1", from: advisor, to: "orch", text: "old instruction", idempotencyKey: "cancel-00001" });
+    await expect(d.cancel({ kind: "advisor", id: "mcp:someone-else", name: "x" }, a.message.id)).rejects.toThrow(/no message with that id was sent by you/);
+    const c = await d.cancel(advisor, a.message.id, "superseded");
+    expect(c.status).toBe("cancelled");
+    expect(await d.receive(orch)).toEqual([]);
+    const b = await d.submit({ projectId: "prj_1", from: advisor, to: "orch", text: "read me", idempotencyKey: "cancel-00002" });
+    await d.receive(orch);
+    await expect(d.cancel({ kind: "owner", id: "owner", name: "Modar" }, b.message.id)).rejects.toThrow(/already read it/);
+    const o = await d.submit({ projectId: "prj_1", from: advisor, to: "orch", text: "owner withdraws", idempotencyKey: "cancel-00003" });
+    expect((await d.cancel({ kind: "owner", id: "owner", name: "Modar" }, o.message.id)).status).toBe("cancelled");
+  });
+
+  it("a message with its own time limit expires unread instead of arriving late", async () => {
+    const { d, orch } = await setup();
+    term.screen = "busy";
+    const m = await d.submit({ projectId: "prj_1", from: advisor, to: "orch", text: "only useful for 5 minutes", idempotencyKey: "ttl-0000001", ttlMinutes: 5 });
+    clock += 6 * 60_000;
+    await d.pump();
+    expect(d.get(m.message.id)!.status).toBe("expired");
+    expect(await d.receive(orch)).toEqual([]);
+  });
+
   it("the same idempotency key is the same message; different content under it is refused", async () => {
     const { d } = await setup();
     const a = await d.submit({ projectId: "prj_1", from: advisor, to: "orch", text: "hello", idempotencyKey: "same-key-0001" });
@@ -372,7 +417,7 @@ describe("dispatcher: durable, acknowledged delivery", () => {
     await expect(d.submit({ projectId: "prj_1", from: advisor, to: "orch", text: "c", idempotencyKey: "cap-0000003" })).rejects.toThrow(/unread messages/);
     clock += 120_000;
     await d.pump();
-    expect(d.get(a.message.id)).toMatchObject({ status: "failed", failedReason: expect.stringMatching(/expired/) });
+    expect(d.get(a.message.id)).toMatchObject({ status: "expired", failedReason: expect.stringMatching(/not read within/) });
   });
 
   it("compaction keeps unfinished messages and bounds the journal", async () => {

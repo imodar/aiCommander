@@ -661,6 +661,7 @@ describe("advisor tools over Commander's services", () => {
     bottlenecks: async () => ({ data: { incidents: [] }, sources: [], unknowns: [] }),
     pendingApprovals: async () => ({ data: { approvals: [] }, sources: [], unknowns: [] }),
     messageStatus: async () => ({ data: {}, sources: [], unknowns: [] }),
+    cancelMessage: async (caller, input) => (calls.push({ fn: "cancel", caller, args: input }), { messageId: input.messageId, status: "cancelled" }),
     myMessages: async (caller, input) => (calls.push({ fn: "mine", caller, args: input }), { data: { messages: [], total: 0, answered: 0, waiting: 0 }, sources: [], unknowns: [] }),
     sendToAgent: async (caller, input) => (calls.push({ fn: "send", caller, args: input }), { messageId: "cm_00000000000000000000000000", status: "stored", duplicate: false }),
     requestAccountSwitch: async (caller, input) => (calls.push({ fn: "switch", caller, args: input }), { operationId: "apr_000000000000000000000000", state: "pending", next: "owner decides", duplicate: false }),

@@ -29,6 +29,9 @@ export interface SendInput {
   text: string;
   action?: string | undefined;
   idempotencyKey: string;
+  /** high: the receiver should see it at its next safe point; critical is for the owner only. */
+  priority?: "high" | "normal" | "low" | undefined;
+  refs?: string[] | undefined;
 }
 
 export interface SwitchInput {
@@ -52,6 +55,8 @@ export interface CommanderServices {
   myMessages(caller: McpCaller, input: { projectId?: string | undefined; onlyAnswered?: boolean | undefined; limit?: number | undefined }): Promise<Evidence<unknown>>;
   /** Persists and dispatches; returns as soon as the message is stored (follow it with messageStatus). */
   sendToAgent(caller: McpCaller, input: SendInput): Promise<{ messageId: string; status: string; duplicate: boolean }>;
+  /** Withdraws a message this connection sent that its receiver has not read yet. */
+  cancelMessage(caller: McpCaller, input: { messageId: string; reason?: string | undefined }): Promise<{ messageId: string; status: string }>;
   /** Never switches by itself: files an owner approval and returns its id as the operation to follow. */
   requestAccountSwitch(caller: McpCaller, input: SwitchInput): Promise<{ operationId: string; state: string; next: string; duplicate: boolean }>;
 }
