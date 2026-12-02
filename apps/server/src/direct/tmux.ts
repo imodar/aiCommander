@@ -292,6 +292,36 @@ export function aliveCommand(pid: number): string {
   return `if [ -d /proc/${pid} ] && tr '\\000' ' ' < /proc/${pid}/cmdline 2>/dev/null | grep -q claude; then r=1; else r=0; fi; tmux set-option -g @achan-alive $r`;
 }
 
+/**
+ * The Agent Channel setting of one account folder for the session's folder (run with -c <folder>): the
+ * SHA-256 of the token stored there (never the token), and Claude Code's own health check of the
+ * "commander" server, which connects to Commander with exactly that setting. Read-only.
+ */
+export const MCPCK_BUFFER = "achan-00000000a0c4";
+export function mcpCheckCommand(config: string): string {
+  const env = accountEnv(config);
+  return [
+    `PATH="$HOME/.local/bin:$PATH"; o=$(mktemp) || exit 1; echo mcpcheck > "$o"`,
+    `k=$(${env} claude mcp get commander 2>/dev/null | sed -n 's/.*Authorization: Bearer \\(acht_[A-Za-z0-9_-]\\{43\\}\\).*/\\1/p' | head -n 1)`,
+    `[ -n "$k" ] && printf '%s' "$k" | sha256sum | cut -c1-64 | sed 's/^/token /' >> "$o"; k=`,
+    `${env} claude mcp list 2>/dev/null | grep '^commander: ' | head -n 1 | cut -c1-300 >> "$o"`,
+    `tmux load-buffer -b ${MCPCK_BUFFER} "$o"; r=$?; rm -f "$o"; tmux set-option -g @achan-mcpck $r`,
+  ].join("; ");
+}
+
+/** Parses mcpCheckCommand's buffer. */
+export function parseMcpCheck(text: string): { tokenHash: string | null; connected: boolean | null; line: string | null } {
+  const lines = text.split("\n");
+  if (lines[0] !== "mcpcheck") return { tokenHash: null, connected: null, line: null };
+  const tok = lines.find((l) => /^token [0-9a-f]{64}$/.test(l));
+  const status = lines.find((l) => l.startsWith("commander: ")) ?? null;
+  return {
+    tokenHash: tok ? tok.slice(6) : null,
+    connected: status === null ? null : /Connected/.test(status) && !/Failed|Needs/i.test(status),
+    line: status ? status.replace(/acht_[A-Za-z0-9_-]+/g, "acht_…").slice(0, 300) : null,
+  };
+}
+
 /** Parks a session's pane (the old runtime is ended; nothing runs that could act or be typed into). */
 export const PARK_COMMAND = "exec sleep 86400";
 

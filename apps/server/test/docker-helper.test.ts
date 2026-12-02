@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { ACCOUNTS_COMMAND, aliveCommand, authCommand, PROCS_COMMAND, LIST_FORMAT, runCommand, sidCommand, snapCommand, tmuxArgv, xferCommand } from "../src/direct/tmux";
+import { ACCOUNTS_COMMAND, aliveCommand, authCommand, mcpCheckCommand, PROCS_COMMAND, LIST_FORMAT, runCommand, sidCommand, snapCommand, tmuxArgv, xferCommand } from "../src/direct/tmux";
 import { IMPORT_COMMAND, MEMORY_COMMAND } from "../src/direct/service";
 import { createProject, login, startServer, type TestServer } from "./helpers";
 
@@ -226,6 +226,10 @@ describe.skipIf(!canRun)("docker helper: reaches tmux in an allowed container, r
     expect(await run(["lane1", "tmux", "new-window", "-d", "-n", "achan-procs", "-t", "=orch:", PROCS_COMMAND])).toMatchObject({ code: 0 });
     expect(await run(["lane1", "tmux", "new-window", "-d", "-n", "achan-procs", "-t", "=orch:", `${PROCS_COMMAND}; id`])).toMatchObject({ code: 126 });
     expect(await run(["lane1", "tmux", "show-options", "-gv", "@achan-procs"])).toMatchObject({ code: 0 });
+    expect(await run(["lane1", "tmux", "new-window", "-d", "-n", "achan-mcpck", "-c", "/tmp", "-t", "=orch:", mcpCheckCommand(".claude-b")])).toMatchObject({ code: 0 });
+    expect(await run(["lane1", "tmux", "new-window", "-d", "-n", "achan-mcpck", "-c", "/tmp", "-t", "=orch:", mcpCheckCommand(".claude-b").replace("claude mcp get commander", "claude mcp get commander; id")])).toMatchObject({ code: 126 });
+    expect(await run(["lane1", "tmux", "new-window", "-d", "-n", "achan-mcpck", "-c", "/tmp", "-t", "=orch:", mcpCheckCommand(".claude-b").replace("sha256sum", "cat")])).toMatchObject({ code: 126 });
+    expect(await run(["lane1", "tmux", "show-options", "-gv", "@achan-mcpck"])).toMatchObject({ code: 0 });
     expect(await run(["lane1", "tmux", "new-window", "-d", "-n", "achan-connect", "-c", "/tmp", "-t", "=orch:", connect("https://ai.example/agent-channel/mcp").replace("; claude mcp remove", '; export CLAUDE_CONFIG_DIR="$HOME/.claude-b"; claude mcp remove')])).toMatchObject({ code: 0 });
 
     // A source saved with sudo (before the helper existed) goes through the helper by itself, and

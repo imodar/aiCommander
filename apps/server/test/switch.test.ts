@@ -364,6 +364,39 @@ describe("verification after the launch (simulated runtime)", () => {
     await expect(engine.recover(op.id, "accept", "Modar")).rejects.toThrow(/possible now/);
   });
 
+  it("no call seen, but Claude Code's own check under the target account connects with this session's token: verified", async () => {
+    const { engine, a } = await setup();
+    const realLaunch = rt.launch.bind(rt);
+    rt.launch = async (...args) => {
+      await realLaunch(...args);
+      rt.channelCall = null;
+    };
+    (rt.channel as unknown as { check: unknown }).check = async () => ({ connected: true, owner: "this-session", line: "commander: https://x/agent-channel/mcp (HTTP) - ✔ Connected" });
+    const op = (await engine.settle((await engine.request({ agent: a, to: ".claude-b", by })).id))!;
+    expect(op.step).toBe("committed");
+    expect(op.history.find((h) => h.step === "verified" && h.outcome === "ok")?.detail).toMatch(/Claude Code's own check connected/);
+  });
+
+  it("retry: the check says the folder holds an old token, so the channel is set again and the runtime started once more", async () => {
+    const { engine, a } = await setup();
+    const realLaunch = rt.launch.bind(rt);
+    let launches = 0;
+    rt.launch = async (...args) => {
+      await realLaunch(...args);
+      launches++;
+      if (launches === 1) rt.channelCall = null;
+    };
+    let checks = 0;
+    (rt.channel as unknown as { check: unknown }).check = async () => (checks++, { connected: false, owner: "replaced", line: "commander: … - × Failed" });
+    const op = (await engine.settle((await engine.request({ agent: a, to: ".claude-b", by })).id))!;
+    expect(op.failure?.reason).toMatch(/holds this session's old token/);
+    await engine.recover(op.id, "retry", "Modar");
+    const done = (await engine.settle(op.id))!;
+    expect(done.step).toBe("committed");
+    expect(rt.calls).toContain("reinstall .claude-b");
+    expect(launches).toBe(2);
+  });
+
   it("retry with no sign of a channel call starts the runtime once more so it connects, and shows as running meanwhile", async () => {
     const { engine, a } = await setup();
     const realLaunch = rt.launch.bind(rt);

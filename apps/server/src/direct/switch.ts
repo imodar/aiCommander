@@ -103,6 +103,11 @@ export interface SwitchRuntime {
     lastCall(memberId: string): { at: number; pending: boolean } | null;
     /** A refused call with one of this session's replaced tokens (a stale channel setting), if any. */
     lastStaleCall?(memberId: string): number | null;
+    /**
+     * Claude Code's own health check of the channel under the target account, in the session's folder:
+     * whether it connected, and whose token is stored there.
+     */
+    check?(agent: AgentIdentity, config: string): Promise<{ connected: boolean | null; owner: "this-session" | "replaced" | "other" | "unknown" | "none"; line: string | null }>;
   };
   /** Independent workers that do not depend on this runtime (for example the GLM lane), for the report. */
   independentWorkers?(projectId: string): Promise<Array<{ name: string; kind: string; evidence: string }>>;
@@ -393,14 +398,23 @@ export class SwitchEngine {
     // the stop). A retry after the launch keeps the launch's own time: the runtime connected back then.
     const launchedEntry = op.history.filter((h) => h.step === "launched" && h.outcome === "ok").at(-1);
     let launchedAt = STEPS.indexOf(op.reached) >= STEPS.indexOf("launched") && launchedEntry ? Date.parse(launchedEntry.at) - 1000 : this.now();
+    let checked: Awaited<ReturnType<NonNullable<NonNullable<SwitchRuntime["channel"]>["check"]>>> | null = null;
     if (STEPS.indexOf(op.reached) >= STEPS.indexOf("launched") && member) {
       const call = rt.channel!.lastCall(member.id);
-      if (!(call && call.at >= launchedAt)) {
+      // First ask Claude Code itself whether the channel works under the target account: no restart then.
+      if (!(call && call.at >= launchedAt) && rt.channel!.check) checked = await rt.channel!.check(this.deps.agents.get(op.agentId)!, op.to).catch(() => null);
+      if (!(call && call.at >= launchedAt) && !(checked?.connected === true && checked.owner === "this-session")) {
         // A retry with no sign that the new runtime ever reached the channel (an idle session does not call
         // again by itself; a Commander restart lost the call from its start): start it once more, on the
         // same account and conversation, so it connects now. Not while it is working.
         const now = await this.pane(op);
         if (now.cls === "claude-busy") return this.fail(op, "verified", "the new runtime has not reached the Agent Channel yet and is working now; retry when it is idle (it is then started again once so it connects)");
+        // The account folder's channel setting is missing or not this session's: set it again first.
+        if (checked && checked.owner !== "this-session") {
+          const re = await rt.channel!.reinstall(this.deps.agents.get(op.agentId)!, op.snapshot!.path, op.to);
+          if (!re.ok) return this.fail(op, "verified", `the Agent Channel could not be set again in ${op.to}: ${re.reason}`);
+          await this.mark(op, "launched", "started", `the Agent Channel setting in ${op.to} was ${checked.owner === "none" ? "missing" : "not this session's"}: set again`);
+        }
         await this.mark(op, "launched", "started", "its channel connection was not seen: starting it again on the same account and conversation so it connects");
         launchedAt = this.now();
         await rt.launch(...P, id, op.to, flags);
@@ -416,6 +430,7 @@ export class SwitchEngine {
     const deadline = this.now() + (this.deps.verifyTimeoutMs ?? 90_000);
     let why = "not checked yet";
     let onlyChannel = false;
+    const waitFrom = this.now();
     for (;;) {
       onlyChannel = false;
       const s = await rt.snapshot(...P).catch(() => null);
@@ -428,11 +443,30 @@ export class SwitchEngine {
       // The screen only fails the check when Claude Code is not what runs there, or it asks to sign in.
       // Another view (its agents list, a resumed summary) is Claude Code running: the process evidence above decides.
       else if (v.cls === "shell" || v.cls === "dead" || (v.cls === "claude-dialog" && LOGIN.test(v.screen ?? ""))) why = `its terminal shows: ${v.reason}`;
-      else if (member && !(call && call.at >= launchedAt)) {
+      else if (member && !(call && call.at >= launchedAt) && checked?.connected === true && checked.owner === "this-session") {
+        // Claude Code's own check from the target account folder connected with this session's token.
+        why = "";
+        break;
+      } else if (member && !(call && call.at >= launchedAt)) {
         onlyChannel = true;
+        // No call seen after a while: ask Claude Code itself, under the target account, whether its channel
+        // setting connects and whose token it holds (once).
+        if (!checked && rt.channel!.check && this.now() - waitFrom > Math.min(15_000, (this.deps.verifyTimeoutMs ?? 90_000) / 3)) {
+          checked = await rt.channel!.check(this.deps.agents.get(op.agentId)!, op.to).catch(() => ({ connected: null, owner: "none" as const, line: null }));
+          if (checked.connected === true && checked.owner === "this-session") continue;
+        }
         const stale = rt.channel!.lastStaleCall?.(member.id) ?? null;
-        why =
-          stale !== null && stale >= launchedAt
+        why = checked && checked.owner !== "this-session"
+          ? checked.owner === "replaced"
+            ? `the Agent Channel setting in ${op.to} holds this session's old token (retry sets it again)`
+            : checked.owner === "other"
+              ? `the Agent Channel setting in ${op.to} holds another session's token`
+              : checked.owner === "unknown"
+                ? `the Agent Channel setting in ${op.to} holds a token Commander does not know (retry sets it again)`
+                : `there is no Agent Channel setting in ${op.to} for this folder (retry sets it again)`
+          : checked && checked.connected === false
+            ? `Claude Code's own check of the Agent Channel under ${op.to} failed: ${checked.line ?? "no answer"}`
+            : stale !== null && stale >= launchedAt
             ? `the new runtime called the Agent Channel with an old token: the channel setting in ${op.to} is stale (retry sets it again)`
             : `the new runtime never called the Agent Channel: under ${op.to} Claude Code did not connect to it. Type /mcp in the session to see why (the account's organization may block custom MCP servers, or the server waits for approval)`;
       }
@@ -444,7 +478,7 @@ export class SwitchEngine {
       await this.sleep(1000);
     }
     const seen = await this.pane(op);
-    await this.mark(op, "verified", "ok", `conversation ${id} runs under ${op.to} with the approved flags${member ? "; the Agent Channel answered the new runtime" : ""}${seen.cls === "claude-idle" || seen.cls === "claude-busy" ? "" : `; its screen shows another view (${seen.cls})`}`);
+    await this.mark(op, "verified", "ok", `conversation ${id} runs under ${op.to} with the approved flags${member ? (checked?.connected ? "; Claude Code's own check connected to the Agent Channel with this session's token" : "; the Agent Channel answered the new runtime") : ""}${seen.cls === "claude-idle" || seen.cls === "claude-busy" ? "" : `; its screen shows another view (${seen.cls})`}`);
 
     // ---- reconcile and commit ----
     const workers: NonNullable<SwitchOp["workers"]> = [];

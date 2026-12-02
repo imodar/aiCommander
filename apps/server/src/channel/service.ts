@@ -188,6 +188,16 @@ export class ChannelService {
     return saved ? { at: Date.parse(saved), pending: false } : null;
   }
 
+  /** Whose token has this SHA-256 (the hash the switch's channel check reads in an account folder): which member, and how. */
+  tokenOwner(sha: string): { memberId: string; kind: "current" | "pending" | "retired" } | null {
+    for (const m of this.members) {
+      if (m.tokenHash === sha) return { memberId: m.id, kind: "current" };
+      if (m.pendingTokenHash === sha) return { memberId: m.id, kind: "pending" };
+      if (m.retiredTokenHashes?.includes(sha)) return { memberId: m.id, kind: "retired" };
+    }
+    return null;
+  }
+
   /** The last refused call of this session's runtime with one of its replaced tokens (in this process). */
   lastStaleCall(memberId: string): number | null {
     return this.staleCalls.get(memberId) ?? null;

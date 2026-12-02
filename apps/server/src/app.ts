@@ -793,6 +793,13 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
         reinstall: (a, path, config) => installRotation(a, path, config, true),
         lastCall: (id) => channel.lastCall(id),
         lastStaleCall: (id) => channel.lastStaleCall(id),
+        check: async (a, config) => {
+          const r = await d.mcpCheck(a.projectId, a.source, a.session, config);
+          const m = channel.byTarget(a.projectId, a.source, a.session);
+          const who = r.tokenHash ? channel.tokenOwner(r.tokenHash) : null;
+          const owner = !r.tokenHash ? "none" : !who ? "unknown" : who.memberId !== m?.id ? "other" : who.kind === "retired" ? "replaced" : "this-session";
+          return { connected: r.connected, owner, line: r.line };
+        },
       },
       independentWorkers: async (pid) => {
         const lane = await d.glmLane(pid as ProjectIdT).catch(() => null);
