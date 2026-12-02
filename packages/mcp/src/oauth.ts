@@ -288,7 +288,9 @@ export class CommanderOAuthProvider implements OAuthServerProvider {
     const redirectOrigin = new URL(params.redirectUri).origin;
     res.setHeader("Cache-Control", "no-store");
     res.setHeader("X-Frame-Options", "DENY");
-    res.setHeader("Referrer-Policy", "no-referrer");
+    // same-origin, not no-referrer: with no-referrer the browser posts the consent form with `Origin: null`.
+    // Nothing is sent to other origins either way.
+    res.setHeader("Referrer-Policy", "same-origin");
     res.setHeader(
       "Content-Security-Policy",
       `default-src 'none'; style-src 'unsafe-inline'; form-action 'self' ${redirectOrigin}; frame-ancestors 'none'; base-uri 'none'`,

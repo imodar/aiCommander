@@ -99,6 +99,7 @@ interface ConsentOpts {
   consentCookie?: string;
   csrf?: string;
   origin?: string;
+  fetchSite?: string;
 }
 
 /** Drives the browser part: authorize -> consent page -> approve. Returns the redirect Location. */
@@ -124,6 +125,7 @@ async function authorizeAndConsent(base: string, clientId: string, challenge: st
       "content-type": "application/x-www-form-urlencoded",
       cookie: opts.consentCookie ?? opts.cookie ?? OWNER_COOKIE,
       origin: opts.origin ?? base,
+      ...(opts.fetchSite ? { "sec-fetch-site": opts.fetchSite } : {}),
     },
     body: new URLSearchParams({ consent_id: consentId, csrf: opts.csrf ?? csrf, decision: opts.decision ?? "approve" }),
   });
@@ -240,6 +242,18 @@ describe("authorization flow", () => {
     expect((await authorizeAndConsent(h.base, client.client_id, pkce().challenge, { csrf: "x".repeat(43) })).status).toBe(403);
     expect((await authorizeAndConsent(h.base, client.client_id, pkce().challenge, { consentCookie: OTHER_COOKIE })).status).toBe(403);
     expect((await authorizeAndConsent(h.base, client.client_id, pkce().challenge, { origin: "https://evil.example" })).status).toBe(403);
+    // `Origin: null` (a page under Referrer-Policy no-referrer) is refused unless the browser says same-origin.
+    expect((await authorizeAndConsent(h.base, client.client_id, pkce().challenge, { origin: "null" })).status).toBe(403);
+    expect((await authorizeAndConsent(h.base, client.client_id, pkce().challenge, { origin: "null", fetchSite: "cross-site" })).status).toBe(403);
+    expect((await authorizeAndConsent(h.base, client.client_id, pkce().challenge, { origin: "null", fetchSite: "same-site" })).status).toBe(403);
+  });
+
+  it("accepts the consent form posted with Origin null from the same origin (a proxy that sets Referrer-Policy no-referrer)", async () => {
+    const h = await start();
+    const { json: client } = await register(h.base);
+    const r = await authorizeAndConsent(h.base, client.client_id, pkce().challenge, { origin: "null", fetchSite: "same-origin" });
+    expect(r.status).toBe(302);
+    expect(new URL(r.location!).searchParams.get("code")).toBeTruthy();
   });
 
   it("deny returns access_denied and no code", async () => {

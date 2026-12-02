@@ -63,8 +63,12 @@ export async function createMcpEndpoint(store: CommanderStore, config: McpConfig
     express.urlencoded({ extended: false, limit: "4kb" }),
     (req, res, next) => {
       // CSRF: the form posts same-origin. Reject cross-site posts outright; the per-request token is checked too.
+      // A browser sends `Origin: null` on a form post from a page whose Referrer-Policy is no-referrer (a reverse
+      // proxy may add that header to every page). That is accepted only when the browser itself says the post came
+      // from this origin (Sec-Fetch-Site is set by the browser and cannot be forged by a page).
       const origin = req.headers.origin;
-      if (origin !== undefined && origin !== cfg.publicBaseUrl.origin) {
+      const nullButSameOrigin = origin === "null" && req.headers["sec-fetch-site"] === "same-origin";
+      if (origin !== undefined && origin !== cfg.publicBaseUrl.origin && !nullButSameOrigin) {
         res.status(403).type("text").send("Cross-site request refused.");
         return;
       }
