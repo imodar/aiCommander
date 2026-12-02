@@ -5,6 +5,7 @@ import type { MessageView, ProjectControl } from "../comms/dispatcher";
 import type { PaneClass } from "../comms/pane";
 import { type ToolBlock, toolBlockText } from "../comms/tool-access";
 import type { CommHealth } from "../comms/health";
+import { isClosed } from "../comms/journal";
 import type { LaneView } from "../direct/glm-lane";
 
 /*
@@ -533,7 +534,12 @@ export function ruleUrgentUnread(input: ProjectInput, t0: Thresholds): RuleResul
   const out: RuleResult = { rule: "urgent-unread", findings: [], clear: [] };
   const at = iso(input.now);
   for (const m of input.messages) {
-    if (m.to.agentId.startsWith("principal:") || !URGENT.has(m.priority) || !UNREAD.includes(m.status) || OWNER_HELD.test(m.waitReason ?? "")) continue;
+    if (m.to.agentId.startsWith("principal:") || !URGENT.has(m.priority)) continue;
+    if (!UNREAD.includes(m.status) || OWNER_HELD.test(m.waitReason ?? "")) {
+      // Read (or closed, or held by the owner's control): an incident about it is over.
+      out.clear.push({ subject: `message:${m.id}`, evidence: [{ source: "comms journal", observedAt: at, value: `${m.id} ${m.status}${m.receivedAt ? `, read ${m.receivedAt}` : ""}`, confidence: "verified" }] });
+      continue;
+    }
     const t = input.agentThresholds?.(m.to.name) ?? t0;
     const waited = age(input.now, m.submittedAt) ?? 0;
     if (waited <= t.urgentAckMs) continue;
@@ -565,12 +571,18 @@ export function ruleActionStalled(input: ProjectInput, t0: Thresholds): RuleResu
   const out: RuleResult = { rule: "action-stalled", findings: [], clear: [] };
   const at = iso(input.now);
   for (const m of input.messages) {
-    if (m.kind !== "request" || (m.actionState !== "accepted" && m.actionState !== "in_progress")) continue;
+    if (m.kind !== "request") continue;
     const t = input.agentThresholds?.(m.to.name) ?? t0;
     const since = m.actionState === "accepted" ? m.acks.execution : (m.actionAt ?? m.acks.execution);
     const limit = m.actionState === "accepted" ? t.progressMs : 2 * t.progressMs;
     const waited = age(input.now, since);
-    if (waited === null || waited <= limit) continue;
+    const open = m.actionState === "accepted" || m.actionState === "in_progress";
+    if (!open || (waited !== null && waited <= limit)) {
+      // Reported since (blocked, done, declined, or a fresh update), or withdrawn: an incident about it is over.
+      if (m.actionState || isClosed(m)) out.clear.push({ subject: `message:${m.id}`, evidence: [{ source: "comms journal", observedAt: at, value: `${m.id}: action ${m.actionState ?? "none"}${m.actionAt ? ` at ${m.actionAt}` : ""}, ${m.status}`, confidence: "verified" }] });
+      continue;
+    }
+    if (waited === null) continue;
     out.findings.push({
       rule: "action-stalled",
       subject: `message:${m.id}`,
