@@ -8,7 +8,7 @@ import { Dispatcher } from "../src/comms/dispatcher";
 import { type AgentIdentity, AgentRegistry } from "../src/comms/identity";
 import { CommsJournal } from "../src/comms/journal";
 import { SwitchEngine, type SwitchRuntime } from "../src/direct/switch";
-import { type LaunchFlag, nativeHooksSettings, parseLaunchArgv, runCommand } from "../src/direct/tmux";
+import { httpHooksSettings, type LaunchFlag, nativeHooksSettings, parseLaunchArgv, runCommand } from "../src/direct/tmux";
 
 /*
  * The switch operation against a simulated runtime (no tmux, no Claude Code): every step's evidence
@@ -452,6 +452,10 @@ describe("launch settings carried over by a switch", () => {
     expect(parseLaunchArgv(["claude", "--resume", "0f0f0f0f-1111-2222-3333-444444444444", "--agent", "team-lead", "--settings", own])).toEqual({ flags: [["--agent", "team-lead"]] });
     expect(parseLaunchArgv(["claude", "--agent", "team-lead", `--settings=${own}`])).toEqual({ flags: [["--agent", "team-lead"]] });
     expect(parseLaunchArgv(["claude", "--settings", own.replace('"timeout":10', '"timeout":10,"x":1')])).toEqual({ unknown: ["--settings"] });
+    // A session started with the earlier http form is still restartable; the new form is a command hook outside the sandbox.
+    expect(parseLaunchArgv(["claude", "--agent", "team-lead", "--settings", httpHooksSettings("https://ai.example/agent-channel/hooks")])).toEqual({ flags: [["--agent", "team-lead"]] });
+    expect(JSON.parse(own).hooks.Stop[0].hooks[0]).toEqual({ type: "command", command: 'curl -sf --noproxy "*" --max-time 9 -X POST -H "content-type: application/json" -H "Authorization: Bearer $COMMANDER_CHANNEL_TOKEN" --data-binary @- https://ai.example/agent-channel/hooks || exit 1', timeout: 10 });
+    expect(parseLaunchArgv(["claude", "--settings", own.replace(" || exit 1", "; id || exit 1")])).toEqual({ unknown: ["--settings"] });
     expect(parseLaunchArgv(["claude", "--settings", own.replaceAll("https://ai.example/", "https://evil.example/").replace("agent-channel/hooks", "x")])).toEqual({ unknown: ["--settings"] });
     const line = runCommand({ id: ID, config: ".claude-second" }, ".claude", [["--agent", "team-lead"], ["--name", "team lead"]]);
     expect(line).toMatch(/claude --resume [0-9a-f-]{36} --agent 'team-lead' --name 'team lead'$/);

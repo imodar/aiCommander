@@ -293,19 +293,39 @@ export function parseLaunchArgv(argv: string[]): { flags: LaunchFlag[] } | { unk
 export const HOOK_TOKEN_ENV = "COMMANDER_CHANNEL_TOKEN";
 export const NATIVE_HOOK_EVENTS = ["SessionStart", "SessionEnd", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop", "Notification", "SubagentStart", "SubagentStop", "PermissionRequest"] as const;
 const HOOKS_URL = /^https?:\/\/[A-Za-z0-9.[\]:-]+(:[0-9]{1,5})?\/agent-channel\/hooks$/;
+/*
+ * A command hook, not an http hook. Claude Code sends an http hook through its sandbox's network proxy when the
+ * project runs in its sandbox, and that proxy refuses a name that resolves to the machine's own address (Commander
+ * on the same host) whatever allowedDomains says. A command hook runs outside the sandbox: curl posts the event to
+ * Commander directly (no proxy) and prints Commander's answer, which Claude Code reads as the hook's output. Any
+ * failure exits 1 (a non-blocking hook error, never exit 2, which would block the tool or the prompt).
+ */
+const hookCommand = (url: string) => `curl -sf --noproxy "*" --max-time 9 -X POST -H "content-type: application/json" -H "Authorization: Bearer $${HOOK_TOKEN_ENV}" --data-binary @- ${url} || exit 1`;
+const settingsWith = (hook: Record<string, unknown>) =>
+  JSON.stringify({ hooks: Object.fromEntries(NATIVE_HOOK_EVENTS.map((e) => [e, [e === "PreToolUse" || e === "PostToolUse" ? { matcher: "*", hooks: [hook] } : { hooks: [hook] }]])) });
 export function nativeHooksSettings(url: string): string {
   if (!HOOKS_URL.test(url)) throw new Error("invalid hooks address");
-  const hook = { type: "http", url, headers: { Authorization: `Bearer $${HOOK_TOKEN_ENV}` }, allowedEnvVars: [HOOK_TOKEN_ENV], timeout: 10 };
-  return JSON.stringify({ hooks: Object.fromEntries(NATIVE_HOOK_EVENTS.map((e) => [e, [e === "PreToolUse" || e === "PostToolUse" ? { matcher: "*", hooks: [hook] } : { hooks: [hook] }]])) });
+  return settingsWith({ type: "command", command: hookCommand(url), timeout: 10 });
 }
-/** Whether a --settings value is exactly Commander's hooks setting for one of its hooks addresses. */
-export function isOwnHooksSettings(value: string): boolean {
+/** The earlier http form, still recognized on a running session's command line so that it can be restarted. */
+export function httpHooksSettings(url: string): string {
+  return settingsWith({ type: "http", url, headers: { Authorization: `Bearer $${HOOK_TOKEN_ENV}` }, allowedEnvVars: [HOOK_TOKEN_ENV], timeout: 10 });
+}
+const COMMAND_URL = / (https?:\/\/[A-Za-z0-9.[\]:-]+(?::[0-9]{1,5})?\/agent-channel\/hooks) \|\| exit 1$/;
+/** The hooks address in one of Commander's hooks settings (either form), or null. */
+export function hooksUrlOf(value: string): string | null {
   try {
-    const url = (JSON.parse(value) as { hooks?: { SessionStart?: Array<{ hooks?: Array<{ url?: unknown }> }> } }).hooks?.SessionStart?.[0]?.hooks?.[0]?.url;
-    return typeof url === "string" && HOOKS_URL.test(url) && nativeHooksSettings(url) === value;
+    const h = (JSON.parse(value) as { hooks?: { SessionStart?: Array<{ hooks?: Array<{ url?: unknown; command?: unknown }> }> } }).hooks?.SessionStart?.[0]?.hooks?.[0];
+    if (typeof h?.url === "string") return h.url;
+    return (typeof h?.command === "string" ? COMMAND_URL.exec(h.command)?.[1] : null) ?? null;
   } catch {
-    return false;
+    return null;
   }
+}
+/** Whether a --settings value is exactly Commander's hooks setting (either form) for one of its hooks addresses. */
+export function isOwnHooksSettings(value: string): boolean {
+  const url = hooksUrlOf(value);
+  return url !== null && HOOKS_URL.test(url) && (nativeHooksSettings(url) === value || httpHooksSettings(url) === value);
 }
 /** The 0600 file in the account folder that holds a session's hook token (read by the start line). */
 /*
