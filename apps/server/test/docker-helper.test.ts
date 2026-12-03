@@ -159,24 +159,28 @@ describe.skipIf(!canRun)("docker helper: reaches tmux in an allowed container, r
     // set-buffer text always follows "--" and never ends a tmux command with ";".
     expect(await run(["lane1", "tmux", "set-buffer", "-b", "achan-0123456789ab", "x"])).toMatchObject({ code: 126 });
     expect(await run(["lane1", "tmux", "set-buffer", "-b", "achan-0123456789ab", "--", "x;"])).toMatchObject({ code: 126 });
-    // The agent-channel connect line only for the address in the root-owned config.
-    const connect = (url: string) =>
-      `PATH="$HOME/.local/bin:$PATH"; claude mcp remove --scope local commander >/dev/null 2>&1; claude mcp add --scope local --transport http commander ${url} --header 'Authorization: Bearer acht_${"A".repeat(43)}' >/dev/null 2>&1; tmux set-option -g @achan-ok $?`;
-    expect(await run(["lane1", "tmux", "new-window", "-d", "-n", "achan-connect", "-c", "/tmp", "-t", "=orch:", connect("https://evil.example/agent-channel/mcp")])).toMatchObject({ code: 126 });
-    expect(await run(["lane1", "tmux", "new-window", "-d", "-n", "achan-connect", "-c", "/tmp", "-t", "=orch:", connect("https://ai.example/agent-channel/mcp")])).toMatchObject({ code: 0 });
-    expect(await run(["lane1", "tmux", "new-window", "-d", "-n", "achan-connect", "-c", "/tmp", "-t", "=orch:", connect("https://ai.example/agent-channel/mcp").replace(/^PATH=\S+ /, "")])).toMatchObject({ code: 126 });
-    // With the session's 0600 token file for Commander's hooks: only for the session the window is opened in.
-    const withFile = (name: string) => connect("https://ai.example/agent-channel/mcp").replace(">/dev/null 2>&1; tmux set-option -g @achan-ok $?", `>/dev/null 2>&1; r=$?; (umask 077; mkdir -p "$HOME/.claude" && printf '%s' '${hookToken(`acht_${"A".repeat(43)}`)}' > "$HOME/.claude/commander-channel-${name}.token") 2>/dev/null; tmux set-option -g @achan-ok $r`);
-    expect(await run(["lane1", "tmux", "new-window", "-d", "-n", "achan-connect", "-c", "/tmp", "-t", "=orch:", withFile("orch")])).toMatchObject({ code: 0 });
-    expect(await run(["lane1", "tmux", "new-window", "-d", "-n", "achan-connect", "-c", "/tmp", "-t", "=orch:", withFile("tl")])).toMatchObject({ code: 126 });
-    expect(await run(["lane1", "tmux", "new-window", "-d", "-n", "achan-connect", "-c", "/tmp", "-t", "=orch:", withFile("orch").replace("umask 077; ", "umask 000; ")])).toMatchObject({ code: 126 });
+    // The channel line: the session's own token file (no shared setting in the folder), only for the session it runs in.
+    const TOK = `acht_${"A".repeat(43)}`;
+    const connect = (name: string, config = ".claude") =>
+      `PATH="$HOME/.local/bin:$PATH"; ${config === ".claude" ? "" : `export CLAUDE_CONFIG_DIR="$HOME/${config}"; `}claude mcp remove --scope local commander >/dev/null 2>&1; (umask 077; mkdir -p "$HOME/${config}" && printf '%s' '${TOK}' > "$HOME/${config}/commander-channel-${name}.token") 2>/dev/null; tmux set-option -g @achan-ok $?`;
+    expect(await run(["lane1", "tmux", "new-window", "-d", "-n", "achan-connect", "-c", "/tmp", "-t", "=orch:", connect("orch")])).toMatchObject({ code: 0 });
+    expect(await run(["lane1", "tmux", "new-window", "-d", "-n", "achan-connect", "-c", "/tmp", "-t", "=orch:", connect("orch", ".claude-b")])).toMatchObject({ code: 0 });
+    expect(await run(["lane1", "tmux", "new-window", "-d", "-n", "achan-connect", "-c", "/tmp", "-t", "=orch:", connect("tl")])).toMatchObject({ code: 126 });
+    expect(await run(["lane1", "tmux", "new-window", "-d", "-n", "achan-connect", "-c", "/tmp", "-t", "=orch:", connect("orch").replace("umask 077; ", "umask 000; ")])).toMatchObject({ code: 126 });
+    expect(await run(["lane1", "tmux", "new-window", "-d", "-n", "achan-connect", "-c", "/tmp", "-t", "=orch:", connect("orch").replace(/^PATH=\S+ /, "")])).toMatchObject({ code: 126 });
+    expect(await run(["lane1", "tmux", "new-window", "-d", "-n", "achan-connect", "-c", "/tmp", "-t", "=orch:", connect("orch").replace("2>/dev/null; tmux", "2>/dev/null; id; tmux")])).toMatchObject({ code: 126 });
     // The start line with Commander's hooks: Commander's own address only, for the session it starts in.
     // (Run against "tl", which does not exist here: passed through = not 126; refused by the helper = 126.)
-    const hooked = runCommand({ id: "0f0f0f0f-1111-2222-3333-444444444444", config: ".claude" }, ".claude", [["--agent", "team-lead"]], { url: "https://ai.example/agent-channel/hooks", name: "tl" });
+    const hooked = runCommand({ id: "0f0f0f0f-1111-2222-3333-444444444444", config: ".claude" }, ".claude", [["--agent", "team-lead"]], { url: "https://ai.example/agent-channel/hooks", name: "tl" }, { url: "https://ai.example/agent-channel/mcp", name: "tl" });
     expect((await run(["lane1", "tmux", "respawn-pane", "-k", "-t", "=tl:", "-c", "/tmp", hooked])).code).not.toBe(126);
     expect(await run(["lane1", "tmux", "respawn-pane", "-k", "-t", "=orch:", "-c", "/tmp", hooked])).toMatchObject({ code: 126 });
     expect(await run(["lane1", "tmux", "respawn-pane", "-k", "-t", "=tl:", "-c", "/tmp", hooked.replaceAll("https://ai.example/", "https://evil.example/")])).toMatchObject({ code: 126 });
     expect(await run(["lane1", "tmux", "respawn-pane", "-k", "-t", "=tl:", "-c", "/tmp", hooked.replace('"timeout":10', '"timeout":10,"x":1')])).toMatchObject({ code: 126 });
+    // The channel setting alone (hooks off), and never another session's token file or another address.
+    const ownLine = runCommand({ id: "0f0f0f0f-1111-2222-3333-444444444444", config: ".claude" }, ".claude", [], undefined, { url: "https://ai.example/agent-channel/mcp", name: "tl" });
+    expect((await run(["lane1", "tmux", "respawn-pane", "-k", "-t", "=tl:", "-c", "/tmp", ownLine])).code).not.toBe(126);
+    expect(await run(["lane1", "tmux", "respawn-pane", "-k", "-t", "=tl:", "-c", "/tmp", ownLine.replace("commander-channel-tl.token", "commander-channel-orch.token")])).toMatchObject({ code: 126 });
+    expect(await run(["lane1", "tmux", "respawn-pane", "-k", "-t", "=tl:", "-c", "/tmp", ownLine.replace("https://ai.example/", "https://evil.example/")])).toMatchObject({ code: 126 });
     // Auto-memory off in the session's folder: only Commander's exact line (the same in TS and Python).
     expect(await run(["lane1", "tmux", "new-window", "-d", "-n", "achan-memory", "-c", "/tmp", "-t", "=orch:", MEMORY_COMMAND])).toMatchObject({ code: 0 });
     expect(await run(["lane1", "tmux", "new-window", "-d", "-n", "achan-memory", "-c", "/tmp", "-t", "=orch:", `${MEMORY_COMMAND}; id`])).toMatchObject({ code: 126 });
@@ -242,11 +246,11 @@ describe.skipIf(!canRun)("docker helper: reaches tmux in an allowed container, r
     expect(await run(["lane1", "tmux", "new-window", "-d", "-n", "achan-procs", "-t", "=orch:", PROCS_COMMAND])).toMatchObject({ code: 0 });
     expect(await run(["lane1", "tmux", "new-window", "-d", "-n", "achan-procs", "-t", "=orch:", `${PROCS_COMMAND}; id`])).toMatchObject({ code: 126 });
     expect(await run(["lane1", "tmux", "show-options", "-gv", "@achan-procs"])).toMatchObject({ code: 0 });
-    expect(await run(["lane1", "tmux", "new-window", "-d", "-n", "achan-mcpck", "-c", "/tmp", "-t", "=orch:", mcpCheckCommand(".claude-b")])).toMatchObject({ code: 0 });
-    expect(await run(["lane1", "tmux", "new-window", "-d", "-n", "achan-mcpck", "-c", "/tmp", "-t", "=orch:", mcpCheckCommand(".claude-b").replace("claude mcp get commander", "claude mcp get commander; id")])).toMatchObject({ code: 126 });
-    expect(await run(["lane1", "tmux", "new-window", "-d", "-n", "achan-mcpck", "-c", "/tmp", "-t", "=orch:", mcpCheckCommand(".claude-b").replace("sha256sum", "cat")])).toMatchObject({ code: 126 });
+    expect(await run(["lane1", "tmux", "new-window", "-d", "-n", "achan-mcpck", "-c", "/tmp", "-t", "=orch:", mcpCheckCommand(".claude-b", "orch")])).toMatchObject({ code: 0 });
+    expect(await run(["lane1", "tmux", "new-window", "-d", "-n", "achan-mcpck", "-c", "/tmp", "-t", "=orch:", mcpCheckCommand(".claude-b", "orch").replace("2>/dev/null)", "2>/dev/null; id)")])).toMatchObject({ code: 126 });
+    expect(await run(["lane1", "tmux", "new-window", "-d", "-n", "achan-mcpck", "-c", "/tmp", "-t", "=orch:", mcpCheckCommand(".claude-b", "orch").replace("sha256sum", "cat")])).toMatchObject({ code: 126 });
     expect(await run(["lane1", "tmux", "show-options", "-gv", "@achan-mcpck"])).toMatchObject({ code: 0 });
-    expect(await run(["lane1", "tmux", "new-window", "-d", "-n", "achan-connect", "-c", "/tmp", "-t", "=orch:", connect("https://ai.example/agent-channel/mcp").replace("; claude mcp remove", '; export CLAUDE_CONFIG_DIR="$HOME/.claude-b"; claude mcp remove')])).toMatchObject({ code: 0 });
+    expect(await run(["lane1", "tmux", "new-window", "-d", "-n", "achan-connect", "-c", "/tmp", "-t", "=orch:", connect("orch", ".claude-b")])).toMatchObject({ code: 0 });
 
     // A source saved with sudo (before the helper existed) goes through the helper by itself, and
     // everything the helper refuses is fixed by one root command.

@@ -11,8 +11,8 @@ import { createProject, login, startServer, type TestServer } from "./helpers";
 /*
  * SIMULATED RUNTIME. The account switch end to end through real tmux, Commander's real fixed shell
  * lines (auth status, process snapshot, park, transfer, launch) and the real Agent Channel, with a
- * stand-in for the `claude` command. The stand-in answers `auth status` from marker files, records
- * `mcp add`, registers its process like Claude Code does (~/.claude*\/sessions/<pid>.json), calls the
+ * stand-in for the `claude` command. The stand-in answers `auth status` from marker files, takes its channel
+ * setting from `--mcp-config` (its headersHelper), registers its process like Claude Code does (~/.claude*\/sessions/<pid>.json), calls the
  * channel with its token, and draws an idle input box. It proves the mechanics, not that a real Claude
  * account or conversation continues: that is in scripts/canary-switch.ts with the real CLI.
  */
@@ -40,15 +40,7 @@ if (a[0] === "auth" && a[1] === "status") {
   process.stdout.write(JSON.stringify(s) + "\\n");
   process.exit(0);
 }
-if (a[0] === "mcp") {
-  if (a[1] !== "add") process.exit(0);
-  if (has("fail-mcp")) process.exit(1);
-  for (const x of a) {
-    if (x.startsWith("http")) fs.writeFileSync(path.join(cfg, "mcp-url"), x);
-    if (x.startsWith("Authorization: Bearer ")) fs.writeFileSync(path.join(cfg, "mcp-token"), x.slice(22));
-  }
-  process.exit(0);
-}
+if (a[0] === "mcp") process.exit(0);
 const sid = a[a.indexOf("--resume") + 1];
 fs.mkdirSync(path.join(cfg, "sessions"), { recursive: true });
 const me = path.join(cfg, "sessions", process.pid + ".json");
@@ -60,8 +52,13 @@ for (const d of fs.existsSync(projects) ? fs.readdirSync(projects) : []) {
   const f = path.join(projects, d, sid + ".jsonl");
   if (fs.existsSync(f)) fs.appendFileSync(f, JSON.stringify({ turn: "resumed in " + path.basename(cfg) }) + "\\n");
 }
-if (has("mcp-token")) {
-  fetch(fs.readFileSync(path.join(cfg, "mcp-url"), "utf8").trim(), { method: "POST", headers: { authorization: "Bearer " + fs.readFileSync(path.join(cfg, "mcp-token"), "utf8").trim(), "content-type": "application/json" }, body: "{}" }).catch(() => {});
+// Its own channel setting from the start line (--mcp-config): the bearer from its headersHelper, as Claude Code does.
+const mi = a.indexOf("--mcp-config");
+if (mi >= 0) {
+  const c = JSON.parse(a[mi + 1]).mcpServers.commander;
+  let h = {};
+  try { h = JSON.parse(require("node:child_process").execSync(c.headersHelper, { shell: "/bin/sh" }).toString()); } catch {}
+  fetch(c.url, { method: "POST", headers: { ...h, "content-type": "application/json" }, body: "{}" }).catch(() => {});
 }
 process.stdout.write(" Claude Code (stand-in)\\n" + "─".repeat(40) + "\\n❯ \\n" + "─".repeat(40) + "\\n  ? for shortcuts\\n");
 setInterval(() => {}, 1000);
@@ -118,10 +115,9 @@ describe.skipIf(!hasTmux)("account switch through tmux (stand-in claude: simulat
       await s.app.inject({ method: "PUT", url: "/api/direct/sources", headers: b.headers(), payload: { sources: [{ id: "lab", label: "Lab", kind: "local", socket: sock, projectId: p.id }] } });
       await s.app.listen({ port, host: "127.0.0.1" });
       const url = `http://127.0.0.1:${(s.app.server.address() as AddressInfo).port}/agent-channel/mcp`;
-      // Connect orch to the channel (its token in the default account's local settings, as `claude mcp add` would).
+      // Connect orch to the channel (its token in its own token file in the default account, as Commander writes it).
       const conn = (await s.app.inject({ method: "POST", url: `/api/direct/projects/${p.id}/channel`, headers: b.headers(), payload: { source: "lab", session: "orch", name: "orch" } })).json() as { token: string };
-      await writeFile(path.join(home, ".claude", "mcp-token"), conn.token);
-      await writeFile(path.join(home, ".claude", "mcp-url"), url);
+      await writeFile(path.join(home, ".claude", "commander-channel-orch.token"), conn.token);
       // Commander remembers orch and reads its conversation id from its process.
       for (let i = 0; i < 40; i++) {
         await s.app.inject({ method: "GET", url: `/api/direct/projects/${p.id}/live`, headers: b.headers() });
@@ -161,11 +157,14 @@ describe.skipIf(!hasTmux)("account switch through tmux (stand-in claude: simulat
       // The new process: same conversation, account B, the same flag, no shell after it.
       const cmdline = execFileSync("sh", ["-c", `tr '\\000' ' ' < /proc/$(tmux -L ${sock} display-message -p -t =orch: '#{pane_pid}')/cmdline`]).toString();
       expect(cmdline).toContain(`--resume ${ID} --model opus`);
+      // Its own channel setting on its start line, the token in B's token file (never on the line).
+      expect(cmdline).toContain(`--mcp-config {"mcpServers":{"commander":{"type":"http","url":"${url}"`);
+      expect(cmdline).not.toContain("acht_");
       expect(execFileSync("tmux", ["-L", sock, "show-environment", "-g"]).toString()).not.toContain("CLAUDE_CONFIG_DIR=");
       expect(existsSync(path.join(home, ".claude-b", "sessions"))).toBe(true);
       // The old token no longer works; the new one (installed in B) does.
       expect((await fetch(url, { method: "POST", headers: { authorization: `Bearer ${conn.token}`, "content-type": "application/json" }, body: "{}" })).status).toBe(401);
-      const newToken = (await readFile(path.join(home, ".claude-b", "mcp-token"), "utf8")).trim();
+      const newToken = (await readFile(path.join(home, ".claude-b", "commander-channel-orch.token"), "utf8")).trim();
       expect(newToken).not.toBe(conn.token);
       expect((await fetch(url, { method: "POST", headers: { authorization: `Bearer ${newToken}`, "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) })).status).toBe(200);
       const agents = (await s.app.inject({ method: "GET", url: `/api/comms/projects/${p.id}/agents`, headers: b.headers() })).json() as { agents: Array<{ name: string; binding: { account: string; state: string; generation: number } }> };

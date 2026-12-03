@@ -821,6 +821,7 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
     // (rotated token, written to the session's 0600 token file) right before it starts with them.
     nativeHooks: {
       url: (source) => urlFor(source)?.replace(/\/mcp$/, "/hooks") ?? null,
+      member: (pid, source, name) => !!channel.byTarget(pid as ProjectIdT, source, name),
       prepare: async (pid, source, name, config, folder) => {
         const m = channel.byTarget(pid, source, name);
         const url = urlFor(source);

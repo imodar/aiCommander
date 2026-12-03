@@ -65,13 +65,14 @@ Tools a connected session gets (server name `commander`):
 - **Sessions Commander starts** are connected automatically. Each start passes
   `--mcp-config <file>` with a new token (the file is 0600 under `system/direct/mcp/`). The name
   other agents use is taken from the session title.
-- **Existing sessions** (`orch`, `tl`): in the Direct panel, press *Connect* on the session,
-  choose its name, and run the command shown once in that session's own folder, as the user that
-  runs it (inside its container for a container session). It uses Claude Code's local scope, so two
-  sessions of the same user keep their own tokens:
-  `claude mcp add --scope local --transport http commander <url> --header "Authorization: Bearer <token>"`.
-  Claude Code loads MCP servers at start, so the tools appear once that session restarts. Commander
-  never restarts it.
+- **Existing sessions** (`orch`, `tl`): connected by Commander (automatically, or *Connect* in the
+  Direct panel). Commander writes the session's token into its own 0600 file in its account folder
+  (`$HOME/<account folder>/commander-channel-<session>.token`) and removes any `commander` setting from
+  the folder's shared local scope. Each start of the session by Commander passes its own channel setting:
+  `--mcp-config` with the `commander` server, whose `headersHelper` reads the bearer from that file (no
+  token on the command line or in the environment). So a session started by hand in the same folder or
+  worktree, under the same account, never takes another session's identity: it has no `commander`
+  server at all. The tools appear at the session's next start from Commander.
 - **Which URL**: the panel offers Commander's own address (for sessions on the same machine) and
   each public origin in `AICOMMANDER_ALLOWED_ORIGINS` (for example
   `https://ai.modar.cc/agent-channel/mcp`). A container usually cannot reach the host's
@@ -216,9 +217,10 @@ searched under the other users.
 
 **Automatic agent channel.** A Claude Code session found that way (recognised by its process name or
 its screen) is connected in the background: Commander opens a hidden tmux window in that session's
-own tmux server, which runs `claude mcp add --scope local` in the session's folder as the session's
-own user, then closes. Nothing is typed into the session; its tools load at its next start. Sessions
-that share a folder share local scope, so only one of them (orch first) is connected there.
+own tmux server, which writes the session's token file in its account folder and removes the folder's
+shared `commander` setting, as the session's own user, then closes. Nothing is typed into the session;
+its tools load at its next start from Commander, with its own `--mcp-config`. Sessions that share a folder
+each keep their own identity.
 `AICOMMANDER_DIRECT_AUTOCONNECT=0` turns this off. Docker sessions need a public https origin in
 `AICOMMANDER_ALLOWED_ORIGINS`. The connect (and the auto-memory move below) runs in Commander's
 observer loop (every `AICOMMANDER_OBSERVE_SECONDS`, not while AI actions are paused) or when the owner

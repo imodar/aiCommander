@@ -8,7 +8,7 @@ import { Dispatcher } from "../src/comms/dispatcher";
 import { type AgentIdentity, AgentRegistry } from "../src/comms/identity";
 import { CommsJournal } from "../src/comms/journal";
 import { SwitchEngine, type SwitchRuntime } from "../src/direct/switch";
-import { httpHooksSettings, type LaunchFlag, nativeHooksSettings, parseLaunchArgv, runCommand } from "../src/direct/tmux";
+import { channelMcpConfig, envHooksSettings, httpHooksSettings, type LaunchFlag, nativeHooksSettings, parseLaunchArgv, runCommand } from "../src/direct/tmux";
 
 /*
  * The switch operation against a simulated runtime (no tmux, no Claude Code): every step's evidence
@@ -448,13 +448,20 @@ describe("launch settings carried over by a switch", () => {
     expect(parseLaunchArgv(["claude", "--append-system-prompt", "secret text", "--settings={\"k\":\"v\"}"])).toEqual({ unknown: ["--append-system-prompt", "--settings"] });
     // A session Commander started with its hooks: its own --settings is not carried (the start adds it again when the
     // hooks are on); a changed or foreign one is still refused.
-    const own = nativeHooksSettings("https://ai.example/agent-channel/hooks");
+    const own = nativeHooksSettings("https://ai.example/agent-channel/hooks", ".claude-second", "tl");
+    const mine = channelMcpConfig("https://ai.example/agent-channel/mcp", ".claude-second", "tl");
     expect(parseLaunchArgv(["claude", "--resume", "0f0f0f0f-1111-2222-3333-444444444444", "--agent", "team-lead", "--settings", own])).toEqual({ flags: [["--agent", "team-lead"]] });
     expect(parseLaunchArgv(["claude", "--agent", "team-lead", `--settings=${own}`])).toEqual({ flags: [["--agent", "team-lead"]] });
     expect(parseLaunchArgv(["claude", "--settings", own.replace('"timeout":10', '"timeout":10,"x":1')])).toEqual({ unknown: ["--settings"] });
     // A session started with the earlier http form is still restartable; the new form is a command hook outside the sandbox.
     expect(parseLaunchArgv(["claude", "--agent", "team-lead", "--settings", httpHooksSettings("https://ai.example/agent-channel/hooks")])).toEqual({ flags: [["--agent", "team-lead"]] });
-    expect(JSON.parse(own).hooks.Stop[0].hooks[0]).toEqual({ type: "command", command: 'curl -sf --noproxy "*" --max-time 9 -X POST -H "content-type: application/json" -H "Authorization: Bearer $COMMANDER_CHANNEL_TOKEN" --data-binary @- https://ai.example/agent-channel/hooks || exit 1', timeout: 10 });
+    expect(JSON.parse(own).hooks.Stop[0].hooks[0]).toEqual({ type: "command", command: 'curl -sf --noproxy "*" --max-time 9 -X POST -H "content-type: application/json" -H "Authorization: Bearer $(cat "$HOME/.claude-second/commander-channel-tl.token" 2>/dev/null)" --data-binary @- https://ai.example/agent-channel/hooks || exit 1', timeout: 10 });
+    expect(parseLaunchArgv(["claude", "--settings", envHooksSettings("https://ai.example/agent-channel/hooks")])).toEqual({ flags: [] });
+    // The session's own channel setting: not carried either (the start adds it again); another one is unknown.
+    expect(JSON.parse(mine)).toEqual({ mcpServers: { commander: { type: "http", url: "https://ai.example/agent-channel/mcp", headersHelper: 'printf "{\\"Authorization\\":\\"Bearer %s\\"}" "$(cat "$HOME/.claude-second/commander-channel-tl.token" 2>/dev/null)"' } } });
+    expect(parseLaunchArgv(["claude", "--agent", "team-lead", "--mcp-config", mine, "--settings", own])).toEqual({ flags: [["--agent", "team-lead"]] });
+    expect(parseLaunchArgv(["claude", "--mcp-config", mine.replace("/mcp\"", "/x\"")])).toEqual({ unknown: ["--mcp-config"] });
+    expect(parseLaunchArgv(["claude", "--mcp-config", '{"mcpServers":{}}'])).toEqual({ unknown: ["--mcp-config"] });
     expect(parseLaunchArgv(["claude", "--settings", own.replace(" || exit 1", "; id || exit 1")])).toEqual({ unknown: ["--settings"] });
     expect(parseLaunchArgv(["claude", "--settings", own.replaceAll("https://ai.example/", "https://evil.example/").replace("agent-channel/hooks", "x")])).toEqual({ unknown: ["--settings"] });
     const line = runCommand({ id: ID, config: ".claude-second" }, ".claude", [["--agent", "team-lead"], ["--name", "team lead"]]);

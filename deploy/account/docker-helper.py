@@ -65,17 +65,15 @@ def hook_token(token):
     return "achk_" + base64.urlsafe_b64encode(mac).decode().rstrip("=")
 
 
-def connect_command(url, token, config=".claude", name=None):
-    """The one shell line Commander may run in a session's container: connect it to the agent channel
-    (in the session's account folder, where local scope is kept); with name, also the session's 0600 token
-    file for Commander's lifecycle hooks (the hook token, not the channel token). Exactly installChannel in apps/server/src/direct/service.ts."""
-    tail = (" tmux set-option -g @achan-ok $?" if name is None else
-            " r=$?; (umask 077; mkdir -p \"$HOME/%s\" && printf '%%s' '%s' > \"%s\") 2>/dev/null; tmux set-option -g @achan-ok $r" % (config, hook_token(token), token_file_path(config, name)))
+def connect_command(token, config, name):
+    """The one shell line Commander may run in a session's container for its Agent Channel: remove any shared
+    "commander" setting from the folder's local scope, and write the session's own 0600 token file in its account
+    folder (read by its --mcp-config and its hooks). Exactly installChannel in apps/server/src/direct/service.ts."""
     return (
         'PATH="$HOME/.local/bin:$PATH"; '  # docker exec has docker's default PATH; the native installer puts claude in ~/.local/bin
         + ("" if config == ".claude" else 'export CLAUDE_CONFIG_DIR="$HOME/%s"; ' % config)
         + "claude mcp remove --scope local commander >/dev/null 2>&1; "
-        "claude mcp add --scope local --transport http commander %s --header 'Authorization: Bearer %s' >/dev/null 2>&1;%s" % (url, token, tail)
+        + "(umask 077; mkdir -p \"$HOME/%s\" && printf '%%s' '%s' > \"%s\") 2>/dev/null; tmux set-option -g @achan-ok $?" % (config, token, token_file_path(config, name))
     )
 
 
@@ -85,8 +83,8 @@ def token_file_path(config, name):
 
 
 CONNECT = re.compile(
-    r"^PATH=\"\$HOME/\.local/bin:\$PATH\"; (?:export CLAUDE_CONFIG_DIR=\"\$HOME/(\.claude[A-Za-z0-9._-]{0,40})\"; )?claude mcp remove --scope local commander >/dev/null 2>&1; claude mcp add --scope local --transport http commander (%s) --header 'Authorization: Bearer (%s)' >/dev/null 2>&1;(?: tmux set-option -g @achan-ok \$\?| r=\$\?; \(umask 077; mkdir -p \"\$HOME/[^\"]*\" && printf '%%s' '[^']*' > \"\$HOME/[^\"]*/commander-channel-([A-Za-z0-9][A-Za-z0-9._-]{0,63})\.token\"\) 2>/dev/null; tmux set-option -g @achan-ok \$r)$"
-    % (CHANNEL_URL, CHANNEL_TOKEN)
+    r"^PATH=\"\$HOME/\.local/bin:\$PATH\"; (?:export CLAUDE_CONFIG_DIR=\"\$HOME/(\.claude[A-Za-z0-9._-]{0,40})\"; )?claude mcp remove --scope local commander >/dev/null 2>&1; \(umask 077; mkdir -p \"\$HOME/[^\"]*\" && printf '%%s' '(%s)' > \"\$HOME/[^\"]*/commander-channel-([A-Za-z0-9][A-Za-z0-9._-]{0,63})\.token\"\) 2>/dev/null; tmux set-option -g @achan-ok \$\?$"
+    % CHANNEL_TOKEN
 )
 # Turns Claude Code's own auto-memory off in the session's folder (.claude/settings.local.json), so the
 # project memory lives in Commander. Exactly MEMORY_COMMAND in apps/server/src/direct/service.ts.
@@ -155,27 +153,38 @@ HOOK_TOKEN_ENV = "COMMANDER_CHANNEL_TOKEN"
 NATIVE_HOOK_EVENTS = ["SessionStart", "SessionEnd", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop", "Notification", "SubagentStart", "SubagentStop", "PermissionRequest"]
 
 
-def native_hooks_settings(url):
+def bearer_from(path):
+    return '$(cat "%s" 2>/dev/null)' % path
+
+
+def channel_mcp_config(url, config, name):
+    """Exactly channelMcpConfig in apps/server/src/direct/tmux.ts: the session's own "commander" server, its
+    bearer read from its token file by Claude Code's headersHelper (no secret on the line)."""
+    helper = 'printf "{\\"Authorization\\":\\"Bearer %s\\"}" "' + bearer_from(token_file_path(config, name)) + '"'
+    return json.dumps({"mcpServers": {"commander": {"type": "http", "url": url, "headersHelper": helper}}}, separators=(",", ":"))
+
+
+def native_hooks_settings(url, config, name):
     """Exactly nativeHooksSettings in apps/server/src/direct/tmux.ts: a command hook (outside Claude Code's sandbox)
-    posting the event to Commander; no secret (the header names an env var)."""
-    command = 'curl -sf --noproxy "*" --max-time 9 -X POST -H "content-type: application/json" -H "Authorization: Bearer $%s" --data-binary @- %s || exit 1' % (HOOK_TOKEN_ENV, url)
+    posting the event to Commander, the bearer read from the session's token file; no secret."""
+    command = 'curl -sf --noproxy "*" --max-time 9 -X POST -H "content-type: application/json" -H "Authorization: Bearer ' + bearer_from(token_file_path(config, name)) + '" --data-binary @- ' + url + " || exit 1"
     hook = {"type": "command", "command": command, "timeout": 10}
     return json.dumps({"hooks": {e: [{"matcher": "*", "hooks": [hook]} if e in ("PreToolUse", "PostToolUse") else {"hooks": [hook]}] for e in NATIVE_HOOK_EVENTS}}, separators=(",", ":"))
 
 
-def run_command(resume_id=None, config=".claude", mode="new", flags=(), hooks=None):
+def run_command(resume_id=None, config=".claude", mode="new", flags=(), hooks=None, channel=None):
     """Claude Code continuing a conversation under one account folder, with the approved flags; exec, so no
-    shell is left when it exits; hooks=(url, name): Commander's lifecycle hooks, the token read from the
-    session's 0600 file into the environment. Exactly runCommand in apps/server/src/direct/tmux.ts."""
+    shell is left when it exits; channel=(url, name): the session's own Agent Channel setting; hooks=(url, name):
+    Commander's lifecycle hooks. Exactly runCommand in apps/server/src/direct/tmux.ts."""
     claude = "claude --resume %s" % resume_id if resume_id else ("claude --continue" if mode == "continue" else "claude")
     extra = "".join(" %s" % f[0] if len(f) == 1 else " %s '%s'" % (f[0], f[1]) for f in flags)
-    token = "" if hooks is None else 'export %s="$(cat "%s" 2>/dev/null)"; ' % (HOOK_TOKEN_ENV, token_file_path(config, hooks[1]))
-    settings = "" if hooks is None else " --settings '%s'" % native_hooks_settings(hooks[0])
-    return 'PATH="$HOME/.local/bin:$PATH"; %sexec %s %s%s%s' % (token, account_env(config), claude, extra, settings)
+    mcp = "" if channel is None else " --mcp-config '%s'" % channel_mcp_config(channel[0], config, channel[1])
+    settings = "" if hooks is None else " --settings '%s'" % native_hooks_settings(hooks[0], config, hooks[1])
+    return 'PATH="$HOME/.local/bin:$PATH"; exec %s %s%s%s%s' % (account_env(config), claude, extra, mcp, settings)
 
 
 RUN = re.compile(
-    r'^PATH="\$HOME/\.local/bin:\$PATH"; (?:export COMMANDER_CHANNEL_TOKEN="\$\(cat "\$HOME/[^"]*/commander-channel-([A-Za-z0-9][A-Za-z0-9._-]{0,63})\.token" 2>/dev/null\)"; )?exec env (?:-u [A-Z_]+ )+(?:-u CLAUDE_CONFIG_DIR|CLAUDE_CONFIG_DIR="\$HOME/(%(c)s)") claude(?: --resume (%(i)s)| (--continue))?((?: --[A-Za-z-]+(?: \'[^\']*\')?)*)$'
+    r'^PATH="\$HOME/\.local/bin:\$PATH"; exec env (?:-u [A-Z_]+ )+(?:-u CLAUDE_CONFIG_DIR|CLAUDE_CONFIG_DIR="\$HOME/(%(c)s)") claude(?: --resume (%(i)s)| (--continue))?((?: --[A-Za-z-]+(?: \'[^\']*\')?)*)$'
     % {"c": CONFIG_SUFFIX, "i": NATIVE_ID}
 )
 FLAG = re.compile(r" (--[A-Za-z-]+)(?: '([^']*)')?")
@@ -183,37 +192,48 @@ FLAG = re.compile(r" (--[A-Za-z-]+)(?: '([^']*)')?")
 
 HOOK_COMMAND_URL = re.compile(r" (https://[A-Za-z0-9.-]+(?::[0-9]{1,5})?/agent-channel/hooks) \|\| exit 1$")
 SETTINGS_TAIL = re.compile(r"^(.*) --settings '(\{[^']*\})'$")
+MCP_TAIL = re.compile(r"^(.*) --mcp-config '(\{[^']*\})'$")
 
 
 def run_ok(cmd, signin=None, channels=frozenset(), name=None):
     """Only the exact start line Commander builds for a native session, rebuilt from its parsed parts.
-    signin: the account folder a sign-in session may use (no conversation, no flags). With Commander's
+    signin: the account folder a sign-in session may use (no conversation, no flags). Its channel setting and
     hooks: only for the session the line starts in (name), and only to Commander's own channel address."""
-    hooks = None
-    t = SETTINGS_TAIL.match(cmd)
+    hooks = channel = None
+    head = cmd
+    t = SETTINGS_TAIL.match(head)
     if t:
         try:
             m = HOOK_COMMAND_URL.search(json.loads(t.group(2))["hooks"]["Stop"][0]["hooks"][0]["command"])
             url = m.group(1) if m else None
         except Exception:
             return False
-        if not isinstance(url, str) or not url.endswith("/agent-channel/hooks") or url[: -len("/hooks")] + "/mcp" not in channels:
+        if not isinstance(url, str) or url[: -len("/hooks")] + "/mcp" not in channels or not name:
             return False
         hooks = (url, name)
-    m = RUN.match(t.group(1) if t else cmd)
+        head = t.group(1)
+    c = MCP_TAIL.match(head)
+    if c:
+        try:
+            url = json.loads(c.group(2))["mcpServers"]["commander"]["url"]
+        except Exception:
+            return False
+        if not isinstance(url, str) or url not in channels or not name:
+            return False
+        channel = (url, name)
+        head = c.group(1)
+    m = RUN.match(head)
     if not m:
         return False
-    hook_name, config, resume_id, cont, rest = m.groups()
-    if (hooks is None) != (hook_name is None) or (hook_name is not None and hook_name != name):
-        return False
+    config, resume_id, cont, rest = m.groups()
     config = config or ".claude"
     # findall gives "" for a flag without a value; no allowed flag takes an empty value.
     flags = [(f,) if v == "" else (f, v) for f, v in FLAG.findall(rest or "")]
     if not valid_flags(flags):
         return False
     if signin is not None:
-        return config == signin and not resume_id and not cont and not flags and cmd == run_command(config=config, mode="signin")
-    return cmd == run_command(resume_id, config, "continue" if cont else "new", flags, hooks)
+        return config == signin and not resume_id and not cont and not flags and hooks is None and channel is None and cmd == run_command(config=config, mode="signin")
+    return cmd == run_command(resume_id, config, "continue" if cont else "new", flags, hooks, channel)
 
 
 PARK_COMMAND = "exec sleep 86400"
@@ -259,20 +279,18 @@ def alive_command(pid):
 MCPCK_BUFFER = "achan-00000000a0c4"
 
 
-def mcp_check_command(config):
-    """The Agent Channel setting of one account folder: its token's SHA-256 (never the token) and Claude Code's
-    own health check of "commander". Exactly mcpCheckCommand in apps/server/src/direct/tmux.ts."""
-    env = account_env(config)
+def mcp_check_command(config, name):
+    """The Agent Channel setting of one session under one account folder: the SHA-256 of its token file's token
+    (never the token). Exactly mcpCheckCommand in apps/server/src/direct/tmux.ts."""
     return "; ".join([
-        'PATH="$HOME/.local/bin:$PATH"; o=$(mktemp) || exit 1; echo mcpcheck > "$o"',
-        "k=$(%s claude mcp get commander 2>/dev/null | sed -n 's/.*Authorization: Bearer \\(acht_[A-Za-z0-9_-]\\{43\\}\\).*/\\1/p' | head -n 1)" % env,
-        """[ -n "$k" ] && printf '%s' "$k" | sha256sum | cut -c1-64 | sed 's/^/token /' >> "$o"; k=""",
-        "%s claude mcp list 2>/dev/null | grep '^commander: ' | head -n 1 | cut -c1-300 >> \"$o\"" % env,
+        'o=$(mktemp) || exit 1; echo mcpcheck > "$o"',
+        'k=$(cat "%s" 2>/dev/null)' % token_file_path(config, name),
+        """case "$k" in acht_*) printf '%s' "$k" | sha256sum | cut -c1-64 | sed 's/^/token /' >> "$o";; esac; k=""",
         'tmux load-buffer -b %s "$o"; r=$?; rm -f "$o"; tmux set-option -g @achan-mcpck $r' % MCPCK_BUFFER,
     ])
 
 
-MCPCK_LINE = re.compile(r'^PATH="\$HOME/\.local/bin:\$PATH"; o=\$\(mktemp\) \|\| exit 1; echo mcpcheck > "\$o"; k=\$\(env (?:-u [A-Z_]+ )+(?:-u CLAUDE_CONFIG_DIR|CLAUDE_CONFIG_DIR="\$HOME/(%s)") claude mcp get commander' % CONFIG_SUFFIX)
+MCPCK_LINE = re.compile(r'^o=\$\(mktemp\) \|\| exit 1; echo mcpcheck > "\$o"; k=\$\(cat "\$HOME/(%s)/commander-channel-([A-Za-z0-9][A-Za-z0-9._-]{0,63})\.token" 2>/dev/null\)' % CONFIG_SUFFIX)
 
 
 PROCS_BUFFER = "achan-00000000a0c0"
@@ -397,7 +415,7 @@ def tmux_command(args, channels=frozenset()):
     elif cmd == "new-window" and rest[:3] == ["-d", "-n", "achan-mcpck"]:
         # The Agent Channel setting of one account folder, in the session's folder: only this fixed line.
         m = MCPCK_LINE.match(rest[7]) if len(rest) == 8 else None
-        ok = bool(m) and rest[3] == "-c" and bool(WORKDIR.match(rest[4])) and rest[5] == "-t" and target(rest[6], True) and rest[7] == mcp_check_command(m.group(1) or ".claude")
+        ok = bool(m) and rest[3] == "-c" and bool(WORKDIR.match(rest[4])) and rest[5] == "-t" and target(rest[6], True) and rest[7] == mcp_check_command(m.group(1), m.group(2))
     elif cmd == "new-window" and rest[:3] == ["-d", "-n", "achan-procs"]:
         # Which Claude Code processes run under which account folder: only this exact, fixed line.
         ok = len(rest) == 6 and rest[3] == "-t" and target(rest[4], True) and rest[5] == PROCS_COMMAND
@@ -405,18 +423,17 @@ def tmux_command(args, channels=frozenset()):
         # Which Claude accounts are signed in there: only this exact, fixed line.
         ok = len(rest) == 6 and rest[3] == "-t" and target(rest[4], True) and rest[5] == ACCOUNTS_COMMAND
     elif cmd == "new-window":
-        # Connect the session's Claude Code to the agent channel (local scope, in the session's own
-        # folder): only this exact line, rebuilt from the validated URL and token, never free text.
+        # The session's Agent Channel token file (and no shared setting in its folder): only this exact line,
+        # rebuilt from the validated token, account folder and session, never free text.
         m = CONNECT.match(rest[7]) if len(rest) == 8 else None
         ok = (
             bool(m)
             and rest[:3] == ["-d", "-n", "achan-connect"]
             and rest[3] == "-c" and bool(WORKDIR.match(rest[4]))
             and rest[5] == "-t" and target(rest[6], True)
-            and m.group(2) in channels  # only Commander's own address, from the root-owned config
             # rebuilt exactly; a token file only for the very session the window is opened in
-            and rest[7] == connect_command(m.group(2), m.group(3), m.group(1) or ".claude", m.group(4))
-            and (m.group(4) is None or rest[6] == "=%s:" % m.group(4))
+            and rest[7] == connect_command(m.group(2), m.group(1) or ".claude", m.group(3))
+            and rest[6] == "=%s:" % m.group(3)
         )
     elif cmd == "show-options" and rest[:2] == ["-v", "-t"]:
         ok = len(rest) == 4 and target(rest[2], True) and rest[3] in ("@achan-sid", "@achan-snap")

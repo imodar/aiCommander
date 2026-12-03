@@ -291,7 +291,8 @@ describe.skipIf(!hasTmux)("project screen: live sessions and automatic channel c
         expect(v.sessions.find((x: { name: string }) => x.name === "orch").channel).toMatchObject({ state: "connected", name: "orch" });
         const calls = await import("node:fs/promises").then((f) => f.readFile(path.join(dir, "calls.txt"), "utf8"));
         expect(calls).toContain(`${work}|mcp remove --scope local commander`);
-        expect(calls).toMatch(new RegExp(`${work}\\|mcp add --scope local --transport http commander http://127\\.0\\.0\\.1:\\d+/agent-channel/mcp --header Authorization: Bearer acht_`));
+        // No shared setting in the folder: the session gets its own channel setting when Commander starts it.
+        expect(calls).not.toContain("mcp add");
         // Nothing was typed into the session itself.
         expect(execFileSync("tmux", ["-L", sock, "capture-pane", "-p", "-t", "=orch:"]).toString()).not.toContain("mcp add");
         // Then its folder stops using Claude Code's own auto-memory: the project memory is in Commander.
