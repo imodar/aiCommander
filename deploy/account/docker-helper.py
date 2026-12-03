@@ -156,8 +156,10 @@ NATIVE_HOOK_EVENTS = ["SessionStart", "SessionEnd", "UserPromptSubmit", "PreTool
 
 
 def native_hooks_settings(url):
-    """Exactly nativeHooksSettings in apps/server/src/direct/tmux.ts (no secret: the header names an env var)."""
-    hook = {"type": "http", "url": url, "headers": {"Authorization": "Bearer $" + HOOK_TOKEN_ENV}, "allowedEnvVars": [HOOK_TOKEN_ENV], "timeout": 10}
+    """Exactly nativeHooksSettings in apps/server/src/direct/tmux.ts: a command hook (outside Claude Code's sandbox)
+    posting the event to Commander; no secret (the header names an env var)."""
+    command = 'curl -sf --noproxy "*" --max-time 9 -X POST -H "content-type: application/json" -H "Authorization: Bearer $%s" --data-binary @- %s || exit 1' % (HOOK_TOKEN_ENV, url)
+    hook = {"type": "command", "command": command, "timeout": 10}
     return json.dumps({"hooks": {e: [{"matcher": "*", "hooks": [hook]} if e in ("PreToolUse", "PostToolUse") else {"hooks": [hook]}] for e in NATIVE_HOOK_EVENTS}}, separators=(",", ":"))
 
 
@@ -179,6 +181,7 @@ RUN = re.compile(
 FLAG = re.compile(r" (--[A-Za-z-]+)(?: '([^']*)')?")
 
 
+HOOK_COMMAND_URL = re.compile(r" (https://[A-Za-z0-9.-]+(?::[0-9]{1,5})?/agent-channel/hooks) \|\| exit 1$")
 SETTINGS_TAIL = re.compile(r"^(.*) --settings '(\{[^']*\})'$")
 
 
@@ -190,7 +193,8 @@ def run_ok(cmd, signin=None, channels=frozenset(), name=None):
     t = SETTINGS_TAIL.match(cmd)
     if t:
         try:
-            url = json.loads(t.group(2))["hooks"]["Stop"][0]["hooks"][0]["url"]
+            m = HOOK_COMMAND_URL.search(json.loads(t.group(2))["hooks"]["Stop"][0]["hooks"][0]["command"])
+            url = m.group(1) if m else None
         except Exception:
             return False
         if not isinstance(url, str) or not url.endswith("/agent-channel/hooks") or url[: -len("/hooks")] + "/mcp" not in channels:
