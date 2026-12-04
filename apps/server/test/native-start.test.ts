@@ -104,7 +104,7 @@ describe.skipIf(!hasTmux)("native sessions: start and restart from the project s
       const before = pane(lab, "orch");
       const refused = await s.app.inject({ method: "POST", url: `/api/direct/projects/${p.id}/native/start`, headers: b.headers(), payload: { source: "lab", session: "orch" } });
       expect(refused.statusCode).toBe(409);
-      expect(refused.body).toMatch(/its channel connection for the hooks could not be prepared \(it is not connected to the Agent Channel yet\)/);
+      expect(refused.body).toMatch(/its channel connection could not be prepared \(it is not connected to the Agent Channel yet\)/);
       expect(pane(lab, "orch")).toBe(before);
       await s.app.inject({ method: "POST", url: `/api/direct/projects/${p.id}/native/hooks`, headers: b.headers(), payload: { source: "lab", session: "orch", on: false } });
 

@@ -252,11 +252,11 @@ export function parseLaunchArgv(argv: string[]): { flags: LaunchFlag[] } | { unk
       continue;
     }
     if (a === "--continue" || a === "-c") continue;
-    // Commander's own hooks setting (exactly what nativeHooksSettings builds) is not a launch flag to carry: the
-    // start adds it again when the session's hooks are on. Any other --settings is unknown.
-    if (a === "--settings") {
+    // Commander's own hooks setting and channel setting (exactly what it builds) are not launch flags to carry: the
+    // start adds them again. Any other --settings or --mcp-config is unknown.
+    if (a === "--settings" || a === "--mcp-config") {
       const val = v ?? argv[i + 1];
-      if (val !== undefined && isOwnHooksSettings(val)) {
+      if (val !== undefined && (a === "--settings" ? isOwnHooksSettings(val) : isOwnMcpConfig(val))) {
         if (v === undefined) i++;
         continue;
       }
@@ -283,36 +283,70 @@ export function parseLaunchArgv(argv: string[]): { flags: LaunchFlag[] } | { unk
  * the pane ends with it, so no shell is ever left where a message could be typed. "signin" (a session
  * to sign an account in once) is the same, without a conversation.
  */
+/*
+ * A session's own Agent Channel identity. Commander starts each native session with its own channel setting on
+ * the command line (--mcp-config: the "commander" server, whose headersHelper reads the bearer from the session's
+ * 0600 token file in its account folder), and keeps none in the folder's shared Claude Code configuration. So a
+ * second session that runs in the same folder or worktree under the same account (for example one started by hand)
+ * never picks up another session's identity: without Commander's start it has no commander server at all. The
+ * helper runs when Claude Code connects (and again after a 401), outside the Bash sandbox; the token is on no command
+ * line and in no environment variable.
+ */
+const MCP_URL = /^https?:\/\/[A-Za-z0-9.[\]:-]+(:[0-9]{1,5})?\/agent-channel\/mcp$/;
+/** The 0600 file in the account folder that holds a session's channel token (read by its MCP headersHelper and its hooks). */
+export function tokenFile(config: string, name: string): string {
+  if (!CONFIG_SUFFIX.test(config) || !NAME.test(name)) throw new Error("invalid token file");
+  return `$HOME/${config}/commander-channel-${name}.token`;
+}
+const bearerFrom = (file: string) => `$(cat "${file}" 2>/dev/null)`;
+export function channelMcpConfig(url: string, config: string, name: string): string {
+  if (!MCP_URL.test(url)) throw new Error("invalid channel address");
+  const helper = `printf "{\\"Authorization\\":\\"Bearer %s\\"}" "${bearerFrom(tokenFile(config, name))}"`;
+  return JSON.stringify({ mcpServers: { commander: { type: "http", url, headersHelper: helper } } });
+}
+const TOKEN_PATH = /\$HOME\/(\.claude[A-Za-z0-9._-]{0,40})\/commander-channel-([A-Za-z0-9][A-Za-z0-9._-]{0,63})\.token/;
+/** Whether a --mcp-config value is exactly Commander's channel setting for one of its addresses. */
+export function isOwnMcpConfig(value: string): boolean {
+  try {
+    const c = (JSON.parse(value) as { mcpServers?: { commander?: { url?: unknown; headersHelper?: unknown } } }).mcpServers?.commander;
+    const p = typeof c?.headersHelper === "string" ? TOKEN_PATH.exec(c.headersHelper) : null;
+    return typeof c?.url === "string" && MCP_URL.test(c.url) && !!p && channelMcpConfig(c.url, p[1]!, p[2]!) === value;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Commander's lifecycle hooks for a native session (the owner turns them on per session): the runtime
  * reports its turns and tool calls to Commander, which can tell a busy session about waiting messages after
- * any tool call (PostToolUse) and refuse tool calls while the owner's STOP is set (PreToolUse). The
- * settings carry no secret: the header takes the session's hook token (hookToken, valid only for the hooks)
- * from COMMANDER_CHANNEL_TOKEN, which the start line reads from a 0600 file written when the session was connected.
+ * any tool call (PostToolUse) and refuse tool calls while the owner's STOP is set (PreToolUse).
+ *
+ * Command hooks, not http hooks: Claude Code sends an http hook through its sandbox's network proxy when the
+ * project runs in its sandbox, and that proxy refuses a name that resolves to the machine's own address (Commander
+ * on the same host) whatever allowedDomains says. A command hook runs outside the sandbox: curl posts the event to
+ * Commander directly (no proxy), with the bearer read from the session's token file, and prints Commander's answer,
+ * which Claude Code reads as the hook's output. Any failure exits 1 (a non-blocking hook error, never exit 2, which
+ * would block the tool or the prompt). The settings carry no secret.
  */
 export const HOOK_TOKEN_ENV = "COMMANDER_CHANNEL_TOKEN";
 export const NATIVE_HOOK_EVENTS = ["SessionStart", "SessionEnd", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop", "Notification", "SubagentStart", "SubagentStop", "PermissionRequest"] as const;
 const HOOKS_URL = /^https?:\/\/[A-Za-z0-9.[\]:-]+(:[0-9]{1,5})?\/agent-channel\/hooks$/;
-/*
- * A command hook, not an http hook. Claude Code sends an http hook through its sandbox's network proxy when the
- * project runs in its sandbox, and that proxy refuses a name that resolves to the machine's own address (Commander
- * on the same host) whatever allowedDomains says. A command hook runs outside the sandbox: curl posts the event to
- * Commander directly (no proxy) and prints Commander's answer, which Claude Code reads as the hook's output. Any
- * failure exits 1 (a non-blocking hook error, never exit 2, which would block the tool or the prompt).
- */
-const hookCommand = (url: string) => `curl -sf --noproxy "*" --max-time 9 -X POST -H "content-type: application/json" -H "Authorization: Bearer $${HOOK_TOKEN_ENV}" --data-binary @- ${url} || exit 1`;
+const curlTo = (url: string, bearer: string) => `curl -sf --noproxy "*" --max-time 9 -X POST -H "content-type: application/json" -H "Authorization: Bearer ${bearer}" --data-binary @- ${url} || exit 1`;
 const settingsWith = (hook: Record<string, unknown>) =>
   JSON.stringify({ hooks: Object.fromEntries(NATIVE_HOOK_EVENTS.map((e) => [e, [e === "PreToolUse" || e === "PostToolUse" ? { matcher: "*", hooks: [hook] } : { hooks: [hook] }]])) });
-export function nativeHooksSettings(url: string): string {
+export function nativeHooksSettings(url: string, config: string, name: string): string {
   if (!HOOKS_URL.test(url)) throw new Error("invalid hooks address");
-  return settingsWith({ type: "command", command: hookCommand(url), timeout: 10 });
+  return settingsWith({ type: "command", command: curlTo(url, bearerFrom(tokenFile(config, name))), timeout: 10 });
 }
-/** The earlier http form, still recognized on a running session's command line so that it can be restarted. */
+/** Earlier forms (http hook; command hook with the token in the environment), recognized on a running session's command line so it can be restarted. */
 export function httpHooksSettings(url: string): string {
   return settingsWith({ type: "http", url, headers: { Authorization: `Bearer $${HOOK_TOKEN_ENV}` }, allowedEnvVars: [HOOK_TOKEN_ENV], timeout: 10 });
 }
+export function envHooksSettings(url: string): string {
+  return settingsWith({ type: "command", command: curlTo(url, `$${HOOK_TOKEN_ENV}`), timeout: 10 });
+}
 const COMMAND_URL = / (https?:\/\/[A-Za-z0-9.[\]:-]+(?::[0-9]{1,5})?\/agent-channel\/hooks) \|\| exit 1$/;
-/** The hooks address in one of Commander's hooks settings (either form), or null. */
+/** The hooks address in one of Commander's hooks settings (any form), or null. */
 export function hooksUrlOf(value: string): string | null {
   try {
     const h = (JSON.parse(value) as { hooks?: { SessionStart?: Array<{ hooks?: Array<{ url?: unknown; command?: unknown }> }> } }).hooks?.SessionStart?.[0]?.hooks?.[0];
@@ -322,17 +356,18 @@ export function hooksUrlOf(value: string): string | null {
     return null;
   }
 }
-/** Whether a --settings value is exactly Commander's hooks setting (either form) for one of its hooks addresses. */
+/** Whether a --settings value is exactly Commander's hooks setting (any form) for one of its hooks addresses. */
 export function isOwnHooksSettings(value: string): boolean {
   const url = hooksUrlOf(value);
-  return url !== null && HOOKS_URL.test(url) && (nativeHooksSettings(url) === value || httpHooksSettings(url) === value);
+  if (url === null || !HOOKS_URL.test(url)) return false;
+  if (value === httpHooksSettings(url) || value === envHooksSettings(url)) return true;
+  const p = TOKEN_PATH.exec(value);
+  return !!p && nativeHooksSettings(url, p[1]!, p[2]!) === value;
 }
-/** The 0600 file in the account folder that holds a session's hook token (read by the start line). */
 /*
- * The token Commander's hooks send is not the channel token: it is derived one way from it (HMAC keyed by the
- * channel token's SHA-256) and is accepted only by /agent-channel/hooks. The hooks need it in the runtime's
- * environment and in a 0600 file, where a command the agent runs can read it; with it, such a command can only
- * report lifecycle events of that same session, never read the inbox, send, reply or act as the agent.
+ * A hook token: derived one way from the channel token (HMAC keyed by its SHA-256), accepted only by
+ * /agent-channel/hooks. Sessions started before Commander passed each session's own channel setting kept it in
+ * their environment; Commander still accepts it from them until they are restarted.
  */
 export const HOOK_TOKEN = /^achk_[A-Za-z0-9_-]{43}$/;
 export function hookTokenFromHash(channelTokenSha256: string): string {
@@ -342,12 +377,11 @@ export function hookToken(channelToken: string): string {
   return hookTokenFromHash(createHash("sha256").update(channelToken).digest("hex"));
 }
 
-export function tokenFile(config: string, name: string): string {
-  if (!CONFIG_SUFFIX.test(config) || !NAME.test(name)) throw new Error("invalid token file");
-  return `$HOME/${config}/commander-channel-${name}.token`;
-}
-
-export function runCommand(resume: { id: string; config: string } | "continue" | "new" | "signin", config = ".claude", flags: LaunchFlag[] = [], hooks?: { url: string; name: string }): string {
+/**
+ * The session's start line. channel: its own Agent Channel setting (the session is a channel member and its token
+ * file is in place); hooks: Commander's lifecycle hooks (on for it). Both name the session and read its token file.
+ */
+export function runCommand(resume: { id: string; config: string } | "continue" | "new" | "signin", config = ".claude", flags: LaunchFlag[] = [], hooks?: { url: string; name: string }, channel?: { url: string; name: string }): string {
   let claude = "claude";
   if (typeof resume === "object") {
     if (!NATIVE_ID.test(resume.id) || !CONFIG_SUFFIX.test(resume.config)) throw new Error("invalid session id");
@@ -356,12 +390,12 @@ export function runCommand(resume: { id: string; config: string } | "continue" |
   } else if (resume === "continue") claude = "claude --continue";
   if (!validFlags(flags) || (resume === "signin" && flags.length)) throw new Error("launch flags not allowed");
   const extra = flags.map(([f, v]) => (v === undefined ? ` ${f}` : ` ${f} '${v}'`)).join("");
-  if (hooks && resume === "signin") throw new Error("a sign-in session has no hooks");
-  // The token goes from its file into the environment, never onto a command line.
-  const token = hooks ? `export ${HOOK_TOKEN_ENV}="$(cat "${tokenFile(config, hooks.name)}" 2>/dev/null)"; ` : "";
-  const settings = hooks ? ` --settings '${nativeHooksSettings(hooks.url)}'` : "";
+  if ((hooks || channel) && resume === "signin") throw new Error("a sign-in session has no channel");
+  if (hooks && channel && hooks.name !== channel.name) throw new Error("one session per start line");
+  const mcp = channel ? ` --mcp-config '${channelMcpConfig(channel.url, config, channel.name)}'` : "";
+  const settings = hooks ? ` --settings '${nativeHooksSettings(hooks.url, config, hooks.name)}'` : "";
   // A window started from docker exec gets docker's default PATH: Claude Code's native installer uses ~/.local/bin.
-  return `PATH="$HOME/.local/bin:$PATH"; ${token}exec ${accountEnv(config)} ${claude}${extra}${settings}`;
+  return `PATH="$HOME/.local/bin:$PATH"; exec ${accountEnv(config)} ${claude}${extra}${mcp}${settings}`;
 }
 
 /** Whether one process (the old Claude Code) still runs: 1 alive, 0 gone. Read-only. */
@@ -371,18 +405,15 @@ export function aliveCommand(pid: number): string {
 }
 
 /**
- * The Agent Channel setting of one account folder for the session's folder (run with -c <folder>): the
- * SHA-256 of the token stored there (never the token), and Claude Code's own health check of the
- * "commander" server, which connects to Commander with exactly that setting. Read-only.
+ * The Agent Channel setting of one session under one account folder: the SHA-256 of the token in its token file
+ * (never the token). Whether Claude Code connects with it is seen from the runtime's own calls. Read-only.
  */
 export const MCPCK_BUFFER = "achan-00000000a0c4";
-export function mcpCheckCommand(config: string): string {
-  const env = accountEnv(config);
+export function mcpCheckCommand(config: string, name: string): string {
   return [
-    `PATH="$HOME/.local/bin:$PATH"; o=$(mktemp) || exit 1; echo mcpcheck > "$o"`,
-    `k=$(${env} claude mcp get commander 2>/dev/null | sed -n 's/.*Authorization: Bearer \\(acht_[A-Za-z0-9_-]\\{43\\}\\).*/\\1/p' | head -n 1)`,
-    `[ -n "$k" ] && printf '%s' "$k" | sha256sum | cut -c1-64 | sed 's/^/token /' >> "$o"; k=`,
-    `${env} claude mcp list 2>/dev/null | grep '^commander: ' | head -n 1 | cut -c1-300 >> "$o"`,
+    `o=$(mktemp) || exit 1; echo mcpcheck > "$o"`,
+    `k=$(cat "${tokenFile(config, name)}" 2>/dev/null)`,
+    `case "$k" in acht_*) printf '%s' "$k" | sha256sum | cut -c1-64 | sed 's/^/token /' >> "$o";; esac; k=`,
     `tmux load-buffer -b ${MCPCK_BUFFER} "$o"; r=$?; rm -f "$o"; tmux set-option -g @achan-mcpck $r`,
   ].join("; ");
 }

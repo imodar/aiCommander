@@ -576,7 +576,7 @@ describe.skipIf(!hasTmux)("GET /live is read-only; the owner's reconcile connect
       expect(r.statusCode).toBe(200);
       expect(r.json().results).toEqual([{ source: "lab", session: "orch", step: "connect", outcome: "done" }]);
       expect((await members()).map((m) => m.name)).toEqual(["orch"]);
-      expect(await readFile(path.join(dir, "calls.txt"), "utf8")).toContain("mcp add --scope local");
+      expect(await readFile(path.join(dir, "calls.txt"), "utf8")).toContain("mcp remove --scope local commander");
       // Owner only.
       expect((await s.app.inject({ method: "POST", url: `/api/direct/projects/${p.id}/channel/reconcile`, headers: { origin: b.headers().origin! } })).statusCode).toBe(401);
     } finally {

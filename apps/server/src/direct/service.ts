@@ -47,7 +47,6 @@ import {
   type LaunchFlag,
   parseLaunchArgv,
   tokenFile,
-  hookToken,
   validFlags,
   PARK_COMMAND,
   snapCommand,
@@ -153,6 +152,8 @@ export interface DirectDeps {
    */
   nativeHooks?: {
     url(source: string): string | null;
+    /** Whether the session is a member of its project's Agent Channel (then it starts with its own channel setting). */
+    member?(projectId: string, source: string, name: string): boolean;
     prepare(projectId: string, source: string, name: string, config: string, folder: string): Promise<{ ok: true } | { ok: false; reason: string }>;
   };
   /** Path of a --settings file with the session's lifecycle hooks (reported to Commander), or null. */
@@ -683,10 +684,12 @@ export class DirectService {
 
   /**
    * Adds the agent channel to a session that Commander did not start, inside its own tmux server:
-   * a background window runs `claude mcp add` (local scope, the session's folder) as the session's
-   * own user, then closes. Nothing is typed into the session itself. Tools load at its next start.
+   * a background window, as the session's own user, writes the session's token into its 0600 token file in the
+   * account folder and removes any "commander" setting from the folder's shared (local scope) configuration, then
+   * closes. Nothing is typed into the session itself. The session gets its tools, under its own identity, from its
+   * next start by Commander (its own --mcp-config).
    */
-  async installChannel(source: string, session: string, folder: string, url: string, token: string, config = ".claude", withTokenFile = true): Promise<{ ok: true } | { ok: false; reason: string }> {
+  async installChannel(source: string, session: string, folder: string, url: string, token: string, config = ".claude"): Promise<{ ok: true } | { ok: false; reason: string }> {
     if (!CONFIG_SUFFIX.test(config)) return { ok: false, reason: "invalid account folder" };
     const src = this.sourceById(source);
     if (!src || source === COMMANDER_SOURCE_ID) return { ok: false, reason: "not a session source" };
@@ -702,10 +705,9 @@ export class DirectService {
       // A window started from docker exec gets docker's default PATH: Claude Code's native installer uses ~/.local/bin.
       // The session's account (config folder): local scope lives in that folder's .claude.json.
       const env = config === ".claude" ? "" : `export CLAUDE_CONFIG_DIR="$HOME/${config}"; `;
-      // The hook token (derived from the channel token, valid only for Commander's hooks) goes into a 0600 file next
-      // to the account's settings (the start line reads it into the environment; it is never put on a command line there).
-      const file = withTokenFile ? ` r=$?; (umask 077; mkdir -p "$HOME/${config}" && printf '%s' '${hookToken(token)}' > "${tokenFile(config, session)}") 2>/dev/null; tmux set-option -g @achan-ok $r` : " tmux set-option -g @achan-ok $?";
-      const cmd = `PATH="$HOME/.local/bin:$PATH"; ${env}${claude} mcp remove --scope local commander >/dev/null 2>&1; ${claude} mcp add --scope local --transport http commander ${url} --header 'Authorization: Bearer ${token}' >/dev/null 2>&1;${file}`;
+      // The shared setting goes (a session started by hand in this folder must not borrow an identity); the token goes
+      // into the session's own 0600 file next to the account's settings, read by its --mcp-config and its hooks.
+      const cmd = `PATH="$HOME/.local/bin:$PATH"; ${env}${claude} mcp remove --scope local commander >/dev/null 2>&1; (umask 077; mkdir -p "$HOME/${config}" && printf '%s' '${token}' > "${tokenFile(config, session)}") 2>/dev/null; tmux set-option -g @achan-ok $?`;
       const r = await this.run(tmuxArgv(src, this.bin, ["new-window", "-d", "-n", "achan-connect", "-c", folder, "-t", `=${session}:`, cmd]));
       if (r.code !== 0) throw new Error(r.stderr.trim().split("\n").slice(-1)[0]?.slice(0, 200) || `exit ${r.code}`);
       for (let i = 0; i < 40; i++) {
@@ -713,9 +715,9 @@ export class DirectService {
         const o = await this.run(tmuxArgv(src, this.bin, ["show-options", "-gv", "@achan-ok"]));
         const v = o.code === 0 ? o.stdout.trim() : "";
         if (v === "0") return;
-        if (v) throw new Error(`claude mcp add exited with ${v} (is the claude command on that user's PATH?)`);
+        if (v) throw new Error(`the session's token file could not be written (exit ${v})`);
       }
-      throw new Error("claude mcp add did not finish within 20 seconds");
+      throw new Error("the channel setting did not finish within 20 seconds");
     });
     this.delivering.set(key, run);
     try {
@@ -943,9 +945,10 @@ export class DirectService {
       rec.flags = flags.map(([f, v]) => (v === undefined ? { f } : { f, v }));
     } else flags = (rec.flags ?? []).map((x) => (x.v === undefined ? [x.f] : [x.f, x.v]) as LaunchFlag);
     if (!validFlags(flags)) throw new HttpError(409, "conflict", `${name} was not started: its remembered launch settings are not ones Commander can pass on`);
-    const hooks = rec.hooks ? await this.prepareHooks(rec) : undefined;
+    const ch = await this.prepareChannel(rec);
+    const hooks = ch?.hooks;
     const resumes = this.nativeResumes(rec);
-    const cmd = runCommand(resumes === "own" ? { id: rec.resumeId!, config: rec.config ?? ".claude" } : resumes === "latest" ? "continue" : "new", rec.config ?? ".claude", flags, hooks);
+    const cmd = runCommand(resumes === "own" ? { id: rec.resumeId!, config: rec.config ?? ".claude" } : resumes === "latest" ? "continue" : "new", rec.config ?? ".claude", flags, hooks, ch?.channel);
     const r = await this.run(
       tmuxArgv(src, this.bin, running ? ["respawn-pane", "-k", "-t", `=${name}:`, "-c", rec.path, cmd] : ["new-session", "-d", "-s", name, "-c", rec.path, cmd]),
     );
@@ -957,13 +960,20 @@ export class DirectService {
     return { restarted: running, resumes, launch: flags.map(([f, v]) => (v === undefined ? f : `${f} ${v}`)), launchKnown: running || rec.flags !== undefined, hooks: !!hooks };
   }
 
-  /** A fresh channel connection with its token file, for a start with Commander's hooks; refuses with the reason. */
-  private async prepareHooks(rec: NativeRecord): Promise<{ url: string; name: string }> {
+  /**
+   * A fresh channel connection (rotated token in the session's token file) for a session that is a channel member,
+   * or whose hooks are on: its own --mcp-config, and the hooks when on. Undefined for a session without either.
+   * Refuses with the reason rather than starting it without its channel.
+   */
+  private async prepareChannel(rec: NativeRecord): Promise<{ channel: { url: string; name: string }; hooks?: { url: string; name: string } } | undefined> {
+    const member = this.deps.nativeHooks?.member?.(rec.projectId, rec.source, rec.name) ?? false;
+    if (!member && !rec.hooks) return undefined;
     const url = this.deps.nativeHooks?.url(rec.source) ?? null;
-    if (!url || !this.deps.nativeHooks) throw new HttpError(409, "conflict", `${rec.name} was not started: Commander's hooks are on for it, but there is no channel address its source can reach (AICOMMANDER_ALLOWED_ORIGINS)`);
+    if (!url || !this.deps.nativeHooks) throw new HttpError(409, "conflict", `${rec.name} was not started: it is on the Agent Channel${rec.hooks ? " with Commander's hooks" : ""}, but there is no channel address its source can reach (AICOMMANDER_ALLOWED_ORIGINS)`);
     const r = await this.deps.nativeHooks.prepare(rec.projectId, rec.source, rec.name, rec.config ?? ".claude", rec.path);
-    if (!r.ok) throw new HttpError(409, "conflict", `${rec.name} was not started: its channel connection for the hooks could not be prepared (${r.reason.slice(0, 200)})`);
-    return { url, name: rec.name };
+    if (!r.ok) throw new HttpError(409, "conflict", `${rec.name} was not started: its channel connection could not be prepared (${r.reason.slice(0, 200)})`);
+    const channel = { url: url.replace(/\/hooks$/, "/mcp"), name: rec.name };
+    return rec.hooks ? { channel, hooks: { url, name: rec.name } } : { channel };
   }
 
   /** The owner turns Commander's hooks on or off for a remembered session; it applies at its next start. */
@@ -1199,7 +1209,7 @@ export class DirectService {
   async mcpCheck(projectId: string, source: string, name: string, config: string): Promise<{ tokenHash: string | null; connected: boolean | null; line: string | null }> {
     const { rec, src } = this.nativeSource(projectId, source, name);
     const target = await this.anchor(src, name);
-    const r = await this.hidden(src, { window: "achan-mcpck", target, cwd: rec.path, cmd: mcpCheckCommand(config), option: "@achan-mcpck", global: true, buffer: MCPCK_BUFFER, timeoutMs: 90_000, check: (t) => (t ?? "").startsWith("mcpcheck") });
+    const r = await this.hidden(src, { window: "achan-mcpck", target, cwd: rec.path, cmd: mcpCheckCommand(config, name), option: "@achan-mcpck", global: true, buffer: MCPCK_BUFFER, timeoutMs: 90_000, check: (t) => (t ?? "").startsWith("mcpcheck") });
     return parseMcpCheck(r.text ?? "");
   }
 
@@ -1223,9 +1233,10 @@ export class DirectService {
   /** Starts Claude Code in the session's pane: that conversation, that account folder, those approved flags, no shell after it. */
   async launchNative(projectId: string, source: string, name: string, id: string, config: string, flags: LaunchFlag[]): Promise<void> {
     const { rec, src } = this.nativeSource(projectId, source, name);
-    // With hooks on, the switch's own channel install (prepared token, token file included) is the connection.
-    const url = rec.hooks ? (this.deps.nativeHooks?.url(source) ?? null) : null;
-    const cmd = runCommand({ id, config }, config, flags, url ? { url, name } : undefined);
+    // The switch's own channel install (prepared token in the target account's token file) is the connection.
+    const url = this.deps.nativeHooks?.url(source) ?? null;
+    const member = url !== null && (this.deps.nativeHooks?.member?.(projectId, source, name) ?? false);
+    const cmd = runCommand({ id, config }, config, flags, url && rec.hooks ? { url, name } : undefined, member ? { url: url.replace(/\/hooks$/, "/mcp"), name } : undefined);
     rec.flags = flags.map(([f, v]) => (v === undefined ? { f } : { f, v }));
     const list = await this.tmuxSessions(src);
     const running = "sessions" in list && list.sessions.some((t) => t.name === name);
