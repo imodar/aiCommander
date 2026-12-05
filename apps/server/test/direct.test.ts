@@ -198,6 +198,8 @@ describe.skipIf(!hasTmux)("direct mode: native terminal bridge", () => {
       const open = async () => (await s!.app.inject({ method: "POST", url: "/api/direct/attach", headers: b.headers(), payload: { source: "commander", session: rec.name, cols: 200, rows: 30 } })).json() as { id: string };
       const first = await readTerminal(url, b.cookie, (await open()).id, /PWD\[[^\]]*\]/);
       expect(first).toContain(`ARGS[--session-id ${rec.nativeSessionId} --mcp-config `);
+      // No hooks: typing into the session reaches Claude Code with nothing of Commander's in its turns.
+      expect(first).not.toContain("--settings");
       expect(first).toContain("KEY[]");
       expect(first).toContain(`PWD[${repo}]`);
 

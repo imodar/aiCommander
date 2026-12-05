@@ -18,7 +18,7 @@ copied from it, so no license notice is needed.
 | A | One dispatcher for owner, agents and advisors; authority from the authenticated sender; pause, project status, HOLD/FREEZE/STOP; per-receiver serialization (`comms/dispatcher.ts`) | done |
 | A | No blind paste: a fixed wake line only into Claude Code's verified empty input box; Enter only after the box shows exactly that line (`comms/pane.ts`) | done |
 | A | Receiver acknowledgment = the session's own `check_inbox`; correlated replies; requested actions tracked apart | done |
-| A | Lifecycle hooks (HTTP) for sessions Commander starts: Stop-hook notice for busy sessions, permission/subagent/session events as reported data (`channel/hooks.ts`) | done for Commander-started sessions; not installed in orch/tl (see open items) |
+| A | Lifecycle hooks for sessions Commander starts: Stop-hook notice for busy sessions, permission/subagent/session events as reported data (`channel/hooks.ts`) | off by default since 2026-12-05 (owner's rule: direct typing has nothing in between); `AICOMMANDER_DIRECT_HOOKS=1` for Commander-started sessions; never in orch/tl |
 | A | Official Channels (`--channels`) | evaluated, not used: stdio-only servers, custom channels need `--dangerously-load-development-channels` during the preview, Team/Enterprise owners must enable them |
 | C | External MCP advisor tools over the shared services; writes gated by owner env, consent scope and a project allowlist | done |
 | C | Real external round trip from ChatGPT | not done (see open items) |
@@ -161,12 +161,23 @@ Measured on Claude Code 2.1.334: the `Agent` tool has no background mode, so a s
 
 Evidence (real Claude Code 2.1.334 with a scripted stand-in model, Commander's own start line, hooks handler, dispatcher and journal): a high message submitted while the session was mid-turn reached the model's context right after its first tool call, in the same turn, with nothing typed (the test's terminal throws on any typing); the owner then set STOP and the next two tool calls did not run, the model saw the reason; the token reached the hook header from the environment and was on no command line. The read stays the agent's own `check_inbox`.
 
-### Turning the hooks on for orch / tl (owner)
+### Hooks are off (owner's rule, 2026-12-05)
 
-1. Deploy, then refresh the root helper (it accepts the new start and connect lines): `docker-access.sh --refresh` as root.
-2. On the project screen, under the session: "Mid-turn messages and STOP: Turn on". It applies at the session's next start from Commander.
-3. The hooks are **command hooks**: a fixed `curl` line posts each event to Commander and prints its answer. Claude Code runs command hooks outside its sandbox, so a project's sandbox does not affect them. Commander's earlier http hooks went through the sandbox's network proxy, which refused them with `HTTP 403`: first because the domain was not in `allowedDomains`, then, once it was, because the proxy refuses a name that resolves to the machine's own address (Commander on the same host). The container needs `curl`. A session started with the earlier http hooks can still be restarted from Commander, and is then on command hooks.
-4. Restart it from Commander when it is idle. Commander rotates its channel token, writes it into the account folder's 0600 `commander-channel-<session>.token`, starts the session with its own `--mcp-config` (the `commander` server; `headersHelper` reads the bearer from that file) and `--settings` hooks (their `curl` reads the same file), and keeps its launch flags (`--agent …`). If the session is not connected to the Agent Channel, it is not restarted (never silently without hooks).
+Modar: when he types into Claude Code directly, it must be plain Claude Code, with nothing of Commander
+in between; Commander is for delivering outside messages only. The hooks ran a `curl` to Commander on
+every prompt and tool call (up to 9 s each when slow), and the `Stop` notice made a session continue
+after its turn, so his own messages felt held. So:
+
+- Native sessions (orch, tl): the hooks cannot be turned on; earlier choices are dropped at load, and
+  Start, Restart and the account switch start them with their Agent Channel (`--mcp-config`) only.
+- Commander-started sessions: no `--settings` hooks unless the server sets `AICOMMANDER_DIRECT_HOOKS=1`.
+- Outside messages still arrive as before: a fixed wake line typed only into Claude Code's empty input
+  box, read with the session's own `check_inbox`. A busy session is told when its input box is empty
+  again, not in the middle of its turn.
+- STOP no longer refuses tool calls inside a session (that was the `PreToolUse` hook); it still holds
+  every message Commander would deliver.
+
+The sections above describe the hook behaviour for a server that turns them on for its own sessions.
 
 ### Communication health
 
