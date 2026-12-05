@@ -58,6 +58,7 @@ interface Raw {
 
 export class GitHubClient {
   private readonly cache = new Map<string, { at: number; value: Raw }>();
+  private readonly etags = new Map<string, { etag: string; body: unknown }>();
   private appToken: { token: string; expiresAt: number } | null = null;
   private lastRate: GitHubStatus["rateLimit"];
   private readonly origin: string;
@@ -76,12 +77,12 @@ export class GitHubClient {
     return (this.opts.now ?? Date.now)();
   }
 
-  private async fetchRaw(path: string, auth: string, method: "GET" | "POST" | "PUT" = path.includes("/access_tokens") ? "POST" : "GET", body?: unknown): Promise<Raw> {
+  private async fetchRaw(path: string, auth: string, method: "GET" | "POST" | "PUT" = path.includes("/access_tokens") ? "POST" : "GET", body?: unknown, extra: Record<string, string> = {}): Promise<Raw> {
     let res: Response;
     try {
       res = await (this.opts.fetch ?? fetch)(`${this.origin}${path}`, {
         method,
-        headers: { authorization: auth, accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28", "user-agent": "aicommander", ...(body !== undefined ? { "content-type": "application/json" } : {}) },
+        headers: { authorization: auth, accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28", "user-agent": "aicommander", ...(body !== undefined ? { "content-type": "application/json" } : {}), ...extra },
         ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
         redirect: "error",
         signal: AbortSignal.timeout(this.opts.timeoutMs ?? 10_000),
@@ -127,6 +128,114 @@ export class GitHubClient {
     if (this.cache.size > 500) this.cache.clear();
     this.cache.set(path, { at: this.now(), value: r });
     return r;
+  }
+
+  /**
+   * A conditional GET (If-None-Match): an unchanged resource costs GitHub's 304, which does not count against
+   * the rate limit, and returns the remembered body. For collectors that poll the same paths often.
+   */
+  private async cget(path: string): Promise<unknown> {
+    const hit = this.etags.get(path);
+    const r = await this.fetchRaw(path, await this.auth(), "GET", undefined, hit ? { "if-none-match": hit.etag } : {});
+    if (r.status === 304 && hit) return hit.body;
+    if (r.status === 401) throw new HttpError(502, "unavailable", "GitHub rejected the configured credential (401)");
+    if (r.status === 403 || r.status === 429) throw new HttpError(503, "unavailable", `GitHub refused the request (HTTP ${r.status}, likely rate limit or missing permission)`, true);
+    if (r.status === 404) throw new HttpError(404, "not_found", "not found on GitHub, or the configured account cannot see it");
+    if (r.status >= 400) throw new HttpError(502, "unavailable", `GitHub answered HTTP ${r.status}`, true);
+    const etag = r.headers.get("etag");
+    if (etag) {
+      if (this.etags.size > 3000) this.etags.clear();
+      this.etags.set(path, { etag, body: r.body });
+    }
+    return r.body;
+  }
+
+  /** Read-only views for the Factory Control Tower (tower/): conditional, validated, GET only. */
+  readonly tower = {
+    pulls: async (fullName: string, state: "open" | "closed", page: number, perPage = 100): Promise<Array<Record<string, unknown>>> => {
+      const { owner, repo } = parseRepo(fullName);
+      const b = await this.cget(`/repos/${owner}/${repo}/pulls?state=${state}&sort=updated&direction=desc&per_page=${Math.min(100, Math.max(1, Math.floor(perPage)))}&page=${Math.max(1, Math.floor(page))}`);
+      return Array.isArray(b) ? (b as Array<Record<string, unknown>>) : [];
+    },
+    pull: async (fullName: string, n: number): Promise<Record<string, unknown>> => {
+      const { owner, repo } = parseRepo(fullName);
+      if (!Number.isInteger(n) || n < 1) throw new HttpError(400, "invalid_input", "invalid pull request number");
+      return ((await this.cget(`/repos/${owner}/${repo}/pulls/${n}`)) ?? {}) as Record<string, unknown>;
+    },
+    reviews: async (fullName: string, n: number): Promise<Array<Record<string, unknown>>> => {
+      const { owner, repo } = parseRepo(fullName);
+      if (!Number.isInteger(n) || n < 1) throw new HttpError(400, "invalid_input", "invalid pull request number");
+      const b = await this.cget(`/repos/${owner}/${repo}/pulls/${n}/reviews?per_page=100`);
+      return Array.isArray(b) ? (b as Array<Record<string, unknown>>) : [];
+    },
+    /** Check runs and commit statuses of a commit, with the statuses' descriptions (a gate says why it fails). */
+    checks: async (fullName: string, sha: string): Promise<GitHubChecks & { descriptions: Record<string, string> }> => {
+      const { owner, repo } = parseRepo(fullName);
+      if (!SHA_RE.test(sha)) throw new HttpError(400, "invalid_input", "invalid commit sha");
+      const [runs, status] = await Promise.all([this.cget(`/repos/${owner}/${repo}/commits/${sha}/check-runs?per_page=100`), this.cget(`/repos/${owner}/${repo}/commits/${sha}/status`)]);
+      const descriptions: Record<string, string> = {};
+      for (const st of ((status as { statuses?: Array<Record<string, unknown>> } | null)?.statuses ?? [])) {
+        if (typeof st.context === "string" && typeof st.description === "string" && !(st.context in descriptions)) descriptions[st.context] = st.description.slice(0, 300);
+      }
+      for (const c of ((runs as { check_runs?: Array<Record<string, unknown>> } | null)?.check_runs ?? [])) {
+        const out = c.output as { title?: unknown } | null;
+        if (typeof c.name === "string" && typeof out?.title === "string" && !(c.name in descriptions)) descriptions[c.name] = out.title.slice(0, 300);
+      }
+      return { ...GitHubClient.checksOf(sha, runs, status), descriptions };
+    },
+    /** The commit a branch or sha points at, and its tree. */
+    commit: async (fullName: string, ref: string): Promise<{ sha: string; tree: string } | null> => {
+      const { owner, repo } = parseRepo(fullName);
+      if (!/^[A-Za-z0-9._/-]{1,200}$/.test(ref) || ref.includes("..")) throw new HttpError(400, "invalid_input", "invalid ref");
+      const b = (await this.cget(`/repos/${owner}/${repo}/commits/${ref.split("/").map(encodeURIComponent).join("/")}`)) as { sha?: string; commit?: { tree?: { sha?: string } } } | null;
+      return b?.sha && SHA_RE.test(b.sha) && b.commit?.tree?.sha && SHA_RE.test(b.commit.tree.sha) ? { sha: b.sha, tree: b.commit.tree.sha } : null;
+    },
+    tree: async (fullName: string, treeSha: string): Promise<{ truncated: boolean; entries: Array<{ path: string; sha: string; type: string; size: number | null }> }> => {
+      const { owner, repo } = parseRepo(fullName);
+      if (!SHA_RE.test(treeSha)) throw new HttpError(400, "invalid_input", "invalid tree sha");
+      const b = (await this.cget(`/repos/${owner}/${repo}/git/trees/${treeSha}?recursive=1`)) as { truncated?: boolean; tree?: Array<Record<string, unknown>> } | null;
+      return {
+        truncated: Boolean(b?.truncated),
+        entries: (b?.tree ?? []).map((e) => ({ path: String(e.path ?? ""), sha: String(e.sha ?? ""), type: String(e.type ?? ""), size: typeof e.size === "number" ? e.size : null })),
+      };
+    },
+    /** A file's text by its blob sha (at most maxBytes). */
+    blob: async (fullName: string, sha: string, maxBytes = 256 * 1024): Promise<{ text: string; truncated: boolean }> => {
+      const { owner, repo } = parseRepo(fullName);
+      if (!SHA_RE.test(sha)) throw new HttpError(400, "invalid_input", "invalid blob sha");
+      const b = (await this.get(`/repos/${owner}/${repo}/git/blobs/${sha}`)).body as { content?: string; encoding?: string; size?: number } | null;
+      const buf = b?.encoding === "base64" ? Buffer.from(String(b.content ?? ""), "base64") : Buffer.from(String(b?.content ?? ""), "utf8");
+      return { text: buf.subarray(0, maxBytes).toString("utf8"), truncated: buf.length > maxBytes };
+    },
+    /** Branch refs under a prefix (e.g. "task/"), in one response. */
+    branches: async (fullName: string, prefix: string): Promise<Array<{ name: string; sha: string }>> => {
+      const { owner, repo } = parseRepo(fullName);
+      if (!/^[A-Za-z0-9._/-]{0,100}$/.test(prefix) || prefix.includes("..")) throw new HttpError(400, "invalid_input", "invalid prefix");
+      const b = await this.cget(`/repos/${owner}/${repo}/git/matching-refs/heads/${prefix.split("/").map(encodeURIComponent).join("/")}`);
+      return (Array.isArray(b) ? (b as Array<{ ref?: string; object?: { sha?: string } }>) : [])
+        .map((r) => ({ name: String(r.ref ?? "").replace(/^refs\/heads\//, ""), sha: String(r.object?.sha ?? "") }))
+        .filter((r) => r.name && SHA_RE.test(r.sha));
+    },
+    /** Whether head is contained in base ("behind"/"identical") or not ("ahead"/"diverged"). */
+    compare: async (fullName: string, base: string, head: string): Promise<string | null> => {
+      const { owner, repo } = parseRepo(fullName);
+      for (const r of [base, head]) if (!/^[A-Za-z0-9._/-]{1,200}$/.test(r) || r.includes("..")) throw new HttpError(400, "invalid_input", "invalid ref");
+      const b = (await this.get(`/repos/${owner}/${repo}/compare/${encodeURIComponent(base)}...${encodeURIComponent(head)}?per_page=1`)).body as { status?: string } | null;
+      return typeof b?.status === "string" ? b.status : null;
+    },
+    rate: () => this.lastRate ?? null,
+  };
+
+  static checksOf(sha: string, runs: unknown, status: unknown): GitHubChecks {
+    const checks: GitHubChecks["checks"] = [];
+    for (const c of ((runs as { check_runs?: Array<Record<string, unknown>> } | null)?.check_runs ?? [])) {
+      checks.push({ name: String(c.name), kind: "check-run", status: String(c.status), conclusion: typeof c.conclusion === "string" ? c.conclusion : null, url: typeof c.html_url === "string" ? c.html_url : null });
+    }
+    for (const s of ((status as { statuses?: Array<Record<string, unknown>> } | null)?.statuses ?? [])) {
+      const st = String(s.state);
+      checks.push({ name: String(s.context), kind: "status", status: st === "pending" ? "in_progress" : "completed", conclusion: st === "pending" ? null : st, url: typeof s.target_url === "string" ? s.target_url : null });
+    }
+    return { sha, checks, summary: summarize(checks) };
   }
 
   async status(): Promise<GitHubStatus> {
@@ -229,15 +338,7 @@ export class GitHubClient {
       this.get(`/repos/${owner}/${repo}/commits/${sha}/check-runs?per_page=100`),
       this.get(`/repos/${owner}/${repo}/commits/${sha}/status`),
     ]);
-    const checks: GitHubChecks["checks"] = [];
-    for (const c of ((runs.body as { check_runs?: Array<Record<string, unknown>> }).check_runs ?? [])) {
-      checks.push({ name: String(c.name), kind: "check-run", status: String(c.status), conclusion: typeof c.conclusion === "string" ? c.conclusion : null, url: typeof c.html_url === "string" ? c.html_url : null });
-    }
-    for (const s of ((status.body as { statuses?: Array<Record<string, unknown>> }).statuses ?? [])) {
-      const st = String(s.state);
-      checks.push({ name: String(s.context), kind: "status", status: st === "pending" ? "in_progress" : "completed", conclusion: st === "pending" ? null : st, url: typeof s.target_url === "string" ? s.target_url : null });
-    }
-    return { sha, checks, summary: summarize(checks) };
+    return GitHubClient.checksOf(sha, runs.body, status.body);
   }
 
   async pulls(fullName: string): Promise<GitHubPull[]> {

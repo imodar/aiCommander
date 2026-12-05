@@ -10,7 +10,7 @@ import { endForShutdown, SSE_HEADERS } from "./sse";
  * every (re)connect the stream sends `ready`, and clients re-fetch the REST
  * routes. Events carry ids only, never content.
  */
-export type OwnerEvent = { type: "runtimes.changed"; role: string } | { type: "approvals.changed"; projectId: string } | { type: "github.changed" } | { type: "accounts.changed" } | { type: "mcp.changed" };
+export type OwnerEvent = { type: "runtimes.changed"; role: string } | { type: "approvals.changed"; projectId: string } | { type: "github.changed" } | { type: "accounts.changed" } | { type: "mcp.changed" } | { type: "tower.changed"; projectId: string };
 
 export class OwnerEvents {
   private readonly ee = new EventEmitter();

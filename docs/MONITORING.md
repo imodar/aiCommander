@@ -118,6 +118,9 @@ The same loop runs the Agent Channel auto-connect and the auto-memory move that 
 to start as a side effect (only with `AICOMMANDER_DIRECT_AUTOCONNECT` on and AI actions not paused).
 `GET .../live` is now read-only; `POST /api/direct/projects/:pid/channel/reconcile` does it on request.
 
+The Factory Control Tower (`docs/TOWER.md`) shows these incidents next to PRs, tasks, agents and
+the GLM lane's capacity. It raises no incidents of its own.
+
 ### Endpoints (owner only, read-only)
 
 | Route | |

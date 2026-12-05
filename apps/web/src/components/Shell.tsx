@@ -41,6 +41,7 @@ export function navItems(pid: string | undefined): NavGroup[] {
         { to: `${p}/chat`, icon: "forum", label: "Command Room", short: "Chat", needsProject: true },
         { to: `${p}/sessions`, icon: "chat", label: "Sessions", short: "Sessions", needsProject: true },
         { to: `${p}/ops`, icon: "monitoring", label: "Live Operations", short: "Live Ops", needsProject: true },
+        { to: `${p}/tower`, icon: "sensors", label: "Control Tower", short: "Tower", needsProject: true },
         { to: `${p}/setup`, icon: "deployed_code", label: "Project setup", short: "Setup", needsProject: true },
       ],
     },

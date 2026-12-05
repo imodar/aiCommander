@@ -103,22 +103,30 @@ export function usePersistentState<T extends string>(key: string, initial: T): [
   return [v, set];
 }
 
-export type OwnerEventType = "ready" | "runtimes.changed" | "approvals.changed" | "github.changed" | "accounts.changed" | "mcp.changed";
+export type OwnerEventType = "ready" | "runtimes.changed" | "approvals.changed" | "github.changed" | "accounts.changed" | "mcp.changed" | "tower.changed";
 
 /**
  * Owner-wide change hints (GET /api/events): runtime assignments and
  * approvals. No history: `ready` fires on every (re)connect, so re-fetch then.
- * The browser's EventSource reconnects by itself.
+ * The browser's EventSource reconnects by itself. `onStatus` (optional)
+ * follows the connection: live once `ready` arrives, reconnecting/offline on errors.
  */
-export function useOwnerEvents(onEvent: (type: OwnerEventType, data: unknown) => void) {
+export function useOwnerEvents(onEvent: (type: OwnerEventType, data: unknown) => void, onStatus?: (s: StreamStatus) => void) {
   const ref = useRef(onEvent);
   ref.current = onEvent;
+  const statusRef = useRef(onStatus);
+  statusRef.current = onStatus;
   useEffect(() => {
-    if (typeof EventSource === "undefined") return;
+    if (typeof EventSource === "undefined") {
+      statusRef.current?.("offline");
+      return;
+    }
     const es = new EventSource("/api/events");
-    const types: OwnerEventType[] = ["ready", "runtimes.changed", "approvals.changed", "github.changed", "accounts.changed", "mcp.changed"];
+    if (statusRef.current) es.onerror = () => statusRef.current?.(es.readyState === 2 ? "offline" : "reconnecting");
+    const types: OwnerEventType[] = ["ready", "runtimes.changed", "approvals.changed", "github.changed", "accounts.changed", "mcp.changed", "tower.changed"];
     const handlers = types.map((t) => {
       const h = (e: MessageEvent) => {
+        if (t === "ready") statusRef.current?.("live");
         let data: unknown = null;
         try {
           data = JSON.parse(String(e.data));
