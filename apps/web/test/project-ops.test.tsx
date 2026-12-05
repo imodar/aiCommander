@@ -174,11 +174,39 @@ describe("bottlenecks", () => {
     routes["GET /api/observe/projects/prj_1/incidents"] = () => json(200, { open: [inc], resolved: [], host: { open: [], resolved: [] }, evaluatedAt: now, coverage: [{ rule: "blocked-prompt", note: "observed" }, { rule: "pr-gate-waiting", note: "not observable: branch protection is not read" }] });
     render(<IncidentsPanel projectId="prj_1" />);
     expect(await screen.findByText("orch waits on a permission prompt")).toBeTruthy();
-    expect(screen.getByText("Needs your decision")).toBeTruthy();
-    expect(screen.getByText("Responsible: owner")).toBeTruthy();
+    expect(screen.getByText("Needs you")).toBeTruthy();
     expect(screen.getByText(/Do you want to proceed\?/)).toBeTruthy();
     expect(screen.getByText(/What Commander cannot see yet \(1\)/)).toBeTruthy();
     expect(screen.getByText(/branch protection is not read/)).toBeTruthy();
+  });
+
+  it("shows one card per agent: the cause, the waiting messages, one button, readable times", async () => {
+    const base = { projectId: "prj_1", scope: "agent", responsibleActor: "owner", allowedNextAction: "owner_decision", status: "open", firstSeen: "2026-12-02T16:40:04.167Z", lastSeen: now, resolvedAt: null, attempts: [], escalated: false, suppressed: null, agent: { name: "pm", key: "lane1/pm" } } as const;
+    const ev = (value: string) => [{ source: "comms journal", observedAt: now, value, confidence: "verified" }];
+    const inc = (n: number, rule: string, title: string, impact: string): Incident => ({ ...base, attempts: [], id: `inc_0000000000000000000${n}`, rule, subject: `x${n}`, title, impact, evidence: ev(impact) }) as Incident;
+    const open = [
+      inc(1, "message-queued", "5 messages to pm not read", "pm has not read 5 messages (oldest since 2026-12-03T02:39:31.434Z); senders wait on it."),
+      inc(2, "communication-broken", "pm cannot read its inbox (1 waiting)", "pm was woken 3 times and never read its inbox since this runtime started at 2026-12-02T16:40:04.167Z."),
+      inc(3, "urgent-unread", "high message to pm not read after 158191 s", "orch asked pm with high priority to: file tasks"),
+      inc(4, "urgent-unread", "high message to pm not read after 150859 s", "orch asked pm with high priority to: build"),
+      inc(5, "runtime-down", "pm is not running Claude Code with work waiting", "5 unread message(s) and 5 open request(s) for pm cannot be handled until it runs again."),
+    ];
+    let started: unknown = null;
+    routes["GET /api/observe/projects/prj_1/incidents"] = () => json(200, { open, resolved: [], host: { open: [], resolved: [] }, evaluatedAt: now, coverage: [{ rule: "", note: "" }] });
+    routes["POST /api/direct/projects/prj_1/native/start"] = (body) => {
+      started = body;
+      return json(200, { restarted: false, resumes: "own", launch: [], launchKnown: true });
+    };
+    render(<IncidentsPanel projectId="prj_1" />);
+    expect(await screen.findByText("pm is not running")).toBeTruthy();
+    expect(screen.getAllByTestId("incident-group")).toHaveLength(1);
+    expect(screen.getByText("5 messages wait for it, 2 of them high priority.")).toBeTruthy();
+    expect(screen.queryByText(/What Commander cannot see/)).toBeNull();
+    expect(document.body.textContent).not.toMatch(/158191|2026-12-0/);
+    expect(document.body.textContent).toMatch(/not read after 2 d/);
+    await userEvent.click(screen.getByRole("button", { name: /Start pm/ }));
+    await waitFor(() => expect(started).toEqual({ source: "lane1", session: "pm" }));
+    expect(await screen.findByText(/Started\. This clears once pm reads its messages/)).toBeTruthy();
   });
 });
 

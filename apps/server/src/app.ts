@@ -115,7 +115,7 @@ export interface AppDeps {
   /** Where this machine's ssh key and known_hosts are (tests); default ~/.ssh. */
   sshDir?: string;
   /** Direct mode terminal bridge overrides (tests). */
-  direct?: { binaries?: { tmux?: string; docker?: string; python?: string; helperSocket?: string; helperConf?: string; sessionClaude?: string }; commanderSocket?: string };
+  direct?: { binaries?: { tmux?: string; docker?: string; python?: string; helperSocket?: string; helperConf?: string; helperPath?: string; sessionClaude?: string }; commanderSocket?: string };
 }
 
 export interface AppContext {

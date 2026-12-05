@@ -116,6 +116,8 @@ export interface Incident {
   attempts: Array<{ n: number; at: string; result: string; reason?: string }>;
   escalated: boolean;
   suppressed: string | null;
+  /** The agent it is about: name, and "<source>/<session>" when its session is known. */
+  agent?: { name: string; key: string | null } | null;
 }
 
 export interface IncidentsView {
