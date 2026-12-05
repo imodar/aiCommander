@@ -737,6 +737,10 @@ export const Incident = z.strictObject({
   ownerNotifiedHash: z.string().max(16).nullable(),
   /** The agent it is about (absent in incidents written before this field). */
   agent: z.strictObject({ name: z.string().max(64), key: z.string().max(300).nullable() }).nullable().optional(),
+  /** The owner dismissed it in this state: hidden until its state changes (or it clears and comes back). */
+  dismissedHash: z.string().max(16).nullable().optional(),
+  /** How many times the owner pressed Retry in this episode (part of the reminders' idempotency keys). */
+  retries: z.number().int().min(0).max(1000).optional(),
 });
 export type Incident = z.infer<typeof Incident>;
 
@@ -806,9 +810,36 @@ export class IncidentBook {
   list(projectId: string | null): { open: Incident[]; resolved: Incident[] } {
     const mine = this.incidents.filter((i) => i.projectId === projectId);
     return {
-      open: mine.filter((i) => i.status === "open").sort((a, b) => a.firstSeen.localeCompare(b.firstSeen)),
+      open: mine.filter((i) => i.status === "open" && !(i.dismissedHash && i.dismissedHash === i.stateHash)).sort((a, b) => a.firstSeen.localeCompare(b.firstSeen)),
       resolved: mine.filter((i) => i.status === "resolved").sort((a, b) => (b.resolvedAt ?? "").localeCompare(a.resolvedAt ?? "")),
     };
+  }
+
+  /**
+   * The owner asks for another round: the bounded reminders start again (an escalated incident goes
+   * back to Commander's hands), and a dismissal is undone. The caller re-evaluates right away.
+   */
+  async retry(id: string, now: number): Promise<Incident> {
+    const inc = this.incidents.find((i) => i.id === id && i.status === "open");
+    if (!inc) throw new Error("no such open incident");
+    inc.attempts = [];
+    inc.retries = (inc.retries ?? 0) + 1;
+    inc.escalated = false;
+    inc.nextAttemptAt = null;
+    inc.dismissedHash = null;
+    inc.ownerNotifiedHash = null;
+    await this.save(now);
+    return inc;
+  }
+
+  /** The owner hides an open incident; it shows again if its state changes or it comes back after clearing. */
+  async dismiss(id: string, now: number): Promise<Incident> {
+    const inc = this.incidents.find((i) => i.id === id && i.status === "open");
+    if (!inc) throw new Error("no such open incident");
+    inc.dismissedHash = inc.stateHash;
+    inc.nextAttemptAt = null;
+    await this.save(now);
+    return inc;
   }
 
   recoveriesOf(projectId: string | null): Recovery[] {
@@ -898,7 +929,8 @@ export class IncidentBook {
     let changed = false;
     const before = inc.stateHash;
     let suppressed: string | null = null;
-    if (inc.allowedNextAction === "notify_responsible_agent" && !inc.escalated) {
+    const dismissed = !!inc.dismissedHash && inc.dismissedHash === inc.stateHash;
+    if (inc.allowedNextAction === "notify_responsible_agent" && !inc.escalated && !dismissed) {
       if (env.paused) suppressed = "AI actions are paused: no agent is notified";
       else if (env.control === "stop") suppressed = "the project is under STOP: no notifications to agents";
       else if (env.control === "hold") suppressed = "the project is under HOLD: only the owner is notified";
@@ -908,7 +940,7 @@ export class IncidentBook {
       } else if (!inc.nextAttemptAt || env.now >= Date.parse(inc.nextAttemptAt)) {
         const n = inc.attempts.length + 1;
         // Stable per incident episode and attempt: a retry of the same attempt is never a second message.
-        const key = `obs-${inc.id.slice(4)}-${Date.parse(inc.firstSeen).toString(36)}-${n}`;
+        const key = `obs-${inc.id.slice(4)}-${Date.parse(inc.firstSeen).toString(36)}${inc.retries ? `-r${inc.retries}` : ""}-${n}`;
         try {
           const r = await env.submit(inc, inc.responsibleActor, f.notice ?? `Commander observer: ${inc.title}. ${inc.impact}`, key);
           inc.attempts.push({ n, at: iso(env.now), idempotencyKey: key, result: r.duplicate ? "duplicate" : "submitted", messageId: r.messageId });
@@ -926,7 +958,7 @@ export class IncidentBook {
     inc.stateHash = this.hashOf(inc, f.state);
     // The owner hears about what only the owner can resolve, or what Commander could not pass on.
     const ownerNeeded = inc.allowedNextAction === "owner_decision" || inc.escalated || inc.suppressed !== null;
-    if (ownerNeeded && inc.ownerNotifiedHash !== inc.stateHash) {
+    if (ownerNeeded && !dismissed && inc.ownerNotifiedHash !== inc.stateHash) {
       env.notifyOwner(inc);
       inc.ownerNotifiedHash = inc.stateHash;
       inc.ownerNotifiedAt = iso(env.now);

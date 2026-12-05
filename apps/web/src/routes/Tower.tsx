@@ -1,6 +1,6 @@
 import type { TowerSection, TowerSnapshot } from "@aicommander/contracts";
 import { useCallback, useState } from "react";
-import { useParams, useSearchParams } from "react-router-dom";
+import { Link, useParams, useSearchParams } from "react-router-dom";
 import type { StreamStatus } from "../api/events";
 import { towerApi, type TowerTasksResponse } from "../api/tower";
 import { streamTone } from "../components/Shell";
@@ -158,6 +158,28 @@ export function Tower() {
               <SectionChip key={k} name={name} s={snap.sections[k]} now={now} />
             ))}
           </ul>
+          {SECTIONS.some(([k]) => snap.sections[k].error) && (
+            <section role="status" aria-label="What the tower cannot read" className="rounded bg-warning-container text-on-warning-container p-gutter-sm flex flex-col gap-gutter-xs font-body text-body-sm">
+              <span className="font-semibold">Parts of this page show Unknown because the tower cannot read them yet:</span>
+              <ul className="flex flex-col gap-0.5">
+                {SECTIONS.filter(([k]) => snap.sections[k].error).map(([k, name]) => (
+                  <li key={k} className="break-words">
+                    <span className="font-semibold">{name}:</span> {snap.sections[k].error}{" "}
+                    {(k === "github" || /github/i.test(snap.sections[k].error ?? "")) && (
+                      <Link className="underline" to={`/p/${encodeURIComponent(projectId)}/setup`}>
+                        Fix the GitHub link
+                      </Link>
+                    )}
+                    {k === "planning" && !/github/i.test(snap.sections[k].error ?? "") && (
+                      <button type="button" className="underline" onClick={() => setSettingsOpen(true)}>
+                        Set the planning files
+                      </button>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
 
           <div role="tablist" aria-label="Control tower views" className="flex flex-wrap gap-gutter-xs border-b border-outline-variant">
             {TABS.map(([t, label]) => (
@@ -217,16 +239,7 @@ export function Tower() {
               />
             )}
             {tab === "bottlenecks" && (
-              <BottlenecksTab
-                incidents={snap.incidents}
-                notObservable={snap.notObservable}
-                onlyOwner={p("owner") === "1"}
-                set={set}
-                projectId={projectId}
-                section={snap.sections.incidents}
-                generatedAt={snap.generatedAt}
-                now={now}
-              />
+<BottlenecksTab notObservable={snap.notObservable} projectId={projectId} />
             )}
           </div>
         </>

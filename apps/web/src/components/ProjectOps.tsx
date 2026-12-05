@@ -326,6 +326,14 @@ function MessageItem({ m, onChanged }: { m: CommsMessage; onChanged?: () => void
  * Messages to the project's own sessions. A message is stored first; it shows "Read" only when the
  * session itself read it, and "Answered" when it replied. A request's action is tracked on its own.
  */
+/** Read and nothing left to do (a request: done or declined), withdrawn or expired: off the open list. */
+export function messageFinished(m: CommsMessage): boolean {
+  if (m.status === "cancelled" || m.status === "expired") return true;
+  if (m.status !== "received" && m.status !== "replied") return false;
+  if (m.kind === "request") return m.actionState === "done" || m.actionState === "declined";
+  return true;
+}
+
 export function MessagesPanel({ projectId, paused, msgs }: { projectId: string; paused: boolean; msgs: { data: { messages: CommsMessage[] } | null; error: string | null; refresh: () => void } }) {
   const agents = usePolled((signal) => commsApi.agents(projectId, signal), 20_000, [projectId]);
   const [to, setTo] = useState("");
@@ -358,7 +366,9 @@ export function MessagesPanel({ projectId, paused, msgs }: { projectId: string; 
       },
     );
   };
-  const shown = [...(msgs.data?.messages ?? [])].reverse().slice(0, 20);
+  const all = [...(msgs.data?.messages ?? [])].reverse();
+  const shown = all.filter((m) => !messageFinished(m)).slice(0, 20);
+  const finished = all.filter(messageFinished).slice(0, 10);
   return (
     <section className="rounded-md bg-surface-container-lowest p-gutter-md flex flex-col gap-gutter-sm" aria-label="Messages to sessions">
       <h2 className="flex items-center gap-gutter-xs font-title text-title-sm">
@@ -427,6 +437,16 @@ export function MessagesPanel({ projectId, paused, msgs }: { projectId: string; 
             <MessageItem key={m.id} m={m} onChanged={msgs.refresh} />
           ))}
         </ul>
+      )}
+      {finished.length > 0 && (
+        <details className="font-body text-body-sm">
+          <summary className="cursor-pointer text-on-surface-variant">Finished ({finished.length} latest)</summary>
+          <ul className="flex flex-col gap-gutter-xs mt-1" aria-label="Finished messages">
+            {finished.map((m) => (
+              <MessageItem key={m.id} m={m} onChanged={msgs.refresh} />
+            ))}
+          </ul>
+        </details>
       )}
     </section>
   );
@@ -627,7 +647,49 @@ function EvidenceList({ i }: { i: Incident }) {
   );
 }
 
-function IncidentItem({ i }: { i: Incident }) {
+/** Retry, Dismiss and (for a message nobody reads) Withdraw: what the owner can do about any bottleneck. */
+function IncidentActions({ projectId, ids, retryId, messageId, onChanged }: { projectId: string; ids: string[]; retryId: string; messageId?: string | null; onChanged: () => void }) {
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const go = (what: string, fn: () => Promise<unknown>) => {
+    setBusy(what);
+    setError(null);
+    fn().then(
+      () => {
+        setBusy(null);
+        onChanged();
+      },
+      (e: unknown) => {
+        setBusy(null);
+        setError(e instanceof ApiRequestError ? e.message : String(e));
+      },
+    );
+  };
+  return (
+    <span className="flex flex-wrap items-center gap-gutter-xs">
+      <Button className="py-0.5" disabled={!!busy} title="Check again now; Commander's reminders to the agent start again" onClick={() => go("retry", () => observeApi.retry(projectId, retryId))}>
+        <Icon name="sync" size={16} /> {busy === "retry" ? "Checking…" : "Retry"}
+      </Button>
+      {messageId && (
+        <Button className="py-0.5" disabled={!!busy} title="Withdraw the message: its sender stops waiting on it" onClick={() => go("withdraw", () => commsApi.cancel(messageId, "withdrawn by the owner from Bottlenecks"))}>
+          {busy === "withdraw" ? "Withdrawing…" : "Withdraw message"}
+        </Button>
+      )}
+      <Button className="py-0.5" disabled={!!busy} title="Hide it; it shows again if anything about it changes" onClick={() => go("dismiss", () => Promise.all(ids.map((id) => observeApi.dismiss(projectId, id))))}>
+        {busy === "dismiss" ? "Hiding…" : "Dismiss"}
+      </Button>
+      {error && (
+        <span role="alert" className="font-body text-body-sm text-error">
+          {error}
+        </span>
+      )}
+    </span>
+  );
+}
+
+const messageOf = (i: Incident) => (i.subject.startsWith("message:") ? i.subject.slice(8) : null);
+
+function IncidentItem({ i, projectId, onChanged }: { i: Incident; projectId: string; onChanged: () => void }) {
   const hasEvidence = i.evidence.some((e) => e.value.trim());
   return (
     <li className="rounded bg-surface-container-low p-gutter-sm flex flex-col gap-0.5">
@@ -650,11 +712,12 @@ function IncidentItem({ i }: { i: Incident }) {
           <EvidenceList i={i} />
         </details>
       )}
+      <IncidentActions projectId={projectId} ids={[i.id]} retryId={i.id} messageId={messageOf(i)} onChanged={onChanged} />
     </li>
   );
 }
 
-function GroupItem({ g, projectId }: { g: IncidentGroup; projectId: string }) {
+function GroupItem({ g, projectId, onChanged }: { g: IncidentGroup; projectId: string; onChanged: () => void }) {
   const advice = groupAdvice(g);
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState(false);
@@ -721,6 +784,7 @@ function GroupItem({ g, projectId }: { g: IncidentGroup; projectId: string }) {
           {error}
         </span>
       )}
+      <IncidentActions projectId={projectId} ids={g.items.map((i) => i.id)} retryId={g.root.id} onChanged={onChanged} />
       <details className="font-body text-body-sm">
         <summary className="cursor-pointer text-on-surface-variant">Details ({g.items.length})</summary>
         <ul className="flex flex-col gap-gutter-xs mt-1">
@@ -759,10 +823,10 @@ export function IncidentsPanel({ projectId }: { projectId: string }) {
       {open.length > 0 && (
         <ul className="flex flex-col gap-gutter-xs">
           {groups.map((g) => (
-            <GroupItem key={g.agent.name} g={g} projectId={projectId} />
+            <GroupItem key={g.agent.name} g={g} projectId={projectId} onChanged={v.refresh} />
           ))}
           {single.map((i) => (
-            <IncidentItem key={i.id} i={i} />
+            <IncidentItem key={i.id} i={i} projectId={projectId} onChanged={v.refresh} />
           ))}
         </ul>
       )}

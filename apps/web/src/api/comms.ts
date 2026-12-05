@@ -190,4 +190,8 @@ export const switchApi = {
 
 export const observeApi = {
   incidents: (projectId: string, signal?: AbortSignal) => request<IncidentsView>(`/api/observe/projects/${seg(projectId)}/incidents`, signal ? { signal } : {}).then((r) => r.data),
+  /** Commander's reminders start again and the project is checked now. */
+  retry: (projectId: string, id: string) => request<IncidentsView>(`/api/observe/projects/${seg(projectId)}/incidents/${seg(id)}/retry`, { method: "POST", body: {} }).then((r) => r.data),
+  /** Hidden until its state changes. */
+  dismiss: (projectId: string, id: string) => request<IncidentsView>(`/api/observe/projects/${seg(projectId)}/incidents/${seg(id)}/dismiss`, { method: "POST", body: {} }).then((r) => r.data),
 };

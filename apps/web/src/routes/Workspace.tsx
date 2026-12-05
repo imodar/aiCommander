@@ -782,9 +782,9 @@ function NativeLine({ s, projectId, onChanged }: { s: LiveSession; projectId: st
   };
   return (
     <div className="px-gutter-sm pb-gutter-xs font-body text-body-sm text-on-surface-variant flex flex-col gap-1">
-      {!s.running ? (
+      {!s.running || !s.claude ? (
         <>
-          <span>Stopped. Start runs Claude Code again in {s.path}, {how}.</span>
+          <span>{s.running ? "Claude Code was closed in this session." : "Stopped."} Start runs Claude Code again in {s.path}, {how}.</span>
           <span className="flex flex-wrap gap-gutter-xs">
             <Button variant="primary" className="py-0.5" disabled={busy} onClick={start}>
               <Icon name="play_arrow" size={16} /> {busy ? "Starting…" : `Start ${s.name}`}
