@@ -65,6 +65,8 @@ import { ChannelReconciler } from "./observe/reconcile";
 import { Observer } from "./observe/observer";
 import { IncidentBook, thresholdsFromEnv } from "./observe/incidents";
 import { registerObserve } from "./observe/routes";
+import { registerTower } from "./tower/routes";
+import { TowerService } from "./tower/service";
 import { listProjectAgents } from "./agents/project-agents";
 import { ToolAccess, toolBlockText } from "./comms/tool-access";
 import { type CommHealth, commHealth } from "./comms/health";
@@ -942,6 +944,35 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
       githubEveryMs: Number.isFinite(ghMinutes) && ghMinutes >= 0 ? ghMinutes * 60_000 : 600_000,
     });
     registerObserve(app, ctx, observer, thresholdStore);
+    // The Factory Control Tower (tower/): one collector per project over GitHub, the plan files, the agents and the GLM lane.
+    const tower = new TowerService({
+      files: store.files,
+      github: async (project) => {
+        const r = await githubBindings.resolve(project);
+        return r ? { repo: r.repo, client: r.client } : null;
+      },
+      agents: async (project) => {
+        const v = await observer.agentsView(project);
+        return {
+          observedAt: v.observedAt,
+          freshness: v.freshness,
+          agents: v.agents.map((a) => ({ ...a, pr: a.pr ? { number: a.pr.number } : null, communication: a.communication ? `${a.communication.state}: ${a.communication.reason}`.slice(0, 200) : null })),
+        };
+      },
+      lifecycle: (agentId) => lifecycle.get(agentId),
+      lane: (pid) => direct.glmLane(pid as ProjectIdT),
+      incidents: (pid) => {
+        const v = observer.incidentsView(pid);
+        return { open: v.open, evaluatedAt: v.evaluatedAt };
+      },
+      changed: (pid) => ownerEvents.emit({ type: "tower.changed", projectId: pid }),
+    });
+    registerTower(app, ctx, tower);
+    app.addHook("onClose", async () => tower.stop());
+    if (process.env.AICOMMANDER_TOWER_BACKGROUND !== "0" && intervalMs > 0) {
+      // Watch every active project slowly from the start, so PR and task history accrues before anyone looks.
+      void store.listProjects().then((ps) => ps.filter((p) => p.status !== "archived").forEach((p) => tower.watch(p))).catch(() => undefined);
+    }
     registerPush(app, ctx, push);
     ctx.incidents = async (pid) => observer.incidentsView(pid);
     if (intervalMs > 0) {

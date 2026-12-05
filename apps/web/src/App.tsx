@@ -32,6 +32,8 @@ import { Workspace } from "./routes/Workspace";
 const Brain = lazy(() => import("./routes/Brain").then((m) => ({ default: m.Brain })));
 // Steering previews Markdown with the same renderer.
 const Steering = lazy(() => import("./routes/Steering").then((m) => ({ default: m.Steering })));
+// The Factory Control Tower is large and renders Markdown (task bodies, evidence files).
+const Tower = lazy(() => import("./routes/Tower").then((m) => ({ default: m.Tower })));
 
 function RequireAuth({ children }: { children: ReactNode }) {
   const { auth, recheck } = useAuth();
@@ -77,6 +79,7 @@ export function AppRoutes() {
           <Route path="chat/:sessionId" element={<CommandRoom />} />
           <Route path="sessions" element={<Sessions />} />
           <Route path="ops" element={<LiveOps />} />
+          <Route path="tower" element={<Suspense fallback={<Loading />}><Tower /></Suspense>} />
           <Route path="instructions" element={<Instructions />} />
           <Route path="agents" element={<AgentStudio />} />
           <Route path="agents/:agentId" element={<AgentDetail />} />
