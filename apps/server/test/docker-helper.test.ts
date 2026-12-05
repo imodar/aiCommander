@@ -1,5 +1,5 @@
 import { type ChildProcess, execFile, execFileSync, spawn } from "node:child_process";
-import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
 import net from "node:net";
 import os from "node:os";
@@ -353,3 +353,40 @@ describe("hook token", () => {
     expect(py).toMatch(/^achk_[A-Za-z0-9_-]{43}$/);
   });
 });
+
+describe("docker helper: an installed copy older than this Commander", () => {
+  it("is named on the project screen with the one root command that updates it", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "aic-dh-old-"));
+    const sock = path.join(dir, "helper.sock");
+    const installed = path.join(dir, "aicommander-docker-helper");
+    await writeFile(sock, "");
+    const code = await readFile(HELPER, "utf8");
+    try {
+      // Same code under another #! line (as docker-access.sh installs it): up to date.
+      await writeFile(installed, `#!/usr/libexec/platform-python -I\n${code.slice(code.indexOf("\n") + 1)}`);
+      s = await startServer({ direct: { commanderSocket: `aic-dh-old-${process.pid}`, binaries: { helperSocket: sock, helperPath: installed } } });
+      const b = await login(s.app);
+      const p = await createProject(s.app, b, "alpha");
+      const live = async () => (await s!.app.inject({ method: "GET", url: `/api/direct/projects/${p.id}/live`, headers: b.headers() })).json() as { helperUpdate: string | null };
+      expect((await live()).helperUpdate).toBeNull();
+      await s.close();
+      // An older copy: the root command that refreshes it.
+      await writeFile(installed, `#!/usr/libexec/platform-python -I\n# older\n`);
+      // A stand-in for the helper's client that is refused the way an older helper refuses a newer command.
+      const refused = path.join(dir, "refused");
+      await writeFile(refused, `#!/bin/sh\necho "docker helper refused: only Commander's own tmux commands are allowed" >&2\nexit 126\n`);
+      await chmod(refused, 0o755);
+      s = await startServer({ direct: { commanderSocket: `aic-dh-old-${process.pid}`, binaries: { helperSocket: sock, helperPath: installed, python: refused } } });
+      const b2 = await login(s.app);
+      const p2 = await createProject(s.app, b2, "beta");
+      expect((await s.app.inject({ method: "PUT", url: "/api/direct/sources", headers: b2.headers(), payload: { sources: [{ id: "lane1", label: "lane1", kind: "docker", container: "lane1", helper: true, projectId: p2.id }] } })).statusCode).toBe(200);
+      const v = (await s.app.inject({ method: "GET", url: `/api/direct/projects/${p2.id}/live`, headers: b2.headers() })).json() as { helperUpdate: string | null; sources: Array<{ id: string; error?: string }> };
+      expect(v.helperUpdate).toMatch(/^bash \S+\/deploy\/account\/docker-access\.sh --refresh$/);
+      // Every refusal says why, with that same command.
+      expect(v.sources.find((x) => x.id === "lane1")?.error).toContain(`older than this Commander version; run this once as root, then try again: ${v.helperUpdate}`);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+

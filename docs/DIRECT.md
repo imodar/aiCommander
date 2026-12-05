@@ -117,7 +117,12 @@ container source:
 The helper runs `docker exec [-it] [-u USER] CONTAINER tmux ...` only for Commander's own tmux
 command lines (list, attach, deliver a message, a read-only preview of the last lines, and the fixed
 agent-channel connect line), and refuses everything else. `check.sh` (run by `update.sh`) warns when
-the installed helper is older than the code; then run `docker-access.sh --refresh` as root.
+the installed helper is older than the code; then run `docker-access.sh --refresh` as root. The project
+screen says so too ("One step after the update", with that command to copy), and every refusal from an
+older helper ends with the same command, since an update that adds a helper command (account switch,
+Restart, the channel's token file) is refused until root refreshes the installed copy. Commander compares
+the installed copy (`AICOMMANDER_DOCKER_HELPER_PATH`, default `/usr/local/libexec/aicommander-docker-helper`)
+with its own `deploy/account/docker-helper.py`, ignoring the first line.
 
 ## Authentication and billing
 

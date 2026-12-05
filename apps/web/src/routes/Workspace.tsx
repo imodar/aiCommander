@@ -242,6 +242,7 @@ export function Workspace() {
           <Agents view={live.data} current={current} onPick={pick} projectId={projectId} onChanged={live.refresh} laneTarget={laneTarget} onOpenLane={openLane} remote={remote.data} remoteError={remote.error} remotePicked={remoteTarget ? remoteTarget.agent.name : null} onOpenRemote={openRemote} onRemoteChanged={remote.refresh} />
           <OpenSwitches projectId={projectId} accountName={(c) => accountName(c, null)} />
           <Problems view={live.data} />
+          <HelperUpdate command={live.data.helperUpdate ?? null} />
           <IncidentsPanel projectId={projectId} />
           <MessagesPanel projectId={projectId} paused={live.data.paused} msgs={comms} />
           <NotifyCard />
@@ -1098,6 +1099,24 @@ function ChannelLine({ s, projectId, onChanged }: { s: LiveSession; projectId: s
         </span>
       )}
     </div>
+  );
+}
+
+/** The installed docker helper is older than this Commander: one root command updates it. */
+function HelperUpdate({ command }: { command: string | null }) {
+  if (!command) return null;
+  return (
+    <Panel title="One step after the update" icon="warning">
+      <div className="flex flex-col gap-1 font-body text-body-sm">
+        <span>The docker helper on this server is older than this Commander version, so starting, restarting and switching accounts for orch and tl are refused. Run this once on the server as root:</span>
+        <pre className="p-gutter-xs rounded bg-surface-container font-mono text-mono-sm whitespace-pre-wrap break-all" dir="ltr">
+          {command}
+        </pre>
+        <Button className="self-start py-0.5" onClick={() => void navigator.clipboard?.writeText(command)}>
+          Copy
+        </Button>
+      </div>
+    </Panel>
   );
 }
 

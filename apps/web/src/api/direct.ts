@@ -184,6 +184,8 @@ export interface LiveView {
   paused: boolean;
   /** One root command that lets Commander reach every source it cannot reach yet. */
   fix: { command: string; sources: string[] } | null;
+  /** The root command that updates the installed docker helper to this Commander version (null: up to date). */
+  helperUpdate?: string | null;
   sources: Array<Omit<SourceView, "sessions"> & { setup?: string }>;
   sessions: LiveSession[];
   channel: Array<{ id: string; from: string; to: string[]; at: string; text: string }>;
