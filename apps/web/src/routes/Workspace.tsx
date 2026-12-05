@@ -821,49 +821,9 @@ function NativeLine({ s, projectId, onChanged }: { s: LiveSession; projectId: st
           {error}
         </span>
       )}
-      <HooksLine s={s} projectId={projectId} onChanged={onChanged} />
+      <span>What you type goes to Claude Code directly. Commander only delivers outside messages, when its input box is empty.</span>
       <AccountLine s={s} projectId={projectId} onChanged={onChanged} />
     </div>
-  );
-}
-
-/**
- * Commander's hooks for this session (owner's choice; applies at its next start from Commander): it is told
- * about waiting messages after any tool call while it works, and cannot run tools while STOP is set.
- */
-function HooksLine({ s, projectId, onChanged }: { s: LiveSession; projectId: string; onChanged: () => void }) {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const on = !!s.native?.hooks;
-  const toggle = () => {
-    setBusy(true);
-    setError(null);
-    directApi.setNativeHooks(projectId, { source: s.source, session: s.name, on: !on }).then(
-      () => {
-        setBusy(false);
-        onChanged();
-      },
-      (e: unknown) => {
-        setBusy(false);
-        setError(e instanceof ApiRequestError ? e.message : String(e));
-      },
-    );
-  };
-  return (
-    <span className="flex flex-wrap items-center gap-gutter-xs" aria-label="Commander hooks">
-      <span>
-        Mid-turn messages and STOP: <strong>{on ? "on" : "off"}</strong>
-        {on ? " (applies from its next start or restart here)" : ""}
-      </span>
-      <Button className="py-0" disabled={busy} onClick={toggle} title="Commander's hooks: tells this session about waiting messages after any tool call while it works, and no tool runs while you set STOP. Takes effect when it next starts from Commander.">
-        {on ? "Turn off" : "Turn on"}
-      </Button>
-      {error && (
-        <span role="alert" className="text-error">
-          {error}
-        </span>
-      )}
-    </span>
   );
 }
 

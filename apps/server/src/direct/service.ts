@@ -351,6 +351,8 @@ export class DirectService {
     s.sources = (await deps.store.files.readJson(SOURCES_FILE, SourcesFile))?.sources ?? [];
     s.sessions = (await deps.store.files.readJson(SESSIONS_FILE, SessionsFile))?.sessions ?? [];
     s.natives = (await deps.store.files.readJson(NATIVE_FILE, NativeFile).catch(() => null))?.sessions ?? [];
+    // Hooks turned on earlier are dropped: they apply to no start from now on.
+    for (const r of s.natives) delete r.hooks;
     return s;
   }
 
@@ -871,7 +873,7 @@ export class DirectService {
         // Claude Code was closed by hand and its tmux session stays (a shell): still the remembered agent, so it can be started again.
         const known = this.natives.find((r) => r.projectId === projectId && r.source === row.source && r.name === row.name);
         if (known) row.state = "stopped";
-        if (known) row.native = { resumes: this.nativeResumes(known), account: known.resumeId ? (known.config ?? ".claude") : null, ...(known.startedAt ? { startedAt: known.startedAt } : {}), ...(known.hooks ? { hooks: true } : {}) };
+        if (known) row.native = { resumes: this.nativeResumes(known), account: known.resumeId ? (known.config ?? ".claude") : null, ...(known.startedAt ? { startedAt: known.startedAt } : {}),  };
       }
       if (row.direct || !row.claude || !row.running || row.source === COMMANDER_SOURCE_ID || row.name.startsWith(SIGNIN_PREFIX)) continue;
       if (!/^\/[A-Za-z0-9._\/@+-]{0,500}$/.test(row.path)) continue;
@@ -886,7 +888,7 @@ export class DirectService {
         changed = true;
       }
       rec.seenAt = now;
-      row.native = { resumes: this.nativeResumes(rec), account: rec.resumeId ? (rec.config ?? ".claude") : null, ...(rec.startedAt ? { startedAt: rec.startedAt } : {}), ...(rec.hooks ? { hooks: true } : {}) };
+      row.native = { resumes: this.nativeResumes(rec), account: rec.resumeId ? (rec.config ?? ".claude") : null, ...(rec.startedAt ? { startedAt: rec.startedAt } : {}),  };
       if (!rec.idAt || Date.now() - Date.parse(rec.idAt) > SID_TTL_MS) {
         // Its launch flags (--agent, ...) read once while it runs, so a Start after it was closed by hand keeps them.
         const r = rec;
@@ -915,7 +917,7 @@ export class DirectService {
         attachedClients: 0,
         createdAt: null,
         preview: null,
-        native: { resumes: this.nativeResumes(rec), account: rec.resumeId ? (rec.config ?? ".claude") : null, ...(rec.startedAt ? { startedAt: rec.startedAt } : {}), ...(rec.hooks ? { hooks: true } : {}) },
+        native: { resumes: this.nativeResumes(rec), account: rec.resumeId ? (rec.config ?? ".claude") : null, ...(rec.startedAt ? { startedAt: rec.startedAt } : {}),  },
       });
     }
     if (changed) await this.saveNatives().catch(() => {});
@@ -1032,24 +1034,29 @@ export class DirectService {
    */
   private async prepareChannel(rec: NativeRecord): Promise<{ channel: { url: string; name: string }; hooks?: { url: string; name: string } } | undefined> {
     const member = this.deps.nativeHooks?.member?.(rec.projectId, rec.source, rec.name) ?? false;
-    if (!member && !rec.hooks) return undefined;
+    // Commander's hooks are no longer put into a session's own turns (the owner's typing goes to Claude Code
+    // with nothing in between); only the Agent Channel is passed on.
+    if (!member) return undefined;
     const url = this.deps.nativeHooks?.url(rec.source) ?? null;
-    if (!url || !this.deps.nativeHooks) throw new HttpError(409, "conflict", `${rec.name} was not started: it is on the Agent Channel${rec.hooks ? " with Commander's hooks" : ""}, but there is no channel address its source can reach (AICOMMANDER_ALLOWED_ORIGINS)`);
+    if (!url || !this.deps.nativeHooks) throw new HttpError(409, "conflict", `${rec.name} was not started: it is on the Agent Channel, but there is no channel address its source can reach (AICOMMANDER_ALLOWED_ORIGINS)`);
     const r = await this.deps.nativeHooks.prepare(rec.projectId, rec.source, rec.name, rec.config ?? ".claude", rec.path);
     if (!r.ok) throw new HttpError(409, "conflict", `${rec.name} was not started: its channel connection could not be prepared (${r.reason.slice(0, 200)})`);
     const channel = { url: url.replace(/\/hooks$/, "/mcp"), name: rec.name };
-    return rec.hooks ? { channel, hooks: { url, name: rec.name } } : { channel };
+    return { channel };
   }
 
-  /** The owner turns Commander's hooks on or off for a remembered session; it applies at its next start. */
+  /**
+   * Commander's hooks for a native session: only off. They ran on every prompt and tool call of the session,
+   * so the owner's own typing waited on Commander; the owner's rule is plain Claude Code when typing directly,
+   * with Commander delivering outside messages only (into the empty input box).
+   */
   async setNativeHooks(projectId: string, source: string, name: string, on: boolean): Promise<{ hooks: boolean; appliesAt: "next start" }> {
     const rec = this.natives.find((r) => r.projectId === projectId && r.source === source && r.name === name);
     if (!rec) throw new HttpError(404, "not_found", "Commander has not seen a Claude Code session by that name in this project");
-    if (on && !this.deps.nativeHooks?.url(source)) throw new HttpError(409, "conflict", "there is no channel address this session's source can reach, so it could not report to Commander");
-    if (on) rec.hooks = true;
-    else delete rec.hooks;
+    if (on) throw new HttpError(409, "conflict", "Commander no longer runs hooks inside a session: what you type goes to Claude Code with nothing in between, and Commander only delivers outside messages when its input box is empty");
+    delete rec.hooks;
     await this.saveNatives();
-    return { hooks: on, appliesAt: "next start" };
+    return { hooks: false, appliesAt: "next start" };
   }
 
   /** The remembered session's account folder (".claude" when not known), for the agent channel's connect line. */
@@ -1301,7 +1308,7 @@ export class DirectService {
     // The switch's own channel install (prepared token in the target account's token file) is the connection.
     const url = this.deps.nativeHooks?.url(source) ?? null;
     const member = url !== null && (this.deps.nativeHooks?.member?.(projectId, source, name) ?? false);
-    const cmd = runCommand({ id, config }, config, flags, url && rec.hooks ? { url, name } : undefined, member ? { url: url.replace(/\/hooks$/, "/mcp"), name } : undefined);
+    const cmd = runCommand({ id, config }, config, flags, undefined, member ? { url: url.replace(/\/hooks$/, "/mcp"), name } : undefined);
     rec.flags = flags.map(([f, v]) => (v === undefined ? { f } : { f, v }));
     const list = await this.tmuxSessions(src);
     const running = "sessions" in list && list.sessions.some((t) => t.name === name);

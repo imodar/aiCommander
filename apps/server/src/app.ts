@@ -755,7 +755,9 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
   const hooksConfig = async (rec: DirectSession): Promise<string | null> => {
     const token = hookTokens.get(rec.id);
     hookTokens.delete(rec.id);
-    if (!token || process.env.AICOMMANDER_DIRECT_HOOKS === "0") return null;
+    // Off unless the server asks for them: a hook runs on every prompt and tool call, so typing into the
+    // session would wait on Commander (the owner's rule: plain Claude Code when typing directly).
+    if (!token || process.env.AICOMMANDER_DIRECT_HOOKS !== "1") return null;
     const file = store.files.root.join("system", "direct", "mcp", `${rec.id}.hooks.json`);
     await writeFile(file, JSON.stringify(hooksSettings(localChannelUrl.replace(/\/mcp$/, "/hooks"), token), null, 2), { mode: 0o600 });
     return file;

@@ -96,17 +96,11 @@ describe.skipIf(!hasTmux)("native sessions: start and restart from the project s
       expect(await waitFor(() => pane(lab, "orch"), (x) => x.includes(withFlags))).toContain(withFlags);
       expect(execFileSync("tmux", ["-L", lab, "display-message", "-p", "-t", "=orch:", "#{pane_current_path}"]).toString().trim()).toBe(work);
 
-      // Commander's hooks: turned on by the owner, they apply at the next start; a session that is not connected
-      // to the Agent Channel cannot get them, so it is not restarted at all (never silently without them).
+      // Commander's hooks cannot be turned on: the owner's typing goes to Claude Code with nothing in between.
       const on = await s.app.inject({ method: "POST", url: `/api/direct/projects/${p.id}/native/hooks`, headers: b.headers(), payload: { source: "lab", session: "orch", on: true } });
-      expect(on.json()).toEqual({ hooks: true, appliesAt: "next start" });
-      expect((await live()).find((x) => x.name === "orch")?.native).toMatchObject({ hooks: true });
-      const before = pane(lab, "orch");
-      const refused = await s.app.inject({ method: "POST", url: `/api/direct/projects/${p.id}/native/start`, headers: b.headers(), payload: { source: "lab", session: "orch" } });
-      expect(refused.statusCode).toBe(409);
-      expect(refused.body).toMatch(/its channel connection could not be prepared \(it is not connected to the Agent Channel yet\)/);
-      expect(pane(lab, "orch")).toBe(before);
-      await s.app.inject({ method: "POST", url: `/api/direct/projects/${p.id}/native/hooks`, headers: b.headers(), payload: { source: "lab", session: "orch", on: false } });
+      expect(on.statusCode).toBe(409);
+      expect((await live()).find((x) => x.name === "orch")?.native).not.toHaveProperty("hooks");
+      expect((await s.app.inject({ method: "POST", url: `/api/direct/projects/${p.id}/native/hooks`, headers: b.headers(), payload: { source: "lab", session: "orch", on: false } })).json()).toEqual({ hooks: false, appliesAt: "next start" });
 
       // Launch settings that cannot be carried exactly: nothing is restarted, and the reason names the flag only.
       execFileSync("tmux", ["-L", lab, "kill-session", "-t", "=orch"]);

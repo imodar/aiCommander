@@ -72,6 +72,8 @@ describe.skipIf(!hasTmux)("agent channel: native sessions talk to Commander and 
     execFileSync("tmux", ["-L", lab, "new-session", "-d", "-s", "tl", "-x", "80", "-y", "20", "sh"]);
     execFileSync("tmux", ["-L", lab, "new-session", "-d", "-s", "orch", "-x", "200", "-y", "40", "sh", "-c", `while IFS= read -r l; do echo "orch-got[$l]"; done`]);
     try {
+      // Hooks for Commander-started sessions are opt-in on the server (off by default: typing stays direct).
+      process.env.AICOMMANDER_DIRECT_HOOKS = "1";
       s = await startServer({ config: { workspaceRoots: [path.join(base, "repos")] }, orchestratorDefaults: { claudePath: fake }, direct: { commanderSocket: own } });
       const b = await login(s.app);
       const p = await createProject(s.app, b, "alpha");
@@ -206,6 +208,7 @@ describe.skipIf(!hasTmux)("agent channel: native sessions talk to Commander and 
       expect((await s.app.inject({ method: "DELETE", url: `/api/direct/sessions/${rec.id}`, headers: b.headers() })).statusCode).toBe(204);
       await expect(mcp(url, mainToken)).rejects.toThrow();
     } finally {
+      delete process.env.AICOMMANDER_DIRECT_HOOKS;
       await rm(base, { recursive: true, force: true });
     }
   }, 40_000);
