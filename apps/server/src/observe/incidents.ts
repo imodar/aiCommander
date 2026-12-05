@@ -60,6 +60,25 @@ export interface Finding {
   state: string;
   /** Text of the notice to the responsible agent (notify_responsible_agent only). */
   notice?: string;
+  /** The agent this is about (the one that must run or read), so the owner sees one cause per agent. */
+  agent?: AgentRef;
+}
+
+/** An agent named in an incident: its name, and "<source>/<session>" when its session is known. */
+export interface AgentRef {
+  name: string;
+  key: string | null;
+}
+
+const refOf = (input: ProjectInput, name: string): AgentRef => ({ name, key: input.agents?.find((a) => a.name === name)?.key ?? null });
+
+/** A wait as people say it: 45 s, 12 min, 5 h, 3 d. */
+export function dur(ms: number): string {
+  const s = Math.max(0, Math.round(ms / 1000));
+  if (s < 90) return `${s} s`;
+  if (s < 90 * 60) return `${Math.round(s / 60)} min`;
+  if (s < 36 * 3600) return `${Math.round(s / 3600)} h`;
+  return `${Math.round(s / 86400)} d`;
 }
 
 export interface RuleResult {
@@ -222,7 +241,7 @@ export function ruleMessageQueued(input: ProjectInput, t0: Thresholds): RuleResu
       subject,
       scope: "agent",
       title: `${stuck.length} message${stuck.length === 1 ? "" : "s"} to ${g.name} not read`,
-      impact: `${g.name} has not read ${stuck.length === 1 ? "a message" : `${stuck.length} messages`} (oldest since ${oldest.submittedAt}); senders wait on it.`,
+      impact: `${g.name} has not read ${stuck.length === 1 ? "a message" : `${stuck.length} messages`} (the oldest for ${dur(age(input.now, oldest.submittedAt) ?? 0)}); senders wait on it.`,
       responsibleActor: busy ? g.name : "owner",
       allowedNextAction: busy ? "none" : "owner_decision",
       evidence: [
@@ -230,6 +249,7 @@ export function ruleMessageQueued(input: ProjectInput, t0: Thresholds): RuleResu
         { source: "dispatcher", observedAt: at, value: `waiting because: ${reason}`.slice(0, 600), confidence: "verified" },
       ],
       state: `${oldest.id}|${busy ? "busy" : "blocked"}`,
+      agent: refOf(input, g.name),
     });
   }
   return out;
@@ -254,6 +274,7 @@ export function ruleBlockedPrompt(input: ProjectInput, t: Thresholds): RuleResul
         allowedNextAction: "owner_decision",
         evidence: [{ source: a.paneSource, observedAt: a.paneAt ?? iso(input.now), value: `${a.paneReason} (since ${a.paneSince})`, confidence: a.paneConfidence }],
         state: a.pane,
+        agent: { name: a.name, key: a.key },
       });
     } else out.clear.push({ subject, evidence: [{ source: a.paneSource, observedAt: a.paneAt ?? iso(input.now), value: `screen shows: ${a.paneReason}`, confidence: a.paneConfidence }] });
   }
@@ -284,6 +305,7 @@ export function ruleRuntimeDown(input: ProjectInput, t: Thresholds): RuleResult 
           { source: "comms journal", observedAt: iso(input.now), value: `${a.unread} unread, ${a.openRequests} open request(s)`, confidence: "verified" },
         ],
         state: a.pane,
+        agent: { name: a.name, key: a.key },
       });
     } else out.clear.push({ subject, evidence: [{ source: a.paneSource, observedAt: a.paneAt ?? iso(input.now), value: down ? `${a.paneReason}; no unread message or open request` : `screen shows: ${a.paneReason}`, confidence: a.paneConfidence }] });
   }
@@ -422,6 +444,7 @@ export function ruleLostHeartbeat(input: ProjectInput, t: Thresholds): RuleResul
             { source: "agent identities", observedAt: at, value: `binding active, ${a.openRequests} open request(s)`, confidence: "verified" },
           ],
           state: a.presence,
+          agent: { name: a.name, key: a.key },
         });
       } else if (!unreadable) out.clear.push({ subject, evidence: [{ source: a.paneSource, observedAt: a.paneAt ?? at, value: `screen readable: ${a.paneReason}`, confidence: a.paneConfidence }] });
     }
@@ -488,6 +511,7 @@ export function ruleAccountLimit(input: ProjectInput): RuleResult {
         allowedNextAction: "owner_decision",
         evidence: [{ source: `${a.paneSource} (screen text)`, observedAt: a.paneAt ?? iso(input.now), value: `"${hit.line}"`, confidence: "inferred" }],
         state: hit.kind,
+        agent: { name: a.name, key: a.key },
       });
     } else out.clear.push({ subject, evidence: [{ source: `${a.paneSource} (screen text)`, observedAt: a.paneAt ?? iso(input.now), value: "no Claude Code usage-limit or sign-in error on screen", confidence: "inferred" }] });
   }
@@ -522,6 +546,7 @@ export function ruleInboxToolsHidden(input: ProjectInput): RuleResult {
         { source: `${b.definition} (as last imported into Commander)`, observedAt: b.observedAt, value: `tools: ${b.tools.join(", ")}`.slice(0, 600), confidence: "verified" },
       ],
       state: `${b.agent}|${b.missing.join(",")}`,
+      agent: { name: a.name, key: a.key },
     });
   }
   return out;
@@ -548,8 +573,8 @@ export function ruleUrgentUnread(input: ProjectInput, t0: Thresholds): RuleResul
       rule: "urgent-unread",
       subject: `message:${m.id}`,
       scope: "message",
-      title: `${m.priority} message to ${m.to.name} not read after ${Math.round(waited / 1000)} s`,
-      impact: `${m.from.name} asked ${m.to.name} with ${m.priority} priority${m.action ? ` to: ${m.action}` : ""}; it has not read it (target ${Math.round(t.urgentAckMs / 1000)} s).`,
+      title: `${m.priority} message to ${m.to.name} not read after ${dur(waited)}`,
+      impact: `${m.from.name} asked ${m.to.name} with ${m.priority} priority${m.action ? ` to: ${m.action}` : ""}; it has not read it (target ${dur(t.urgentAckMs)}).`,
       responsibleActor: "owner",
       allowedNextAction: "owner_decision",
       evidence: [
@@ -558,6 +583,7 @@ export function ruleUrgentUnread(input: ProjectInput, t0: Thresholds): RuleResul
         ...(comm ? [{ source: "communication health", observedAt: at, value: `${comm.state}: ${comm.reason}`.slice(0, 600), confidence: "verified" as const }] : []),
       ],
       state: `${m.id}|${m.status}`,
+      agent: refOf(input, m.to.name),
     });
   }
   return out;
@@ -588,7 +614,7 @@ export function ruleActionStalled(input: ProjectInput, t0: Thresholds): RuleResu
       subject: `message:${m.id}`,
       scope: "message",
       title: m.actionState === "accepted" ? `${m.to.name} accepted "${m.action ?? "a request"}" and has not started it` : `${m.to.name}'s "${m.action ?? "request"}" has no update`,
-      impact: `${m.from.name} waits on it since ${since}; no progress is reported.`,
+      impact: `${m.from.name} waits on it for ${dur(age(input.now, since) ?? 0)}; no progress is reported.`,
       responsibleActor: m.to.name,
       allowedNextAction: "notify_responsible_agent",
       evidence: [{ source: "comms journal", observedAt: at, value: `${m.id}: action ${m.actionState} since ${since}${m.actionNote ? `; note: ${m.actionNote}` : ""}`.slice(0, 600), confidence: "verified" }],
@@ -623,6 +649,7 @@ export function ruleCommunicationBroken(input: ProjectInput): RuleResult {
       allowedNextAction: "owner_decision",
       evidence: [{ source: "communication health", observedAt: at, value: `${c.state}: ${c.reason}${c.runtimeStartedAt ? `; runtime started ${c.runtimeStartedAt}` : ""}${c.lastCallAt ? `; last channel call ${c.lastCallAt}` : "; no channel call known"}`.slice(0, 600), confidence: "verified" }],
       state: `${c.state}|${c.runtimeStartedAt ?? "-"}`,
+      agent: { name: a.name, key: a.key },
     });
   }
   return out;
@@ -708,6 +735,8 @@ export const Incident = z.strictObject({
   suppressed: z.string().max(300).nullable(),
   ownerNotifiedAt: z.string().nullable(),
   ownerNotifiedHash: z.string().max(16).nullable(),
+  /** The agent it is about (absent in incidents written before this field). */
+  agent: z.strictObject({ name: z.string().max(64), key: z.string().max(300).nullable() }).nullable().optional(),
 });
 export type Incident = z.infer<typeof Incident>;
 
@@ -810,7 +839,7 @@ export class IncidentBook {
           action = "owner_decision";
           impact = `${impact} (no agent called ${f.responsibleActor} is registered in this project, so it cannot be told)`.slice(0, 600);
         }
-        const base = { rule: f.rule, projectId, subject: f.subject, scope: f.scope, title: f.title.slice(0, 300), impact: impact.slice(0, 600), responsibleActor: f.responsibleActor.slice(0, 64), allowedNextAction: action, evidence: f.evidence.slice(0, 10), lastSeen: at };
+        const base = { rule: f.rule, projectId, subject: f.subject, scope: f.scope, title: f.title.slice(0, 300), impact: impact.slice(0, 600), responsibleActor: f.responsibleActor.slice(0, 64), allowedNextAction: action, evidence: f.evidence.slice(0, 10), lastSeen: at, agent: f.agent ?? null };
         if (cur && cur.status === "open") {
           const before = cur.stateHash;
           Object.assign(cur, base);

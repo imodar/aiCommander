@@ -16,6 +16,7 @@ import {
   type SwitchOperation,
   switchApi,
 } from "../api/comms";
+import { directApi } from "../api/direct";
 import { relativeTime } from "../lib/format";
 import { Badge, Button, Icon, type Tone } from "./ui";
 
@@ -533,34 +534,201 @@ export function ControlBar({ projectId, control, onChanged }: { projectId: strin
 const actionText: Record<Incident["allowedNextAction"], string> = {
   none: "Commander only watches it",
   notify_responsible_agent: "Commander tells the responsible agent (bounded tries)",
-  owner_decision: "Needs your decision",
+  owner_decision: "Needs you",
 };
 
+const ISO = /\b\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z\b/g;
+/** Times as people read them: ISO stamps become "3h ago", long second counts become hours or days. */
+export function humanize(text: string, now = Date.now()): string {
+  return text.replace(ISO, (iso) => relativeTime(iso, now)).replace(/\b(\d{3,}) s\b/g, (_m, n: string) => {
+    const s = Number(n);
+    return s < 5400 ? `${Math.round(s / 60)} min` : s < 129_600 ? `${Math.round(s / 3600)} h` : `${Math.round(s / 86_400)} d`;
+  });
+}
+
+const needsOwner = (i: Incident) => i.allowedNextAction === "owner_decision" || i.escalated;
+
+/** Most basic cause first: an agent that is not running explains every unread message to it. */
+const ROOT_ORDER = ["runtime-down", "account-limit", "blocked-prompt", "inbox-tools-hidden", "communication-broken", "lost-heartbeat", "message-queued", "urgent-unread"];
+const rank = (i: Incident) => {
+  const n = ROOT_ORDER.indexOf(i.rule);
+  return n < 0 ? ROOT_ORDER.length : n;
+};
+
+export interface IncidentGroup {
+  agent: { name: string; key: string | null };
+  root: Incident;
+  items: Incident[];
+}
+
+/** One card per agent for what needs the owner; the rest stays one item each. Pure, for tests. */
+export function groupIncidents(open: Incident[]): { groups: IncidentGroup[]; single: Incident[] } {
+  const by = new Map<string, Incident[]>();
+  const single: Incident[] = [];
+  for (const i of open) {
+    if (i.agent?.name && needsOwner(i)) by.set(i.agent.name, [...(by.get(i.agent.name) ?? []), i]);
+    else single.push(i);
+  }
+  const groups: IncidentGroup[] = [];
+  for (const items of by.values()) {
+    if (items.length === 1) {
+      single.push(items[0]!);
+      continue;
+    }
+    const sorted = [...items].sort((a, b) => rank(a) - rank(b) || a.firstSeen.localeCompare(b.firstSeen));
+    const root = sorted[0]!;
+    const key = sorted.find((i) => i.agent?.key)?.agent?.key ?? null;
+    groups.push({ agent: { name: root.agent!.name, key }, root, items: sorted });
+  }
+  return { groups, single };
+}
+
+/** What the owner does about a group, in one line, and whether Commander can do it with one button. */
+export function groupAdvice(g: IncidentGroup): { title: string; action: string; button: "start" | "restart" | null } {
+  const n = g.agent.name;
+  switch (g.root.rule) {
+    case "runtime-down":
+      return { title: `${n} is not running`, action: `Start ${n}; it then reads what waits for it.`, button: "start" };
+    case "inbox-tools-hidden":
+    case "communication-broken":
+      return { title: `${n} cannot read its messages`, action: `Restart ${n} so it loads Commander's tools, then it reads what waits for it.`, button: "restart" };
+    case "blocked-prompt":
+      return { title: g.root.title, action: `Open ${n} on this screen and answer its question.`, button: null };
+    case "account-limit":
+      return { title: g.root.title, action: `Wait for the limit to reset, or switch ${n} to another account.`, button: null };
+    case "lost-heartbeat":
+      return { title: g.root.title, action: `Open ${n} on this screen and check it is still working.`, button: null };
+    default:
+      return { title: `${n} is not reading its messages`, action: `Open ${n} on this screen and check what it is doing; restart it if it is stuck.`, button: "restart" };
+  }
+}
+
+/** How many messages wait on the agent, and how many of them are urgent. */
+function waitingLine(g: IncidentGroup): string | null {
+  const queued = g.items.find((i) => i.rule === "message-queued");
+  const count = queued ? Number(/^(\d+) message/.exec(queued.title)?.[1] ?? 0) : 0;
+  const urgent = g.items.filter((i) => i.rule === "urgent-unread").length;
+  const total = Math.max(count, urgent);
+  if (!total) return null;
+  return `${total} message${total === 1 ? "" : "s"} wait for it${urgent ? `, ${urgent} of them high priority` : ""}.`;
+}
+
+function EvidenceList({ i }: { i: Incident }) {
+  const rows = i.evidence.filter((e) => e.value.trim());
+  if (!rows.length) return null;
+  return (
+    <ul className="flex flex-col gap-0.5 ps-gutter-sm">
+      {rows.map((e, n) => (
+        <li key={n} className="break-words text-on-surface-variant">
+          {e.source} · {relativeTime(e.observedAt)}: {humanize(e.value)}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 function IncidentItem({ i }: { i: Incident }) {
+  const hasEvidence = i.evidence.some((e) => e.value.trim());
   return (
     <li className="rounded bg-surface-container-low p-gutter-sm flex flex-col gap-0.5">
       <span className="flex flex-wrap items-center gap-gutter-xs font-label text-label-sm">
-        <Badge tone={i.allowedNextAction === "owner_decision" || i.escalated ? "warning" : "primary"}>{i.escalated ? "Needs you (tries used up)" : actionText[i.allowedNextAction]}</Badge>
+        <Badge tone={needsOwner(i) ? "warning" : "primary"}>{i.escalated ? "Needs you (tries used up)" : actionText[i.allowedNextAction]}</Badge>
         <span className="text-on-surface-variant">since {relativeTime(i.firstSeen)}</span>
       </span>
-      <span className="font-title text-title-sm">{i.title}</span>
-      <span className="font-body text-body-sm text-on-surface-variant">{i.impact}</span>
-      <span className="font-body text-body-sm">Responsible: {i.responsibleActor}</span>
-      {i.suppressed && <span className="font-body text-body-sm text-on-surface-variant">Not acted on: {i.suppressed}</span>}
+      <span className="font-title text-title-sm">{humanize(i.title)}</span>
+      <span className="font-body text-body-sm text-on-surface-variant">{humanize(i.impact)}</span>
+      {i.responsibleActor !== "owner" && <span className="font-body text-body-sm">Responsible: {i.responsibleActor}</span>}
+      {i.suppressed && <span className="font-body text-body-sm text-on-surface-variant">Not acted on: {humanize(i.suppressed)}</span>}
       {i.attempts.length > 0 && (
         <span className="font-body text-body-sm text-on-surface-variant">
-          {i.attempts.length} follow-up{i.attempts.length === 1 ? "" : "s"}, last {relativeTime(i.attempts.at(-1)!.at)} ({i.attempts.at(-1)!.result})
+          Commander reminded {i.responsibleActor} {i.attempts.length} time{i.attempts.length === 1 ? "" : "s"}, last {relativeTime(i.attempts.at(-1)!.at)}
+        </span>
+      )}
+      {hasEvidence && (
+        <details className="font-body text-body-sm">
+          <summary className="cursor-pointer">Evidence</summary>
+          <EvidenceList i={i} />
+        </details>
+      )}
+    </li>
+  );
+}
+
+function GroupItem({ g, projectId }: { g: IncidentGroup; projectId: string }) {
+  const advice = groupAdvice(g);
+  const [busy, setBusy] = useState(false);
+  const [confirm, setConfirm] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const since = g.items.reduce((a, i) => (i.firstSeen < a ? i.firstSeen : a), g.root.firstSeen);
+  const waiting = waitingLine(g);
+  const key = g.agent.key;
+  const cut = key ? key.lastIndexOf("/") : -1;
+  const target = key && cut > 0 ? { source: key.slice(0, cut), session: key.slice(cut + 1) } : null;
+  const run = () => {
+    if (!target) return;
+    setBusy(true);
+    setError(null);
+    setConfirm(false);
+    directApi.startNative(projectId, target).then(
+      (r) => {
+        setBusy(false);
+        setNote(`${r.restarted ? "Restarted" : "Started"}. This clears once ${g.agent.name} reads its messages.`);
+      },
+      (e: unknown) => {
+        setBusy(false);
+        setError(e instanceof ApiRequestError ? e.message : String(e));
+      },
+    );
+  };
+  const label = advice.button === "start" ? `Start ${g.agent.name}` : `Restart ${g.agent.name}`;
+  return (
+    <li className="rounded bg-surface-container-low p-gutter-sm flex flex-col gap-gutter-xs" data-testid="incident-group">
+      <span className="flex flex-wrap items-center gap-gutter-xs font-label text-label-sm">
+        <Badge tone="warning">Needs you</Badge>
+        <span className="text-on-surface-variant">since {relativeTime(since)}</span>
+      </span>
+      <span className="font-title text-title-sm">{advice.title}</span>
+      {waiting && <span className="font-body text-body-sm">{waiting}</span>}
+      <span className="font-body text-body-sm">
+        <span className="font-semibold">What to do: </span>
+        {advice.action}
+      </span>
+      {advice.button && target && !note && (
+        <span className="flex flex-wrap items-center gap-gutter-xs">
+          {advice.button === "restart" && !confirm ? (
+            <Button className="py-0.5" disabled={busy} onClick={() => setConfirm(true)}>
+              <Icon name="sync" size={16} /> {label}
+            </Button>
+          ) : (
+            <Button variant="primary" className="py-0.5" disabled={busy} onClick={run}>
+              <Icon name={advice.button === "start" ? "play_arrow" : "sync"} size={16} /> {busy ? "Working…" : advice.button === "restart" ? `Yes, restart ${g.agent.name}` : label}
+            </Button>
+          )}
+          {confirm && (
+            <>
+              <span className="font-body text-body-sm text-on-surface-variant">What it is doing now stops; it continues its own conversation.</span>
+              <Button className="py-0.5" onClick={() => setConfirm(false)}>
+                Cancel
+              </Button>
+            </>
+          )}
+        </span>
+      )}
+      {note && <span className="font-body text-body-sm text-success">{note}</span>}
+      {error && (
+        <span role="alert" className="font-body text-body-sm text-error">
+          {error}
         </span>
       )}
       <details className="font-body text-body-sm">
-        <summary className="cursor-pointer">Evidence</summary>
-        <ul className="flex flex-col gap-0.5">
-          {i.evidence.map((e, n) => (
-            <li key={n} className="break-words">
-              <span className="text-on-surface-variant">
-                {e.source} · {relativeTime(e.observedAt)} · {e.confidence}:
-              </span>{" "}
-              {e.value}
+        <summary className="cursor-pointer text-on-surface-variant">Details ({g.items.length})</summary>
+        <ul className="flex flex-col gap-gutter-xs mt-1">
+          {g.items.map((i) => (
+            <li key={i.id} className="flex flex-col gap-0.5">
+              <span className="font-semibold">{humanize(i.title)}</span>
+              <span className="text-on-surface-variant">{humanize(i.impact)}</span>
+              <EvidenceList i={i} />
             </li>
           ))}
         </ul>
@@ -574,7 +742,8 @@ export function IncidentsPanel({ projectId }: { projectId: string }) {
   const v = usePolled((signal) => observeApi.incidents(projectId, signal), 20_000, [projectId]);
   const data: IncidentsView | null = v.data;
   const open = [...(data?.open ?? []), ...(data?.host.open ?? [])];
-  const blind = (data?.coverage ?? []).filter((c) => c.note !== "observed");
+  const { groups, single } = groupIncidents(open);
+  const blind = (data?.coverage ?? []).filter((c) => c.note !== "observed" && c.rule.trim() && c.note.trim());
   return (
     <section className="rounded-md bg-surface-container-lowest p-gutter-md flex flex-col gap-gutter-sm" aria-label="Bottlenecks">
       <div className="flex items-center justify-between gap-gutter-sm">
@@ -589,7 +758,10 @@ export function IncidentsPanel({ projectId }: { projectId: string }) {
       )}
       {open.length > 0 && (
         <ul className="flex flex-col gap-gutter-xs">
-          {open.map((i) => (
+          {groups.map((g) => (
+            <GroupItem key={g.agent.name} g={g} projectId={projectId} />
+          ))}
+          {single.map((i) => (
             <IncidentItem key={i.id} i={i} />
           ))}
         </ul>
@@ -600,7 +772,7 @@ export function IncidentsPanel({ projectId }: { projectId: string }) {
           <ul className="flex flex-col gap-0.5">
             {blind.map((c) => (
               <li key={c.rule}>
-                <span className="font-mono text-mono-sm">{c.rule}</span>: {c.note}
+                <span className="font-mono text-mono-sm">{c.rule}</span>: {humanize(c.note)}
               </li>
             ))}
           </ul>
