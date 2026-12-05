@@ -83,7 +83,7 @@ export function registerDirect(
     const pid = await project(req);
     const [live, log, branches, lane] = await Promise.all([direct.live(pid), ch.channel.recent(pid, 40).catch(() => []), direct.branches(pid).catch(() => null), direct.glmLane(pid)]);
     const sessions = ch.reconciler.assess(pid, live.sessions).map(({ session, channel }) => ({ ...session, channel }));
-    return { paused: live.paused, fix: live.fix, sources: live.sources.map(({ sessions: _s, ...rest }) => rest), sessions, channel: log, branches, lane };
+    return { paused: live.paused, fix: live.fix, helperUpdate: live.helperUpdate ?? null, sources: live.sources.map(({ sessions: _s, ...rest }) => rest), sessions, channel: log, branches, lane };
   });
 
   /**

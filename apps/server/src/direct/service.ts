@@ -140,7 +140,7 @@ export interface DirectDeps {
   /** The OS account Commander runs as (for the sudoers hint). */
   account?: string;
   /** sessionClaude: the claude command run inside a session's tmux server (tests use a stand-in). */
-  binaries?: Partial<Omit<TmuxBinaries, "helper">> & { python?: string; helperSocket?: string; helperConf?: string; sessionClaude?: string };
+  binaries?: Partial<Omit<TmuxBinaries, "helper">> & { python?: string; helperSocket?: string; helperConf?: string; helperPath?: string; sessionClaude?: string };
   /** tmux socket name for Commander's own sessions (tests use a private one). */
   commanderSocket?: string;
   /** Agent channel: path of an --mcp-config file that connects this session to Commander (a fresh token each launch). */
@@ -281,6 +281,9 @@ const HELPER = fileURLToPath(new URL("./pty-helper.py", import.meta.url));
 const DOCKER_CLIENT = fileURLToPath(new URL("./docker-client.py", import.meta.url));
 /** The root script that installs the docker helper for a container (shown to the owner). */
 const HELPER_SETUP = fileURLToPath(new URL("../../../../deploy/account/docker-access.sh", import.meta.url));
+const HELPER_SOURCE = fileURLToPath(new URL("../../../../deploy/account/docker-helper.py", import.meta.url));
+/** The body of a helper file without its first line (the installed copy's #! names this server's python). */
+const helperBody = (text: string) => text.slice(text.indexOf("\n") + 1);
 const MAX_BUFFER = 1024 * 1024;
 
 /**
@@ -314,6 +317,7 @@ export class DirectService {
   private readonly python: string;
   private readonly helperSocket: string;
   private readonly helperConf: string;
+  private readonly helperPath: string;
   private readonly spawnFn: typeof spawn;
   private readonly maxBridges: number;
   /** Sources found in the project's linked containers, per project (refreshed every minute). */
@@ -325,6 +329,7 @@ export class DirectService {
     const account = deps.account ?? os.userInfo().username;
     this.helperSocket = deps.binaries?.helperSocket ?? process.env.AICOMMANDER_DOCKER_HELPER_SOCKET ?? `/run/aicommander-docker-${account}.sock`;
     this.helperConf = deps.binaries?.helperConf ?? process.env.AICOMMANDER_DOCKER_HELPER_CONF ?? `/etc/aicommander/docker-${account}.conf`;
+    this.helperPath = deps.binaries?.helperPath ?? process.env.AICOMMANDER_DOCKER_HELPER_PATH ?? "/usr/local/libexec/aicommander-docker-helper";
     this.bin = {
       tmux: deps.binaries?.tmux ?? process.env.AICOMMANDER_TMUX ?? "tmux",
       docker: deps.binaries?.docker ?? process.env.AICOMMANDER_DOCKER ?? "/usr/bin/docker",
@@ -523,9 +528,36 @@ export class DirectService {
     return new Promise((resolve) => {
       execFile(argv[0]!, argv.slice(1), { env: bridgeEnv(), timeout: timeoutMs, maxBuffer: 1024 * 1024 }, (err, stdout, stderr) => {
         const code = err ? (typeof (err as { code?: unknown }).code === "number" ? ((err as { code: number }).code) : null) : 0;
-        resolve({ code, stdout: String(stdout), stderr: String(stderr || (err && code === null ? err.message : "")) });
+        let errText = String(stderr || (err && code === null ? err.message : ""));
+        // A refusal from a root helper older than this Commander: say so, with the one command that fixes it.
+        const update = code !== 0 && /docker helper refused: only Commander's own tmux commands/.test(errText) ? this.helperUpdate() : null;
+        if (update) errText = `${errText.trim()}. The docker helper installed on this server is older than this Commander version; run this once as root, then try again: ${update}`;
+        resolve({ code, stdout: String(stdout), stderr: errText });
       });
     });
+  }
+
+  private helperCheck: { at: number; command: string | null } | null = null;
+
+  /**
+   * The root command that brings the installed docker helper up to this Commander version, when the installed
+   * copy (root-owned, readable by all) differs from this version's deploy/account/docker-helper.py. Null when it
+   * matches, or when no helper is installed or used here.
+   */
+  helperUpdate(): string | null {
+    if (this.helperCheck && Date.now() - this.helperCheck.at < 30_000) return this.helperCheck.command;
+    let command: string | null = null;
+    try {
+      if (existsSync(this.helperSocket)) {
+        const installed = readFileSync(this.helperPath, "utf8");
+        const mine = readFileSync(HELPER_SOURCE, "utf8");
+        if (helperBody(installed) !== helperBody(mine)) command = `bash ${HELPER_SETUP} --refresh`;
+      }
+    } catch {
+      command = null; // not installed (or not readable): nothing to compare
+    }
+    this.helperCheck = { at: Date.now(), command };
+    return command;
   }
 
   private async tmuxSessions(src: Pick<TmuxSource, "kind" | "container" | "user" | "socket" | "sudo" | "helper">): Promise<{ sessions: TmuxSession[] } | { error: string }> {
@@ -637,7 +669,7 @@ export class DirectService {
   }
 
   /** Every session of the project with what it is doing now, for the project screen. */
-  async live(projectId: ProjectId): Promise<{ sources: SourceView[]; sessions: LiveSession[]; paused: boolean; fix: { command: string; sources: string[] } | null }> {
+  async live(projectId: ProjectId): Promise<{ sources: SourceView[]; sessions: LiveSession[]; paused: boolean; fix: { command: string; sources: string[] } | null; helperUpdate?: string | null }> {
     const v = await this.view(projectId);
     const rows: LiveSession[] = [];
     for (const src of v.sources) {
@@ -679,7 +711,7 @@ export class DirectService {
     // One root command for everything Commander cannot reach yet (each container once).
     const fixes = [...new Set(v.sources.filter((x) => x.state === "error" && x.setup).map((x) => x.setup!))];
     const fix = fixes.length ? { command: fixes.join(" && "), sources: v.sources.filter((x) => x.state === "error" && x.setup).map((x) => x.label) } : null;
-    return { sources: v.sources, sessions: rows, paused: v.paused, fix };
+    return { sources: v.sources, sessions: rows, paused: v.paused, fix, helperUpdate: this.helperUpdate() };
   }
 
   /**
