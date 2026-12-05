@@ -128,6 +128,47 @@ describe.skipIf(!hasTmux)("native sessions: start and restart from the project s
     }
   }, 40_000);
 
+  it("an agent whose Claude Code was closed by hand (its tmux session left at a shell) shows as stopped and starts again with its flags", async () => {
+    const home = await mkdtemp(path.join(os.tmpdir(), "aic-native-"));
+    const work = path.join(home, "code", "app");
+    await mkdir(path.join(home, ".local", "bin"), { recursive: true });
+    await mkdir(work, { recursive: true });
+    await writeFile(
+      path.join(home, ".local", "bin", "claude"),
+      `#!/bin/sh\n[ "$1" = mcp ] && exit 0\nmkdir -p "$HOME/.claude/sessions"\nprintf '{"pid":%s,"sessionId":"${ID}","cwd":"%s"}' $$ "$PWD" > "$HOME/.claude/sessions/$$.json"\necho "Claude Code ARGS[$*]"\nwhile IFS= read -r l; do [ "$l" = quit ] && exit 0; echo "got[$l]"; done\n`,
+    );
+    await chmod(path.join(home, ".local", "bin", "claude"), 0o755);
+    const lab = `aic-native-pm-${process.pid}`;
+    const own = `aic-native-pm-own-${process.pid}`;
+    sockets.push(lab, own);
+    const env = { ...process.env, HOME: home };
+    execFileSync("tmux", ["-L", lab, "new-session", "-d", "-s", "pm", "-x", "160", "-y", "30", "-c", work, "sh", "-c", `"$HOME/.local/bin/claude" --agent pm; exec sh`], { env });
+    try {
+      s = await startServer({ direct: { commanderSocket: own } });
+      const b = await login(s.app);
+      const p = await createProject(s.app, b, "alpha");
+      expect((await s.app.inject({ method: "PUT", url: "/api/direct/sources", headers: b.headers(), payload: { sources: [{ id: "lab", label: "Lab", kind: "local", socket: lab, projectId: p.id }] } })).statusCode).toBe(200);
+      type Row = { name: string; running: boolean; claude: boolean; state: string; native?: { resumes: string } };
+      const live = async () => ((await s!.app.inject({ method: "GET", url: `/api/direct/projects/${p.id}/live`, headers: b.headers() })).json() as { sessions: Row[] }).sessions;
+      await waitFor(() => pane(lab, "pm"), (x) => x.includes("ARGS[--agent pm]"));
+      await waitFor(live, (r) => r.find((x) => x.name === "pm")?.native?.resumes === "own");
+      // Its launch flags are read while it runs (in the background).
+      await new Promise((r) => setTimeout(r, 1500));
+
+      // Closed by hand: Claude Code exits, the tmux session stays at a shell.
+      execFileSync("tmux", ["-L", lab, "send-keys", "-t", "=pm:", "quit", "Enter"]);
+      const closed = await waitFor(live, (r) => r.find((x) => x.name === "pm")?.claude === false);
+      expect(closed.find((x) => x.name === "pm")).toMatchObject({ running: true, claude: false, state: "stopped", native: { resumes: "own" } });
+
+      const st = await s.app.inject({ method: "POST", url: `/api/direct/projects/${p.id}/native/start`, headers: b.headers(), payload: { source: "lab", session: "pm" } });
+      expect(st.json()).toEqual({ restarted: false, resumes: "own", launch: ["--agent pm"], launchKnown: true, hooks: false });
+      const again = `ARGS[--resume ${ID} --agent pm]`;
+      expect(await waitFor(() => pane(lab, "pm"), (x) => x.includes(again))).toContain(again);
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  }, 40_000);
+
   it("lists the accounts signed in there, signs another one in, and moves orch to it with the same conversation and its agent channel", async () => {
     const home = await mkdtemp(path.join(os.tmpdir(), "aic-acct-"));
     const work = path.join(home, "code", "app");

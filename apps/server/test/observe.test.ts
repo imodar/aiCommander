@@ -320,6 +320,29 @@ describe("incident book: notify once, bounded attempts, controls, unknown is nev
     expect(owner).toHaveLength(1);
   });
 
+  it("the owner's Retry starts the reminders again with new keys; Dismiss hides it until its state changes", async () => {
+    const book = await IncidentBook.load(store.files, { maxAttempts: 1, cooldownMs: 10 * MIN });
+    await book.step("prj_1", [result([finding()])], env());
+    clock += 11 * MIN;
+    await book.step("prj_1", [result([finding()])], env());
+    const id = book.list("prj_1").open[0]!.id;
+    expect(book.get(id)).toMatchObject({ escalated: true });
+    await book.retry(id, clock);
+    await book.step("prj_1", [result([finding()])], env());
+    expect(submits).toHaveLength(2);
+    expect(submits[1]!.key).not.toBe(submits[0]!.key);
+    expect(book.get(id)).toMatchObject({ escalated: false, attempts: [expect.objectContaining({ n: 1, result: "submitted" })] });
+
+    await book.dismiss(id, clock);
+    expect(book.list("prj_1").open).toEqual([]);
+    clock += 11 * MIN;
+    await book.step("prj_1", [result([finding()])], env());
+    expect(book.list("prj_1").open).toEqual([]);
+    expect(submits).toHaveLength(2); // a dismissed one is not chased
+    await book.step("prj_1", [result([finding({ state: "r-002" })])], env());
+    expect(book.list("prj_1").open).toHaveLength(1); // a new state shows again
+  });
+
   it("under STOP no agent is notified; under HOLD only the owner; while AI actions are paused no agent either", async () => {
     for (const [c, p] of [["stop", false], ["hold", false], ["none", true]] as const) {
       const book = await IncidentBook.load(store.files);

@@ -126,6 +126,16 @@ describe("messages to sessions", () => {
     expect(sends[0]!.body).toMatchObject({ to: "orch", text: "status of PR 12?" });
     expect(sends[1]!.body!.idempotencyKey).toBe(sends[0]!.body!.idempotencyKey);
   });
+  it("moves finished messages out of the open list", async () => {
+    routes["GET /api/comms/projects/prj_1/agents"] = () => json(200, { agents: [] });
+    const done = msg({ id: "cm_00000000000000000000000003", status: "received", waitReason: undefined as unknown as string });
+    const doneReq = msg({ id: "cm_00000000000000000000000004", status: "replied", kind: "request", action: "x", actionState: "done" });
+    const open = msg({ id: "cm_00000000000000000000000005", status: "replied", kind: "request", action: "y", actionState: "in_progress" });
+    render(<MessagesPanel projectId="prj_1" paused={false} msgs={{ data: { messages: [done, doneReq, open] }, error: null, refresh: vi.fn() }} />);
+    const list = await screen.findByRole("list", { name: "Recent messages" });
+    expect(within(list).getAllByRole("listitem").length).toBe(1);
+    expect(screen.getByText("Finished (2 latest)")).toBeTruthy();
+  });
 });
 
 describe("why a message waits", () => {
@@ -207,6 +217,14 @@ describe("bottlenecks", () => {
     await userEvent.click(screen.getByRole("button", { name: /Start pm/ }));
     await waitFor(() => expect(started).toEqual({ source: "lane1", session: "pm" }));
     expect(await screen.findByText(/Started\. This clears once pm reads its messages/)).toBeTruthy();
+    const dismissed: string[] = [];
+    for (let n = 1; n <= 5; n++)
+      routes[`POST /api/observe/projects/prj_1/incidents/inc_0000000000000000000${n}/dismiss`] = () => {
+        dismissed.push(`${n}`);
+        return json(200, { open: [], resolved: [], host: { open: [], resolved: [] }, evaluatedAt: now, coverage: [] });
+      };
+    await userEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    await waitFor(() => expect(dismissed.sort()).toEqual(["1", "2", "3", "4", "5"]));
   });
 });
 

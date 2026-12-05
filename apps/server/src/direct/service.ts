@@ -232,6 +232,13 @@ export function looksLikeClaude(lines: string[]): boolean {
   return /Claude Code|\? for shortcuts|esc to interrupt|bypass permissions|accept edits on|auto-accept edits|plan mode on|\/help for help/i.test(lines.slice(-30).join("\n"));
 }
 
+/** A plain shell waiting at its prompt: Claude Code was closed in this pane, whatever its scrollback still shows. */
+export function shellAtPrompt(lines: string[], command: string): boolean {
+  if (!/^-?(ba|z|da|k|fi|a)?sh$/.test(command)) return false;
+  const last = lines[lines.length - 1] ?? "";
+  return /[$#%]\s?$/.test(last) && !/[❯│╰]/.test(last);
+}
+
 /** Plain text of a captured pane: no trailing blank lines, long lines cut. */
 export function previewLines(captured: string, keep = 14): string[] {
   const lines = captured.replace(/\r/g, "").split("\n").map((l) => l.replace(/\s+$/, "").slice(0, 240));
@@ -703,7 +710,7 @@ export class DirectService {
         row.preview = await this.capture(row.source, row.name).catch(() => null);
         row.state = paneState(row.preview, row.running);
         // Claude Code runs as node (or a wrapper such as pi-claude): its screen says what it is.
-        if (!row.claude && row.preview && looksLikeClaude(row.preview)) row.claude = true;
+        if (!row.claude && row.preview && looksLikeClaude(row.preview) && !shellAtPrompt(row.preview, row.command)) row.claude = true;
       }
     };
     await Promise.all(Array.from({ length: Math.min(6, rows.length) }, worker));
@@ -860,6 +867,12 @@ export class DirectService {
     let changed = false;
     const now = nowTimestamp();
     for (const row of rows) {
+      if (!row.direct && !row.claude && row.source !== COMMANDER_SOURCE_ID) {
+        // Claude Code was closed by hand and its tmux session stays (a shell): still the remembered agent, so it can be started again.
+        const known = this.natives.find((r) => r.projectId === projectId && r.source === row.source && r.name === row.name);
+        if (known) row.state = "stopped";
+        if (known) row.native = { resumes: this.nativeResumes(known), account: known.resumeId ? (known.config ?? ".claude") : null, ...(known.startedAt ? { startedAt: known.startedAt } : {}), ...(known.hooks ? { hooks: true } : {}) };
+      }
       if (row.direct || !row.claude || !row.running || row.source === COMMANDER_SOURCE_ID || row.name.startsWith(SIGNIN_PREFIX)) continue;
       if (!/^\/[A-Za-z0-9._\/@+-]{0,500}$/.test(row.path)) continue;
       let rec = this.natives.find((r) => r.projectId === projectId && r.source === row.source && r.name === row.name);
@@ -874,7 +887,14 @@ export class DirectService {
       }
       rec.seenAt = now;
       row.native = { resumes: this.nativeResumes(rec), account: rec.resumeId ? (rec.config ?? ".claude") : null, ...(rec.startedAt ? { startedAt: rec.startedAt } : {}), ...(rec.hooks ? { hooks: true } : {}) };
-      if (!rec.idAt || Date.now() - Date.parse(rec.idAt) > SID_TTL_MS) void this.lookupSid(rec).catch(() => {});
+      if (!rec.idAt || Date.now() - Date.parse(rec.idAt) > SID_TTL_MS) {
+        // Its launch flags (--agent, ...) read once while it runs, so a Start after it was closed by hand keeps them.
+        const r = rec;
+        void this.lookupSid(r)
+          .catch(() => {})
+          .then(() => (r.flags ? undefined : this.readFlags(r)))
+          .catch(() => {});
+      }
     }
     const ok = new Map(sources.filter((x) => x.state === "ok").map((x) => [x.id, x]));
     for (const rec of this.natives) {
@@ -899,6 +919,17 @@ export class DirectService {
       });
     }
     if (changed) await this.saveNatives().catch(() => {});
+  }
+
+  private async readFlags(rec: NativeRecord): Promise<void> {
+    const snap = await this.snapshot(rec.projectId, rec.source, rec.name);
+    if (!snap) return;
+    const parsed = parseLaunchArgv(snap.argv);
+    if ("unknown" in parsed) return;
+    const next = parsed.flags.map(([f, v]) => (v === undefined ? { f } : { f, v }));
+    if (JSON.stringify(next) === JSON.stringify(rec.flags ?? null)) return;
+    rec.flags = next;
+    await this.saveNatives();
   }
 
   private async saveNatives(): Promise<void> {
@@ -963,14 +994,16 @@ export class DirectService {
     // run the session as another agent, without its definition's limits. Read from the running process; for a
     // stopped one, the flags last read. When they cannot be read or carried exactly, nothing is restarted.
     let flags: LaunchFlag[];
+    let snap: Awaited<ReturnType<DirectService["snapshot"]>> = null;
     if (running) {
-      let snap: Awaited<ReturnType<DirectService["snapshot"]>>;
       try {
         snap = await this.snapshot(projectId, source, name);
       } catch (e) {
         throw new HttpError(409, "conflict", `${name} was not restarted: its launch settings could not be read (${e instanceof Error ? e.message.slice(0, 160) : "error"}), and a restart without them could drop --agent and its limits`);
       }
-      if (!snap) throw new HttpError(409, "conflict", `${name} was not restarted: no Claude Code process was identified in its session, so its launch settings are not known`);
+    }
+    // Its tmux session is there but Claude Code was closed in it (a shell): started again in place, as a stopped one is.
+    if (snap) {
       const parsed = parseLaunchArgv(snap.argv);
       if ("unknown" in parsed) throw new HttpError(409, "conflict", `${name} was not restarted: its launch settings cannot be carried over exactly (${parsed.unknown.join(", ")}). Restart it in its own terminal.`);
       flags = parsed.flags;
@@ -989,7 +1022,7 @@ export class DirectService {
     rec.startedAt = rec.seenAt;
     rec.idAt = null; // look again once it runs
     await this.saveNatives().catch(() => {});
-    return { restarted: running, resumes, launch: flags.map(([f, v]) => (v === undefined ? f : `${f} ${v}`)), launchKnown: running || rec.flags !== undefined, hooks: !!hooks };
+    return { restarted: !!snap, resumes, launch: flags.map(([f, v]) => (v === undefined ? f : `${f} ${v}`)), launchKnown: !!snap || rec.flags !== undefined, hooks: !!hooks };
   }
 
   /**

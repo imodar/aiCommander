@@ -722,6 +722,24 @@ export class Observer {
     };
   }
 
+  incident(id: string) {
+    return this.deps.book.get(id);
+  }
+
+  async retry(id: string) {
+    return this.deps.book.retry(id, this.now());
+  }
+
+  async dismiss(id: string) {
+    return this.deps.book.dismiss(id, this.now());
+  }
+
+  /** One pass for one project now (the owner pressed Retry), the same as the loop's. */
+  async recheck(project: Project): Promise<void> {
+    const snap = await this.collect(project, true);
+    await this.evaluate(project.id, snap);
+  }
+
   incidentsView(projectId: string) {
     const mine = this.deps.book.list(projectId);
     const host = this.deps.book.list(null);
