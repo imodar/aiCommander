@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { ACCOUNTS_COMMAND, aliveCommand, hookToken, authCommand, mcpCheckCommand, PROCS_COMMAND, LIST_FORMAT, runCommand, sidCommand, snapCommand, tmuxArgv, xferCommand } from "../src/direct/tmux";
+import { ACCOUNTS_COMMAND, ACTIVITY_COMMAND, aliveCommand, hookToken, authCommand, mcpCheckCommand, PROCS_COMMAND, LIST_FORMAT, runCommand, sidCommand, snapCommand, tmuxArgv, xferCommand } from "../src/direct/tmux";
 import { IMPORT_COMMAND, MEMORY_COMMAND } from "../src/direct/service";
 import { createProject, login, startServer, type TestServer } from "./helpers";
 
@@ -246,6 +246,13 @@ describe.skipIf(!canRun)("docker helper: reaches tmux in an allowed container, r
     expect(await run(["lane1", "tmux", "new-window", "-d", "-n", "achan-procs", "-t", "=orch:", PROCS_COMMAND])).toMatchObject({ code: 0 });
     expect(await run(["lane1", "tmux", "new-window", "-d", "-n", "achan-procs", "-t", "=orch:", `${PROCS_COMMAND}; id`])).toMatchObject({ code: 126 });
     expect(await run(["lane1", "tmux", "show-options", "-gv", "@achan-procs"])).toMatchObject({ code: 0 });
+    // The live agent tree: only the exact read-only line, nothing appended or changed.
+    expect(await run(["lane1", "tmux", "new-window", "-d", "-n", "achan-act", "-t", "=orch:", ACTIVITY_COMMAND])).toMatchObject({ code: 0 });
+    expect(await run(["lane1", "tmux", "new-window", "-d", "-n", "achan-act", "-t", "=orch:", `${ACTIVITY_COMMAND}; id`])).toMatchObject({ code: 126 });
+    expect(await run(["lane1", "tmux", "new-window", "-d", "-n", "achan-act", "-t", "=orch:", ACTIVITY_COMMAND.replace("tail -n 40", "cat")])).toMatchObject({ code: 126 });
+    expect(await run(["lane1", "tmux", "show-options", "-gv", "@achan-act"])).toMatchObject({ code: 0 });
+    expect(await run(["lane1", "tmux", "set-option", "-gu", "@achan-act"])).toMatchObject({ code: 0 });
+    expect(await run(["lane1", "tmux", "show-buffer", "-b", "achan-00000000ac71"])).toMatchObject({ code: expect.any(Number) });
     expect(await run(["lane1", "tmux", "new-window", "-d", "-n", "achan-mcpck", "-c", "/tmp", "-t", "=orch:", mcpCheckCommand(".claude-b", "orch")])).toMatchObject({ code: 0 });
     expect(await run(["lane1", "tmux", "new-window", "-d", "-n", "achan-mcpck", "-c", "/tmp", "-t", "=orch:", mcpCheckCommand(".claude-b", "orch").replace("2>/dev/null)", "2>/dev/null; id)")])).toMatchObject({ code: 126 });
     expect(await run(["lane1", "tmux", "new-window", "-d", "-n", "achan-mcpck", "-c", "/tmp", "-t", "=orch:", mcpCheckCommand(".claude-b", "orch").replace("sha256sum", "cat")])).toMatchObject({ code: 126 });

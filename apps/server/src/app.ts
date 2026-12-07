@@ -59,6 +59,8 @@ import { AgentRegistry as AgentIdentities, type AgentIdentity } from "./comms/id
 import { Dispatcher } from "./comms/dispatcher";
 import { ProjectControls } from "./comms/controls";
 import { registerComms } from "./comms/routes";
+import { type Runner, SecretaryService } from "./secretary/service";
+import { registerSecretary } from "./secretary/routes";
 import { SwitchEngine } from "./direct/switch";
 import { HOOKS_PATH, hooksHandler, hooksSettings, Lifecycle } from "./channel/hooks";
 import { ChannelReconciler } from "./observe/reconcile";
@@ -116,6 +118,8 @@ export interface AppDeps {
   sshDir?: string;
   /** Direct mode terminal bridge overrides (tests). */
   direct?: { binaries?: { tmux?: string; docker?: string; python?: string; helperSocket?: string; helperConf?: string; helperPath?: string; sessionClaude?: string }; commanderSocket?: string };
+  /** Overrides how the secretary runs its model (tests). */
+  secretaryRunner?: Runner;
 }
 
 export interface AppContext {
@@ -912,6 +916,55 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
     const intervalMs = Number.isFinite(observeSeconds) && observeSeconds > 0 ? Math.max(5, observeSeconds) * 1000 : 0;
     const reconciler = new ChannelReconciler({ ctx, direct, channel, channelUrls, autoConnect: process.env.AICOMMANDER_DIRECT_AUTOCONNECT !== "0", loopActive: () => intervalMs > 0 });
     registerDirect(app, ctx, direct, { channel, channelUrls, reconciler, switches });
+    // The secretary (secretary/): only requests written in Commander's "Ask Commander" box. It sorts each one at once
+    // (answer from the live agent tree, a read-only run, a new parallel session, or a message to a named agent).
+    // Terminals and their composers never go through it.
+    const dd = direct;
+    const secretary = await SecretaryService.load({
+      files: store.files,
+      claudePath: async () => deps.orchestratorDefaults?.claudePath ?? (await cliCommand("claude-code", runtimesFile)),
+      accountEnv: async (id) => (id ? await accounts.envFor("claude-code", id as AccountId) : {}),
+      workdir: async (pid) => {
+        const r = await workspace.resolve(pid as ProjectIdT).catch((e: unknown) => ({ error: e instanceof Error ? e.message : String(e) }));
+        if (!r) return { reason: "Set this project's work location (a folder on this server) first." };
+        if ("error" in r) return { reason: r.error };
+        if (r.workspace.kind !== "local") return { reason: "This project works over SSH: parallel runs from Commander need a folder on this server." };
+        return { path: r.workspace.path };
+      },
+      tree: (pid) => dd.activity(pid as ProjectIdT),
+      agents: async (pid) => {
+        await refreshAgents(pid).catch(() => undefined);
+        const tree = await dd.activity(pid as ProjectIdT).catch(() => null);
+        return agentRegistry2.list(pid).filter((a) => !a.name.includes("~")).map((a) => {
+          const row = tree?.sources.find((s) => s.id === a.source)?.sessions.find((x) => x.tmuxSession === a.session);
+          return { name: a.name, state: row ? `${row.node.state}${row.node.title ? `: ${row.node.title.slice(0, 80)}` : ""}` : "state unknown" };
+        });
+      },
+      send: async (pid, owner, to, text, key) => {
+        const r = await dispatcher.submit({ projectId: pid, from: { kind: "owner", id: owner.id, name: owner.name }, to, text, kind: "message", idempotencyKey: key });
+        return { messageId: r.message.id };
+      },
+      messageStatus: (id) => {
+        const m = dispatcher.get(id);
+        return m ? { status: m.status, to: m.to.name } : null;
+      },
+      startSession: async (pid, o) => {
+        const rec = await dd.start(pid as ProjectIdT, { accountId: o.accountId, title: o.title, model: o.model, prompt: o.prompt, secretaryRequest: o.requestId });
+        void audit({ type: "secretary.session_started", outcome: "succeeded", actor: { kind: "service", id: "commander:secretary" }, projectId: pid as ProjectIdT, detail: `${rec.name} (${o.model}) for ${o.requestId}: ${o.title}`.slice(0, 300) }).catch(() => undefined);
+        return { id: rec.id, name: rec.name };
+      },
+      paused: () => writePause.paused,
+      notify: (pid) => bus.notify(pid as ProjectIdT),
+      log: (m) => app.log.warn(m),
+      ...(deps.secretaryRunner ? { runner: deps.secretaryRunner } : {}),
+    });
+    await secretary.recover((await store.listProjects()).map((x) => x.id)).catch(() => undefined);
+    secretary.start();
+    app.addHook("onClose", async () => secretary.stop());
+    registerSecretary(app, ctx, secretary, async (id) => {
+      const a = await accounts.get(id as AccountId);
+      if (a.kind !== "claude-cli") throw new HttpError(409, "conflict", "that account is not a Claude Code account");
+    });
     const ghMinutes = Number(process.env.AICOMMANDER_OBSERVE_GITHUB_MINUTES ?? 10);
     // The owner's watchdog thresholds per project and per agent (observe/thresholds.ts), over the environment's.
     const thresholdStore = await ThresholdStore.load(store.files, thresholdsFromEnv());

@@ -299,6 +299,10 @@ PROCS_BUFFER = "achan-00000000a0c0"
 PROCS_COMMAND = r'''o=$(mktemp) || exit 1; echo procs > "$o"; P=" $(tmux list-panes -a -F '#{pane_pid}:#{session_name}' 2>/dev/null | tr '\n' ' ')"; for f in "$HOME"/.claude*/sessions/[0-9]*.json; do [ -f "$f" ] || continue; p=${f##*/}; p=${p%.json}; [ -d /proc/$p ] || continue; c=${f%/sessions/*}; c=${c##*/}; s=$(sed -n 's/.*"sessionId": *"\([0-9a-f-]\{36\}\)".*/\1/p' "$f" | head -n 1); w=$(readlink /proc/$p/cwd 2>/dev/null); t=-; q=$p; n=0; while [ -n "$q" ] && [ "$q" != 0 ] && [ $n -lt 8 ]; do for e in $P; do if [ "${e%%:*}" = "$q" ]; then t=${e#*:}; break 2; fi; done; q=$(sed 's/.*) //' /proc/$q/stat 2>/dev/null | cut -d' ' -f2); n=$((n+1)); done; echo "proc $c $p ${s:--} $t ${w:--}" >> "$o"; done; tmux load-buffer -b achan-00000000a0c0 "$o"; r=$?; rm -f "$o"; tmux set-option -g @achan-procs $r'''
 
 
+# What every Claude Code process of the container user is doing (live agent tree): reads Claude Code's own
+# transcript files, writes nothing there. Exactly ACTIVITY_COMMAND in apps/server/src/direct/tmux.ts.
+ACTIVITY_COMMAND = r'''o=$(mktemp) || exit 1; echo "activity $(date +%s)" > "$o"; P=" $(tmux list-panes -a -F '#{pane_pid}:#{session_name}' 2>/dev/null | tr '\n' ' ')"; for f in "$HOME"/.claude*/sessions/[0-9]*.json; do [ -f "$f" ] || continue; p=${f##*/}; p=${p%.json}; [ -d /proc/$p ] || continue; d=${f%/sessions/*}; c=${d##*/}; s=$(sed -n 's/.*"sessionId": *"\([0-9a-f-]\{36\}\)".*/\1/p' "$f" | head -n 1); [ -n "$s" ] || continue; t=-; q=$p; n=0; while [ -n "$q" ] && [ "$q" != 0 ] && [ $n -lt 8 ]; do for e in $P; do if [ "${e%%:*}" = "$q" ]; then t=${e#*:}; break 2; fi; done; q=$(sed 's/.*) //' /proc/$q/stat 2>/dev/null | cut -d' ' -f2); n=$((n+1)); done; echo "@@proc $c $p $s $t" >> "$o"; for j in "$d"/projects/*/"$s".jsonl; do [ -f "$j" ] && [ ! -L "$j" ] || continue; echo "@@main $(stat -c %Y "$j")" >> "$o"; grep -e '"type":"ai-title"' -e '"type":"custom-title"' "$j" | tail -n 2 | cut -c1-600 >> "$o"; grep '"role":"user"' "$j" | grep -v -e '"tool_result"' -e '"isMeta":true' | tail -n 1 | cut -c1-3000 >> "$o"; grep '"name":"TodoWrite"' "$j" | tail -n 1 | cut -c1-6000 >> "$o"; tail -n 40 "$j" | cut -c1-3000 >> "$o"; b=${j%.jsonl}/subagents; [ -d "$b" ] && find "$b" -maxdepth 5 -type f -name 'agent-*.jsonl' -mmin -20 2>/dev/null | head -n 30 | while IFS= read -r a; do echo "@@sub $(stat -c %Y "$a") ${a#"$b"/}" >> "$o"; m=${a%.jsonl}.meta.json; [ -f "$m" ] && head -c 3000 "$m" | tr '\n' ' ' >> "$o"; echo >> "$o"; tail -n 15 "$a" | cut -c1-3000 >> "$o"; done; done; done; head -c 700000 "$o" > "$o.c"; tmux load-buffer -b achan-00000000ac71 "$o.c"; r=$?; rm -f "$o" "$o.c"; tmux set-option -g @achan-act $r'''
+
 ACCOUNTS_BUFFER = "achan-00000000acc0"
 # Lists the Claude account folders of the container user (name, signed in or not, email). Never reads
 # the sign-in itself. Exactly ACCOUNTS_COMMAND in apps/server/src/direct/tmux.ts.
@@ -419,6 +423,9 @@ def tmux_command(args, channels=frozenset()):
     elif cmd == "new-window" and rest[:3] == ["-d", "-n", "achan-procs"]:
         # Which Claude Code processes run under which account folder: only this exact, fixed line.
         ok = len(rest) == 6 and rest[3] == "-t" and target(rest[4], True) and rest[5] == PROCS_COMMAND
+    elif cmd == "new-window" and rest[:3] == ["-d", "-n", "achan-act"]:
+        # What the Claude Code processes are doing (live agent tree): only this exact, fixed, read-only line.
+        ok = len(rest) == 6 and rest[3] == "-t" and target(rest[4], True) and rest[5] == ACTIVITY_COMMAND
     elif cmd == "new-window" and rest[:3] == ["-d", "-n", "achan-accounts"]:
         # Which Claude accounts are signed in there: only this exact, fixed line.
         ok = len(rest) == 6 and rest[3] == "-t" and target(rest[4], True) and rest[5] == ACCOUNTS_COMMAND
@@ -440,9 +447,9 @@ def tmux_command(args, channels=frozenset()):
     elif cmd == "set-option" and rest[:2] == ["-u", "-t"]:
         ok = len(rest) == 4 and target(rest[2], True) and rest[3] in ("@achan-sid", "@achan-snap")
     elif cmd == "show-options":
-        ok = rest in (["-gv", "@achan-ok"], ["-gv", "@achan-mem"], ["-gv", "@achan-imp"], ["-gv", "@achan-acc"], ["-gv", "@achan-auth"], ["-gv", "@achan-xfer"], ["-gv", "@achan-alive"], ["-gv", "@achan-procs"], ["-gv", "@achan-mcpck"])
+        ok = rest in (["-gv", "@achan-ok"], ["-gv", "@achan-mem"], ["-gv", "@achan-imp"], ["-gv", "@achan-acc"], ["-gv", "@achan-auth"], ["-gv", "@achan-xfer"], ["-gv", "@achan-alive"], ["-gv", "@achan-procs"], ["-gv", "@achan-mcpck"], ["-gv", "@achan-act"])
     elif cmd == "set-option":
-        ok = rest in (["-gu", "@achan-ok"], ["-gu", "@achan-mem"], ["-gu", "@achan-imp"], ["-gu", "@achan-acc"], ["-gu", "@achan-auth"], ["-gu", "@achan-xfer"], ["-gu", "@achan-alive"], ["-gu", "@achan-procs"], ["-gu", "@achan-mcpck"])
+        ok = rest in (["-gu", "@achan-ok"], ["-gu", "@achan-mem"], ["-gu", "@achan-imp"], ["-gu", "@achan-acc"], ["-gu", "@achan-auth"], ["-gu", "@achan-xfer"], ["-gu", "@achan-alive"], ["-gu", "@achan-procs"], ["-gu", "@achan-mcpck"], ["-gu", "@achan-act"])
     return cmd if ok else None
 
 
