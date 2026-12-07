@@ -38,6 +38,7 @@ export async function startServer(opts: {
   workspaceExec?: AppDeps["workspaceExec"];
   memberRunner?: AppDeps["memberRunner"];
   direct?: AppDeps["direct"];
+  secretaryRunner?: AppDeps["secretaryRunner"];
   /** Opens a secret store (vault) in <root>/secrets for accounts and MCP servers. */
   secrets?: boolean;
   /** Registers extra routes/mounts before the app boots. */
@@ -78,7 +79,7 @@ export async function startServer(opts: {
     await mkdir(path.join(root, "secrets"), { mode: 0o700 });
     vault = await SecretVault.open(path.join(root, "secrets"), path.join(root, "data"));
   }
-  const { app, ctx } = await buildApp({ config, store, principals, vault, now: () => clock.t, sseHeartbeatMs: opts.sseHeartbeatMs ?? 15_000, advisorRuntimes: opts.advisorRuntimes, runtimeLookup: opts.runtimeLookup, ...(opts.runtimesFile ? { runtimesFile: opts.runtimesFile } : {}), ...(opts.fetch ? { fetch: opts.fetch } : {}), ...(opts.orchestratorDefaults ? { orchestratorDefaults: opts.orchestratorDefaults } : {}), ...(opts.workspaceExec ? { workspaceExec: opts.workspaceExec } : {}), ...(opts.memberRunner ? { memberRunner: opts.memberRunner } : {}), ...(opts.direct ? { direct: opts.direct } : {}), sshDir: path.join(root, "ssh") });
+  const { app, ctx } = await buildApp({ config, store, principals, vault, now: () => clock.t, sseHeartbeatMs: opts.sseHeartbeatMs ?? 15_000, advisorRuntimes: opts.advisorRuntimes, runtimeLookup: opts.runtimeLookup, ...(opts.runtimesFile ? { runtimesFile: opts.runtimesFile } : {}), ...(opts.fetch ? { fetch: opts.fetch } : {}), ...(opts.orchestratorDefaults ? { orchestratorDefaults: opts.orchestratorDefaults } : {}), ...(opts.workspaceExec ? { workspaceExec: opts.workspaceExec } : {}), ...(opts.memberRunner ? { memberRunner: opts.memberRunner } : {}), ...(opts.direct ? { direct: opts.direct } : {}), ...(opts.secretaryRunner ? { secretaryRunner: opts.secretaryRunner } : {}), sshDir: path.join(root, "ssh") });
   await opts.setup?.({ app, ctx, store });
   await app.ready();
   return {

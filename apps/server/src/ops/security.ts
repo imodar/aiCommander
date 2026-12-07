@@ -182,6 +182,8 @@ function securityEntry(e: SecurityEvent): AuditEntry {
     "direct.account_switch": `Claude account switch step by ${who}`,
     "direct.hooks_changed": `Commander hooks of a session changed by ${who}`,
     "recovery.action": `Bounded recovery action by ${who}`,
+    "secretary.settings_changed": `Secretary settings changed by ${who}`,
+    "secretary.session_started": `Secretary started a session for the owner`,
   };
   return {
     id: e.id,

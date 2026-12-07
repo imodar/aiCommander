@@ -490,6 +490,20 @@ export const PROCS_COMMAND =
   `for f in "$HOME"/.claude*/sessions/[0-9]*.json; do [ -f "$f" ] || continue; p=\${f##*/}; p=\${p%.json}; [ -d /proc/$p ] || continue; c=\${f%/sessions/*}; c=\${c##*/}; s=$(sed -n 's/.*"sessionId": *"\\([0-9a-f-]\\{36\\}\\)".*/\\1/p' "$f" | head -n 1); w=$(readlink /proc/$p/cwd 2>/dev/null); t=-; q=$p; n=0; while [ -n "$q" ] && [ "$q" != 0 ] && [ $n -lt 8 ]; do for e in $P; do if [ "\${e%%:*}" = "$q" ]; then t=\${e#*:}; break 2; fi; done; q=$(sed 's/.*) //' /proc/$q/stat 2>/dev/null | cut -d' ' -f2); n=$((n+1)); done; echo "proc $c $p \${s:--} $t \${w:--}" >> "$o"; done; ` +
   `tmux load-buffer -b ${PROCS_BUFFER} "$o"; r=$?; rm -f "$o"; tmux set-option -g @achan-procs $r`;
 
+/**
+ * What every running Claude Code process of the user is doing, for the live agent tree (direct/activity.ts):
+ * per process (found as in PROCS_COMMAND), its transcript's titles, last request, to-do list and last lines,
+ * and each subagent active in the last 20 minutes (its .meta.json and last lines). Lines are cut at 3000
+ * characters. Read-only: reads Claude Code's own files, never writes to them, installs nothing.
+ */
+export const ACTIVITY_BUFFER = "achan-00000000ac71";
+export const ACTIVITY_COMMAND =
+  `o=$(mktemp) || exit 1; echo "activity $(date +%s)" > "$o"; P=" $(tmux list-panes -a -F '#{pane_pid}:#{session_name}' 2>/dev/null | tr '\\n' ' ')"; ` +
+  `for f in "$HOME"/.claude*/sessions/[0-9]*.json; do [ -f "$f" ] || continue; p=\${f##*/}; p=\${p%.json}; [ -d /proc/$p ] || continue; d=\${f%/sessions/*}; c=\${d##*/}; s=$(sed -n 's/.*"sessionId": *"\\([0-9a-f-]\\{36\\}\\)".*/\\1/p' "$f" | head -n 1); [ -n "$s" ] || continue; t=-; q=$p; n=0; while [ -n "$q" ] && [ "$q" != 0 ] && [ $n -lt 8 ]; do for e in $P; do if [ "\${e%%:*}" = "$q" ]; then t=\${e#*:}; break 2; fi; done; q=$(sed 's/.*) //' /proc/$q/stat 2>/dev/null | cut -d' ' -f2); n=$((n+1)); done; echo "@@proc $c $p $s $t" >> "$o"; ` +
+  `for j in "$d"/projects/*/"$s".jsonl; do [ -f "$j" ] && [ ! -L "$j" ] || continue; echo "@@main $(stat -c %Y "$j")" >> "$o"; grep -e '"type":"ai-title"' -e '"type":"custom-title"' "$j" | tail -n 2 | cut -c1-600 >> "$o"; grep '"role":"user"' "$j" | grep -v -e '"tool_result"' -e '"isMeta":true' | tail -n 1 | cut -c1-3000 >> "$o"; grep '"name":"TodoWrite"' "$j" | tail -n 1 | cut -c1-6000 >> "$o"; tail -n 40 "$j" | cut -c1-3000 >> "$o"; ` +
+  `b=\${j%.jsonl}/subagents; [ -d "$b" ] && find "$b" -maxdepth 5 -type f -name 'agent-*.jsonl' -mmin -20 2>/dev/null | head -n 30 | while IFS= read -r a; do echo "@@sub $(stat -c %Y "$a") \${a#"$b"/}" >> "$o"; m=\${a%.jsonl}.meta.json; [ -f "$m" ] && head -c 3000 "$m" | tr '\\n' ' ' >> "$o"; echo >> "$o"; tail -n 15 "$a" | cut -c1-3000 >> "$o"; done; done; done; ` +
+  `head -c 700000 "$o" > "$o.c"; tmux load-buffer -b ${ACTIVITY_BUFFER} "$o.c"; r=$?; rm -f "$o" "$o.c"; tmux set-option -g @achan-act $r`;
+
 export interface AccountProcess {
   config: string;
   pid: number;

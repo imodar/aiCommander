@@ -11,6 +11,8 @@ import { ControlBar, IncidentsPanel, MessagesPanel, OpenSwitches, SwitchProgress
 import { NotifyCard } from "../components/NotifyCard";
 import { DelegationPanel } from "../components/DelegationPanel";
 import { TransferPanel } from "../components/Transfer";
+import { SecretaryPanel } from "../components/Secretary";
+import { AgentTreePanel } from "../components/AgentTree";
 import { Badge, Button, Icon, Loading, StateBox, type Tone } from "../components/ui";
 import type { IconName } from "../icons";
 import { relativeTime } from "../lib/format";
@@ -130,6 +132,8 @@ export function Workspace() {
   const sessions = live.data?.sessions ?? [];
   const remote = usePoll((signal) => remoteApi.list(projectId, signal), SLOW_MS * 3, [projectId]);
   const comms = usePoll((signal) => commsApi.messages(projectId, signal), 4000, [projectId]);
+  const commsAgents = usePoll((signal) => commsApi.agents(projectId, signal), 20_000, [projectId]);
+  const agentNames = (commsAgents.data ?? []).map((a) => a.name).filter((n) => !n.includes("~"));
   const laneTarget = picked?.startsWith("glm/") && live.data?.lane ? picked.slice(4) : null;
   const remoteTarget = picked?.startsWith("remote/")
     ? (() => {
@@ -154,6 +158,17 @@ export function Workspace() {
     setPicked(keyOf(s));
     storePick(projectId, keyOf(s));
     setMobileTab("work");
+  };
+  /** Opens a session's terminal from the agent tree or a secretary request (by source and tmux name). */
+  const openByName = (source: string, name: string) => {
+    const s = sessions.find((x) => x.source === source && x.name === name);
+    if (s) pick(s);
+    else {
+      setPicked(`${source}/${name}`);
+      storePick(projectId, `${source}/${name}`);
+      setMobileTab("work");
+      live.refresh();
+    }
   };
 
   if (!live.data && live.error) {
@@ -238,6 +253,8 @@ export function Workspace() {
           className={`${mobileTab === "overview" ? "flex" : "hidden"} lg:flex w-full lg:w-[26rem] shrink-0 flex-col gap-gutter-md min-h-0 lg:overflow-y-auto`}
           aria-label="Everything in this project"
         >
+          <SecretaryPanel projectId={projectId} agents={agentNames} onOpenSession={(name) => openByName("commander", name)} />
+          <AgentTreePanel projectId={projectId} onOpen={openByName} />
           <TransferPanel projectId={projectId} sessions={sessions} paused={live.data.paused} onChanged={live.refresh} />
           <Agents view={live.data} current={current} onPick={pick} projectId={projectId} onChanged={live.refresh} laneTarget={laneTarget} onOpenLane={openLane} remote={remote.data} remoteError={remote.error} remotePicked={remoteTarget ? remoteTarget.agent.name : null} onOpenRemote={openRemote} onRemoteChanged={remote.refresh} />
           <OpenSwitches projectId={projectId} accountName={(c) => accountName(c, null)} />

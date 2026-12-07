@@ -87,6 +87,15 @@ export function registerDirect(
   });
 
   /**
+   * The live agent tree: each Claude Code session of the project and its subagents, with the task each works on
+   * and its last tool, read passively from Claude Code's transcript files (no hooks, nothing typed).
+   */
+  app.get("/api/direct/projects/:pid/tree", async (req) => {
+    owner(req);
+    return direct.activity(await project(req));
+  });
+
+  /**
    * The owner connects every Claude Code session of the project that can be connected (and moves its
    * auto-memory into Commander) now, and waits for the result. Retries a recent failure at once.
    */

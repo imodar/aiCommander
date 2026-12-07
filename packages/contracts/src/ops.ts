@@ -59,6 +59,8 @@ export const SecurityEventType = z.enum([
   "direct.account_switch",
   "direct.hooks_changed",
   "recovery.action",
+  "secretary.settings_changed",
+  "secretary.session_started",
 ]);
 export type SecurityEventType = z.infer<typeof SecurityEventType>;
 

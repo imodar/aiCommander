@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { type ProjectId, nowTimestamp } from "@aicommander/contracts";
+import { type AgentNode, parseActivity, TranscriptReader } from "./activity";
 import { type ChatMessage, mergeChat, parseClaudeScreen } from "./chat";
 import { type LaneScreen, type LaneView, readGlmLane, readLaneScreen } from "./glm-lane";
 import type { CommanderStore } from "@aicommander/filestore";
@@ -42,6 +43,8 @@ import {
   parseProcs,
   PROCS_BUFFER,
   PROCS_COMMAND,
+  ACTIVITY_BUFFER,
+  ACTIVITY_COMMAND,
   authCommand,
   AUTH_BUFFER,
   type LaunchFlag,
@@ -86,6 +89,10 @@ export const DirectSession = z.strictObject({
   /** Claude Code's own session id (`--session-id` on start, `--resume` after a restart). */
   nativeSessionId: z.string().uuid(),
   createdAt: z.string(),
+  /** Claude Code's --model for this session (secretary-started sessions); absent = the account's default. */
+  model: z.enum(["haiku", "sonnet", "opus"]).optional(),
+  /** Started by the secretary for one of the owner's Commander requests (secretary/service.ts). */
+  secretaryRequest: z.string().regex(/^sr_[0-9a-f]{16}$/).optional(),
 });
 export type DirectSession = z.infer<typeof DirectSession>;
 const SessionsFile = z.strictObject({ schemaVersion: z.literal(1), sessions: z.array(DirectSession).max(200) });
@@ -215,6 +222,22 @@ export interface LiveSession {
   direct?: DirectSessionView;
   /** A Claude Code session Commander remembers (not one it started): it can be started or restarted from the project screen. */
   native?: { resumes: "own" | "latest" | "new"; startedAt?: string; account: string | null; hooks?: boolean };
+}
+
+/** The live agent tree of a project (DirectService.activity). */
+export interface ActivityView {
+  at: string;
+  sources: Array<{
+    id: string;
+    label: string;
+    kind: SourceView["kind"];
+    error?: string;
+    sessions: Array<{ tmuxSession: string | null; running: boolean; directId?: string; label?: string; model?: string; secretaryRequest?: string; node: AgentNode }>;
+  }>;
+}
+
+function unknownNode(name: string, id: string, title: string): AgentNode {
+  return { kind: "session", id, name, title, lastPrompt: null, currentStep: null, lastTool: null, model: null, idleSeconds: null, state: "unknown", children: [] };
 }
 
 /** What a Claude Code pane shows right now, from its last lines. Pure, for tests. */
@@ -1274,6 +1297,70 @@ export class DirectService {
     }
   }
 
+  private readonly transcripts = new TranscriptReader();
+  private readonly trees = new Map<string, { at: number; value: Promise<ActivityView> }>();
+
+  /** Commander-started sessions of a project (the secretary counts its own among them). */
+  ownSessions(projectId: string): DirectSession[] {
+    return this.sessions.filter((s) => s.projectId === projectId);
+  }
+
+  /**
+   * The live agent tree of a project: every Claude Code session it can see and each one's subagents, with
+   * what each works on and its last tool, read from Claude Code's own transcript files (direct/activity.ts).
+   * Read-only and passive: no hook, nothing typed. Cached for 4 seconds.
+   */
+  async activity(projectId: ProjectId): Promise<ActivityView> {
+    const hit = this.trees.get(projectId);
+    if (hit && Date.now() - hit.at < 4000) return hit.value;
+    const value = this.readActivity(projectId);
+    this.trees.set(projectId, { at: Date.now(), value });
+    value.catch(() => this.trees.delete(projectId));
+    return value;
+  }
+
+  private async readActivity(projectId: ProjectId): Promise<ActivityView> {
+    const v = await this.view(projectId);
+    const seen = new Set<string>();
+    const out: ActivityView["sources"] = [];
+    for (const src of v.sources) {
+      if (src.kind === "commander") {
+        const rows: ActivityView["sources"][number]["sessions"] = [];
+        for (const rec of this.sessions.filter((s) => s.projectId === projectId)) {
+          const running = src.sessions.find((t) => t.name === rec.name)?.direct?.running ?? false;
+          const acc = rec.accountId ? await this.deps.accountEnv(rec.accountId).catch(() => ({ configDir: null })) : { configDir: null };
+          const node = await this.transcripts.session(acc.configDir ?? path.join(os.homedir(), ".claude"), rec.nativeSessionId, rec.name).catch(() => null);
+          seen.add(rec.nativeSessionId);
+          rows.push({ tmuxSession: rec.name, running, directId: rec.id, label: rec.title, ...(rec.model ? { model: rec.model } : {}), ...(rec.secretaryRequest ? { secretaryRequest: rec.secretaryRequest } : {}), node: node ?? unknownNode(rec.name, rec.nativeSessionId, rec.title) });
+        }
+        out.push({ id: src.id, label: src.label, kind: src.kind, sessions: rows });
+        continue;
+      }
+      if (src.state !== "ok" || !src.sessions.length) continue;
+      const real = this.sourceById(src.id);
+      if (!real) continue;
+      try {
+        const r = await this.hidden(real, { window: "achan-act", target: src.sessions[0]!.name, cmd: ACTIVITY_COMMAND, option: "@achan-act", global: true, buffer: ACTIVITY_BUFFER, timeoutMs: 15_000, check: (t) => (t ?? "").startsWith("activity ") });
+        if (r.code !== "0" || !r.text) throw new Error("could not read what the sessions are doing");
+        const names = new Set(src.sessions.map((t) => t.name));
+        const rows: ActivityView["sources"][number]["sessions"] = [];
+        for (const a of parseActivity(r.text)) {
+          if (seen.has(a.sessionId)) continue;
+          // Outside tmux (VS Code, a plain terminal): shown for a container, whose user belongs to the project.
+          if (a.tmuxSession ? !names.has(a.tmuxSession) : src.kind !== "docker") continue;
+          seen.add(a.sessionId);
+          rows.push({ tmuxSession: a.tmuxSession, running: true, node: a.node });
+        }
+        out.push({ id: src.id, label: src.label, kind: src.kind, sessions: rows });
+      } catch (e) {
+        const update = this.helperUpdate();
+        const msg = e instanceof Error ? e.message : String(e);
+        out.push({ id: src.id, label: src.label, kind: src.kind, sessions: [], error: update && /refused|older/.test(msg) ? `The docker helper on this server is older than this Commander version; run once as root: ${update}` : msg.slice(0, 300) });
+      }
+    }
+    return { at: nowTimestamp(), sources: out };
+  }
+
   /**
    * Claude Code's own health check of the "commander" server under one account folder, in the session's
    * folder: whether it connects, and the SHA-256 of the token stored there (the token never leaves).
@@ -1389,7 +1476,7 @@ export class DirectService {
   // ---- Commander's own sessions ---------------------------------------------
 
   /** Starts Claude Code's own terminal UI in a new tmux session in the project's work folder. */
-  async start(projectId: ProjectId, input: { accountId: string | null; title?: string | undefined }): Promise<DirectSession> {
+  async start(projectId: ProjectId, input: { accountId: string | null; title?: string | undefined; model?: DirectSession["model"]; prompt?: string; secretaryRequest?: string }): Promise<DirectSession> {
     if (this.deps.paused()) throw new HttpError(423, "unavailable", "AI actions are paused (Backup & Recovery). Resume them to start a session.", true);
     const wd = await this.deps.workdirFor(projectId);
     if ("reason" in wd) throw new HttpError(409, "conflict", wd.reason);
@@ -1403,14 +1490,17 @@ export class DirectService {
       workdir: wd.path,
       nativeSessionId: randomUUID(),
       createdAt: nowTimestamp(),
+      ...(input.model ? { model: input.model } : {}),
+      ...(input.secretaryRequest ? { secretaryRequest: input.secretaryRequest } : {}),
     };
-    await this.launch(rec, false);
+    await this.launch(rec, false, input.prompt);
     await this.saveSessions([...this.sessions, rec]);
+    this.trees.delete(projectId); // the tree shows it (and the secretary counts it) at once
     return rec;
   }
 
   /** Native resume: a session whose tmux session is gone (server restart) continues with `claude --resume`. */
-  private async launch(rec: DirectSession, resume: boolean): Promise<void> {
+  private async launch(rec: DirectSession, resume: boolean, prompt?: string): Promise<void> {
     const claude = await this.deps.claudePath();
     if (!claude) throw new HttpError(409, "conflict", "Claude Code CLI not found on this server (CLAUDE_PATH or PATH)");
     const acc = rec.accountId ? await this.deps.accountEnv(rec.accountId) : { configDir: null };
@@ -1420,7 +1510,10 @@ export class DirectService {
     const mcpConfig = this.deps.channelConfig ? await this.deps.channelConfig(rec).catch(() => null) : null;
     // Lifecycle hooks go with the channel (same token): without the channel there is nothing to report to.
     const hooks = mcpConfig && this.deps.hooksConfig ? await this.deps.hooksConfig(rec).catch(() => null) : null;
-    const claudeArgs = [...(resume ? ["--resume", rec.nativeSessionId] : ["--session-id", rec.nativeSessionId]), ...(mcpConfig ? ["--mcp-config", mcpConfig] : []), ...(hooks ? ["--settings", hooks] : [])];
+    // A first request (from the secretary) is Claude Code's own positional prompt: the session starts working on it
+    // in its normal interactive terminal, which the owner can open, read and type into like any other.
+    const first = !resume && prompt?.trim() ? [prompt.replace(/^-+/, "").slice(0, 16_000)] : [];
+    const claudeArgs = [...(resume ? ["--resume", rec.nativeSessionId] : ["--session-id", rec.nativeSessionId]), ...(rec.model ? ["--model", rec.model] : []), ...(mcpConfig ? ["--mcp-config", mcpConfig] : []), ...(hooks ? ["--settings", hooks] : []), ...(first.length ? ["--", ...first] : [])];
     // One shell string (tmux 2.x runs the command with sh -c); every value is quoted.
     const cmd = ["exec", "env", ...envArgs, claude, ...claudeArgs].map((a, i) => (i === 0 ? a : sq(a))).join(" ");
     const r = await this.run(tmuxArgv(this.commanderSource(), this.bin, ["new-session", "-d", "-s", rec.name, "-x", "200", "-y", "50", "-c", rec.workdir, cmd]));
