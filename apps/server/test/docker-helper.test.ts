@@ -149,6 +149,12 @@ describe.skipIf(!canRun)("docker helper: reaches tmux in an allowed container, r
     expect(await run(["lane2", "tmux", "list-sessions", "-F", "#{session_name}"])).toMatchObject({ code: 126, out: expect.stringMatching(/not allowed/) });
     expect(await run(["lane1", "tmux", "kill-server"])).toMatchObject({ code: 126, out: expect.stringMatching(/only Commander's own tmux commands/) });
     expect(await run(["lane1", "tmux", "send-keys", "-t", "=orch:", "echo hi", "Enter"])).toMatchObject({ code: 126 });
+    // The owner's answer to a waiting question: one option number or navigation key, nothing else.
+    expect(await run(["lane1", "tmux", "send-keys", "-t", "=orch:", "2"])).toMatchObject({ code: 0 });
+    expect(await run(["lane1", "tmux", "send-keys", "-t", "=orch:", "Escape"])).toMatchObject({ code: 0 });
+    expect(await run(["lane1", "tmux", "send-keys", "-t", "=orch:", "y"])).toMatchObject({ code: 126 });
+    expect(await run(["lane1", "tmux", "send-keys", "-t", "=orch:", "12"])).toMatchObject({ code: 126 });
+    expect(await run(["lane1", "tmux", "send-keys", "-t", "=orch:", "C-c"])).toMatchObject({ code: 126 });
     expect(await run(["lane1", "tmux", "new-window", "-d", "-n", "achan-connect", "-c", "/tmp", "-t", "=orch:", "id"])).toMatchObject({ code: 126 });
     // Formats can run commands (#(...)): only Commander's exact list format passes.
     expect(await run(["lane1", "tmux", "list-sessions", "-F", "#(id)"])).toMatchObject({ code: 126 });

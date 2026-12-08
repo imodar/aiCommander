@@ -71,8 +71,16 @@ function Bubble({ m, onAnswer }: { m: ChatMessage; onAnswer?: (key: string) => v
     );
   if (m.role === "agent")
     return (
-      <div className="self-start max-w-[92%] rounded-lg bg-surface-container-low px-gutter-sm py-gutter-xs font-body text-body-md whitespace-pre-wrap break-words" dir="auto">
-        {m.text}
+      <div className="self-start max-w-[92%] rounded-lg bg-surface-container-low px-gutter-sm py-gutter-xs font-body text-body-md whitespace-pre-wrap break-words flex flex-col gap-gutter-xs" dir="auto">
+        {blocks(m.text).map((b, i) =>
+          b.code ? (
+            <pre key={i} dir="ltr" className="rounded bg-surface-container px-gutter-xs py-1 font-mono text-mono-sm whitespace-pre overflow-x-auto">
+              {b.text}
+            </pre>
+          ) : (
+            <span key={i}>{b.text}</span>
+          ),
+        )}
       </div>
     );
   if (m.role === "ask") {
@@ -125,4 +133,26 @@ function Bubble({ m, onAnswer }: { m: ChatMessage; onAnswer?: (key: string) => v
       <pre className="whitespace-pre-wrap break-words pl-gutter-sm border-l border-outline-variant mt-1">{body}</pre>
     </details>
   );
+}
+
+/**
+ * An agent reply split into prose and code: fenced blocks, and runs of table or box-drawing lines (they
+ * only line up in a monospace font with their own horizontal scroll).
+ */
+function blocks(text: string): Array<{ code: boolean; text: string }> {
+  const out: Array<{ code: boolean; text: string }> = [];
+  const push = (code: boolean, line: string) => {
+    const last = out[out.length - 1];
+    if (last && last.code === code) last.text += `\n${line}`;
+    else out.push({ code, text: line });
+  };
+  let fenced = false;
+  for (const line of text.split("\n")) {
+    if (/^\s*```/.test(line)) {
+      fenced = !fenced;
+      continue;
+    }
+    push(fenced || /^\s*[│┃|┌┏├┣└┗─━╭╰]/.test(line), line);
+  }
+  return out.map((b) => ({ code: b.code, text: b.code ? b.text : b.text.trim() })).filter((b) => b.text.length > 0);
 }

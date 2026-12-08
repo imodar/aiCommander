@@ -1,11 +1,12 @@
-import type { ProjectId } from "@aicommander/contracts";
+import type { Project, ProjectId } from "@aicommander/contracts";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
 import type { AppContext } from "../app";
 import { SSE_HEADERS } from "../events/sse";
 import { HttpError } from "../http/errors";
 import type { ChannelService } from "../channel/service";
-import type { DirectService } from "./service";
+import { BOARD_COLUMNS, buildBoard, type IssueInfo, type PullInfo } from "./board";
+import { ANSWER_KEY, type DirectService } from "./service";
 import type { SwitchEngine } from "./switch";
 import { TmuxSource } from "./tmux";
 import type { ChannelReconciler } from "../observe/reconcile";
@@ -27,6 +28,9 @@ const Resize = z.strictObject({ cols: z.number().int().min(10).max(1000), rows: 
 const NativeTarget = z.strictObject({ source: z.string().min(1).max(40), session: z.string().min(1).max(64) });
 const Start = z.strictObject({ accountId: z.string().max(80).nullable().default(null), title: z.string().max(120).optional() });
 const Sources = z.strictObject({ sources: z.array(TmuxSource).max(20) });
+const Answer = z
+  .strictObject({ source: z.string().min(1).max(40), session: z.string().min(1).max(64), key: z.string().regex(ANSWER_KEY).optional(), text: z.string().min(1).max(4000).optional() })
+  .refine((b) => (b.key === undefined) !== (b.text === undefined), "give either a key or a text");
 const Connect = z.strictObject({ source: z.string().min(1).max(40), session: z.string().min(1).max(64), name: z.string().min(1).max(40) });
 
 /**
@@ -50,6 +54,44 @@ export function registerDirect(
   direct: DirectService,
   ch: { channel: ChannelService; channelUrls: string[]; reconciler: ChannelReconciler; switches?: SwitchEngine },
 ): void {
+  const boards = new Map<string, { at: number; value: Promise<unknown> }>();
+  const ghCache = new Map<string, { at: number; value: Promise<{ pulls: PullInfo[]; issues: IssueInfo[]; repo: string | null; error: string | null }> }>();
+  /** The project's pull requests and issues (cached a minute: GitHub's rate limit is shared with the rest of Commander). */
+  const githubFor = (p: Project) => {
+    const hit = ghCache.get(p.id);
+    if (hit && Date.now() - hit.at < 60_000) return hit.value;
+    const value = (async () => {
+      const gh = await ctx.githubBindings.resolve(p).catch(() => null);
+      if (!gh) return { pulls: [], issues: [], repo: null, error: null };
+      if (!gh.client) return { pulls: [], issues: [], repo: gh.repo, error: gh.problem ?? "GitHub is not connected" };
+      try {
+        const [open, closed, issues] = await Promise.all([gh.client.tower.pulls(gh.repo, "open", 1, 50), gh.client.tower.pulls(gh.repo, "closed", 1, 20), gh.client.tower.issues(gh.repo, 30)]);
+        const str = (v: unknown) => (typeof v === "string" ? v : null);
+        const pull = (x: Record<string, unknown>): PullInfo => ({
+          number: Number(x.number),
+          title: String(x.title ?? "").slice(0, 300),
+          branch: String((x.head as { ref?: unknown } | null)?.ref ?? "").slice(0, 200),
+          state: x.merged_at ? "merged" : x.state === "open" ? "open" : "closed",
+          draft: x.draft === true,
+          url: String(x.html_url ?? ""),
+          author: str((x.user as { login?: unknown } | null)?.login),
+          at: str(x.merged_at) ?? str(x.updated_at),
+        });
+        return {
+          pulls: [...open, ...closed].map(pull).filter((x) => Number.isInteger(x.number) && /^https:\/\//.test(x.url)),
+          issues: issues
+            .map((x) => ({ number: Number(x.number), title: String(x.title ?? "").slice(0, 300), url: String(x.html_url ?? ""), labels: Array.isArray(x.labels) ? x.labels.map((l) => String((l as { name?: unknown }).name ?? "")).filter(Boolean) : [], at: str(x.updated_at) }))
+            .filter((x) => Number.isInteger(x.number) && /^https:\/\//.test(x.url)),
+          repo: gh.repo,
+          error: null,
+        };
+      } catch (e) {
+        return { pulls: [], issues: [], repo: gh.repo, error: e instanceof Error ? e.message.slice(0, 200) : "GitHub could not be read" };
+      }
+    })();
+    ghCache.set(p.id, { at: Date.now(), value });
+    return value;
+  };
   const localUrl = ch.channelUrls[0] ?? null;
   const publicUrl = ch.channelUrls.find((u) => /^https:\/\//.test(u)) ?? null;
   const owner = (req: FastifyRequest) => {
@@ -106,6 +148,67 @@ export function registerDirect(
     const live = await direct.live(pid);
     const results = await ch.reconciler.reconcile(pid, live.sessions, { actor: p.actor, ip: req.ip }, "owner");
     return { results };
+  });
+
+  /** Every session, in every project, that waits on the owner now (a question or a permission prompt on its screen). */
+  app.get("/api/direct/waiting", async (req) => {
+    owner(req);
+    const items = direct.waiting();
+    const names = new Map<string, string>();
+    for (const pid of new Set(items.map((w) => w.projectId))) names.set(pid, (await ctx.store.getProject(pid as ProjectId).catch(() => null))?.name ?? pid);
+    return { items: items.map((w) => ({ ...w, projectName: names.get(w.projectId) ?? w.projectId })), at: new Date().toISOString() };
+  });
+
+  /** The owner's answer to a waiting session: one key (an option number, arrows, Tab, Escape, Enter) or a line of text. */
+  app.post("/api/direct/projects/:pid/answer", async (req, reply) => {
+    owner(req);
+    const pid = await project(req);
+    const b = Answer.parse(req.body);
+    if (direct.paused()) throw new HttpError(423, "unavailable", "AI actions are paused (Backup & Recovery).", true);
+    await direct.answer(pid, b.source, b.session, { ...(b.key !== undefined ? { key: b.key } : {}), ...(b.text !== undefined ? { text: b.text } : {}) });
+    return reply.status(204).send();
+  });
+
+  /**
+   * The project board (read-only kanban): Claude Code's own plan steps, worktrees and branches, pull requests and
+   * issues, open problems and sessions waiting on the owner. Built from what each source shows; dispatches nothing.
+   */
+  app.get("/api/direct/projects/:pid/board", async (req) => {
+    owner(req);
+    const pid = await project(req);
+    const hit = boards.get(pid);
+    if (hit && Date.now() - hit.at < 8000) return hit.value;
+    const value = (async () => {
+      const p = await ctx.store.getProject(pid);
+      const [tree, git, gh, inc] = await Promise.all([
+        direct.activity(pid).catch(() => null),
+        direct.gitBoard(pid).catch(() => null),
+        p ? githubFor(p) : Promise.resolve({ pulls: [], issues: [], repo: null, error: null }),
+        Promise.resolve(ctx.incidents?.(pid)).catch(() => null),
+      ]);
+      const sessions = (tree?.sources ?? []).flatMap((s) => s.sessions.map((x) => ({ name: x.label ?? x.tmuxSession ?? x.node.name, node: x.node })));
+      const open = ((inc as { open?: Array<{ id: string; title: string; impact: string; responsibleActor: string; firstSeen: string; rule: string }> } | null)?.open ?? []).filter((x) => x.rule !== "blocked-prompt");
+      const cards = buildBoard({
+        now: Date.now(),
+        base: git?.base ?? null,
+        sessions,
+        worktrees: git?.worktrees ?? [],
+        branches: git?.branches ?? [],
+        pulls: gh.pulls,
+        issues: gh.issues,
+        problems: open.map((x) => ({ id: x.id, title: x.title, impact: x.impact, responsible: x.responsibleActor, at: x.firstSeen })),
+        waiting: direct.waiting().filter((w) => w.projectId === pid),
+      });
+      return {
+        at: new Date().toISOString(),
+        columns: BOARD_COLUMNS,
+        cards,
+        sources: { plan: tree !== null, git: git !== null, github: gh.repo, githubError: gh.error, incidents: inc !== null },
+      };
+    })();
+    boards.set(pid, { at: Date.now(), value });
+    value.catch(() => boards.delete(pid));
+    return value;
   });
 
   /** A session's conversation, read from its own screen (the owner's messages and the agent's replies). */

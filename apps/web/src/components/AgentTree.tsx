@@ -24,6 +24,47 @@ function ago(s: number | null): string {
 
 const shortModel = (m: string | null | undefined) => (m ? (/opus/.test(m) ? "opus" : /sonnet/.test(m) ? "sonnet" : /haiku/.test(m) ? "haiku" : m.replace(/^claude-/, "").slice(0, 16)) : null);
 
+const fmt = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n));
+
+/** How full the context window is: 200k tokens, or 1M once a session went past that (a 1M-context model). */
+function contextShare(n: AgentNode): number | null {
+  const c = n.usage?.context;
+  if (!c) return null;
+  const size = c > 200_000 || /\[1m\]/i.test(n.model ?? "") ? 1_000_000 : 200_000;
+  return Math.min(100, Math.round((c / size) * 100));
+}
+
+function Usage({ n }: { n: AgentNode }) {
+  const share = contextShare(n);
+  const u = n.usage;
+  const done = n.plan.filter((p) => p.status === "completed").length;
+  if (!u && !n.plan.length) return null;
+  const total = u ? u.input + u.output + u.cacheRead + u.cacheWrite : 0;
+  return (
+    <span className="flex items-center gap-gutter-xs font-mono text-mono-sm text-on-surface-variant flex-wrap">
+      {n.plan.length > 0 && (
+        <span title={n.plan.map((p) => `${p.status === "completed" ? "✓" : p.status === "in_progress" ? "▸" : "○"} ${p.text}`).join("\n")}>
+          plan {done}/{n.plan.length}
+        </span>
+      )}
+      {share !== null && (
+        <span className="flex items-center gap-1" title={`${fmt(u!.context!)} tokens in its context window`}>
+          ctx
+          <span className="inline-block w-14 h-1.5 rounded-full bg-surface-container overflow-hidden" aria-hidden="true">
+            <span className={`block h-full ${share >= 80 ? "bg-error" : share >= 60 ? "bg-warning" : "bg-primary"}`} style={{ width: `${share}%` }} />
+          </span>
+          {share}%
+        </span>
+      )}
+      {u && total > 0 && (
+        <span title={`input ${fmt(u.input)} · output ${fmt(u.output)} · cache read ${fmt(u.cacheRead)} · cache write ${fmt(u.cacheWrite)} (each message counted once)`}>
+          {fmt(total)} tokens · {fmt(u.output)} out
+        </span>
+      )}
+    </span>
+  );
+}
+
 function count(n: AgentNode): number {
   return (n.state === "working" ? 1 : 0) + n.children.reduce((a, c) => a + count(c), 0);
 }
@@ -59,6 +100,7 @@ function Node({ n, depth, onOpen }: { n: AgentNode; depth: number; onOpen?: (() 
             ▸ {n.currentStep}
           </span>
         )}
+        <Usage n={n} />
         {n.lastTool && (
           <span className="font-mono text-mono-sm text-on-surface-variant truncate" title={n.lastTool.detail ?? n.lastTool.name}>
             ⚙ {n.lastTool.name}

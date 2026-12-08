@@ -13,6 +13,8 @@ import { DelegationPanel } from "../components/DelegationPanel";
 import { TransferPanel } from "../components/Transfer";
 import { SecretaryPanel } from "../components/Secretary";
 import { AgentTreePanel } from "../components/AgentTree";
+import { Board } from "../components/Board";
+import { usePersistentState } from "../lib/hooks";
 import { Badge, Button, Icon, Loading, StateBox, type Tone } from "../components/ui";
 import type { IconName } from "../icons";
 import { relativeTime } from "../lib/format";
@@ -128,6 +130,8 @@ export function Workspace() {
   const gh = usePoll((signal) => api.projectGitHub(projectId, signal).then((o) => ({ data: o.data, why: o.errors?.[0]?.message ?? null })), SLOW_MS * 3, [projectId]);
   const [picked, setPicked] = useState<string | null>(() => storedPick(projectId));
   const [mobileTab, setMobileTab] = useState<"work" | "overview">("work");
+  /** The main area shows the picked session's terminal or the project board. */
+  const [mainView, setMainView] = usePersistentState<"terminal" | "board">("ac.workView", "terminal");
 
   const sessions = live.data?.sessions ?? [];
   const remote = usePoll((signal) => remoteApi.list(projectId, signal), SLOW_MS * 3, [projectId]);
@@ -144,17 +148,20 @@ export function Workspace() {
     : null;
   const current = live.data && picked !== "none" && !laneTarget && !picked?.startsWith("remote/") ? defaultPick(sessions, picked) : null;
   const openRemote = (name: string, n: number) => {
+    setMainView("terminal");
     setPicked(`remote/${name}/${n}`);
     storePick(projectId, `remote/${name}/${n}`);
     setMobileTab("work");
   };
   const openLane = (target: string) => {
+    setMainView("terminal");
     setPicked(`glm/${target}`);
     storePick(projectId, `glm/${target}`);
     setMobileTab("work");
   };
 
   const pick = (s: LiveSession) => {
+    setMainView("terminal");
     setPicked(keyOf(s));
     storePick(projectId, keyOf(s));
     setMobileTab("work");
@@ -164,6 +171,7 @@ export function Workspace() {
     const s = sessions.find((x) => x.source === source && x.name === name);
     if (s) pick(s);
     else {
+      setMainView("terminal");
       setPicked(`${source}/${name}`);
       storePick(projectId, `${source}/${name}`);
       setMobileTab("work");
@@ -184,7 +192,24 @@ export function Workspace() {
   return (
     <div className="flex flex-col gap-gutter-sm lg:h-[calc(100vh-7.5rem)] min-h-0">
       <div className="lg:hidden flex gap-gutter-xs" role="tablist" aria-label="Project screen">
-        <TabButton active={mobileTab === "work"} onClick={() => setMobileTab("work")} icon="terminal" label={current ? current.title : "Work"} />
+        <TabButton
+          active={mobileTab === "work" && mainView === "terminal"}
+          onClick={() => {
+            setMobileTab("work");
+            setMainView("terminal");
+          }}
+          icon="terminal"
+          label={current ? current.title : "Work"}
+        />
+        <TabButton
+          active={mobileTab === "work" && mainView === "board"}
+          onClick={() => {
+            setMobileTab("work");
+            setMainView("board");
+          }}
+          icon="grid_view"
+          label="Board"
+        />
         <TabButton active={mobileTab === "overview"} onClick={() => setMobileTab("overview")} icon="monitoring" label={`Everything (${sessions.length})`} badge={needsYou} />
       </div>
       {live.data.paused && (
@@ -192,12 +217,26 @@ export function Workspace() {
           AI actions are paused (Backup &amp; Recovery): sessions open watch-only.
         </p>
       )}
+      <div className="hidden lg:flex gap-gutter-xs" role="tablist" aria-label="Main area">
+        <TabButton active={mainView === "terminal"} onClick={() => setMainView("terminal")} icon="terminal" label={current ? current.title : "Terminal"} />
+        <TabButton active={mainView === "board"} onClick={() => setMainView("board")} icon="grid_view" label="Board" />
+      </div>
       <div className="flex-1 min-h-0 flex flex-col lg:flex-row gap-gutter-md">
         <section
           className={`${mobileTab === "work" ? "flex" : "hidden"} lg:flex lg:flex-1 min-w-0 h-[calc(100dvh-14rem)] min-h-[20rem] lg:h-auto lg:min-h-0 flex-col rounded-md bg-surface-container-lowest overflow-hidden`}
           aria-label="Work"
         >
-          {remoteTarget ? (
+          {mainView === "board" ? (
+            <Board
+              projectId={projectId}
+              onOpenSession={(name) => {
+                const s = sessions.find((x) => x.name === name || x.title === name);
+                if (!s) return false;
+                pick(s);
+                return true;
+              }}
+            />
+          ) : remoteTarget ? (
             <IssueScreen
               key={`${remoteTarget.agent.name}/${remoteTarget.issue}`}
               projectId={projectId}

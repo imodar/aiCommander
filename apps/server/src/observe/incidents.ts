@@ -168,7 +168,7 @@ export const DEFAULT_THRESHOLDS: Thresholds = {
   maxWakes: 3,
   urgentAckMs: 60_000,
   progressMs: 30 * 60_000,
-  promptMs: 10 * 60_000,
+  promptMs: 60_000,
   downMs: 2 * 60_000,
   heartbeatMs: 10 * 60_000,
   glmIdleMs: 20 * 60_000,

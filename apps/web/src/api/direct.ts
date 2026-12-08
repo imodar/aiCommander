@@ -193,6 +193,47 @@ export interface LiveView {
   lane?: LaneView | null;
 }
 
+/** A session, in any project, whose screen shows a question or permission prompt now. */
+export interface WaitingItem {
+  projectId: string;
+  projectName: string;
+  source: string;
+  sourceLabel: string;
+  session: string;
+  title: string;
+  since: string;
+  seenAt: string;
+  question: string | null;
+  options: Array<{ key: string; label: string }>;
+  lines: string[];
+}
+
+export type BoardColumn = "todo" | "doing" | "needs" | "review" | "done";
+export interface BoardCard {
+  id: string;
+  kind: "step" | "worktree" | "branch" | "pr" | "issue" | "problem" | "waiting";
+  column: BoardColumn;
+  title: string;
+  who: string | null;
+  meta: string[];
+  detail: string | null;
+  url: string | null;
+  at: string | null;
+}
+export interface BoardView {
+  at: string;
+  columns: BoardColumn[];
+  cards: BoardCard[];
+  sources: { plan: boolean; git: boolean; github: string | null; githubError: string | null; incidents: boolean };
+}
+
+export const needsApi = {
+  waiting: (signal?: AbortSignal) => request<{ items: WaitingItem[]; at: string }>("/api/direct/waiting", signal ? { signal } : {}).then((r) => r.data),
+  answer: (projectId: string, body: { source: string; session: string; key?: string; text?: string }) =>
+    request<void>(`/api/direct/projects/${seg(projectId)}/answer`, { method: "POST", body }).then(() => undefined),
+  board: (projectId: string, signal?: AbortSignal) => request<BoardView>(`/api/direct/projects/${seg(projectId)}/board`, signal ? { signal } : {}).then((r) => r.data),
+};
+
 export const liveApi = {
   live: (projectId: string, signal?: AbortSignal) => request<LiveView>(`/api/direct/projects/${seg(projectId)}/live`, signal ? { signal } : {}).then((r) => r.data),
   chat: (projectId: string, source: string, session: string, signal?: AbortSignal) =>
