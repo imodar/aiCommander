@@ -471,6 +471,11 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
     return accountGitHub.client;
   };
   const githubBindings = new GitHubBindings(store, accounts, githubClient, (tokenSource) => new GitHubClient({ mode: "token", apiUrl: config.githubApiUrl, tokenSource }, fetchOpt));
+  githubBindings.defaultLabel = async () => {
+    if (config.github) return config.github.mode === "app" ? `GitHub App (installation ${config.github.installationId}) from commander.env` : "token file AICOMMANDER_GITHUB_TOKEN_FILE from commander.env";
+    const active = await accounts.activeGitHub();
+    return active ? ((await accounts.githubAccount(active.id))?.label ?? null) : null;
+  };
   app.addHook("preClose", async () => accounts.close());
   const ctx: AppContext = {
     relay,

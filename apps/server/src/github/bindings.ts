@@ -70,6 +70,9 @@ export class GitHubBindings {
   /** The GitHub repository the project's work folder is a checkout of (its origin), when nothing else names one. */
   folderRepo: ((projectId: ProjectId) => Promise<string | null>) | null = null;
 
+  /** What the server default is right now (the env token file, a GitHub App, or the active account's label), for views and errors. */
+  defaultLabel: (() => Promise<string | null>) | null = null;
+
   private async all(): Promise<Record<string, ProjectGitHubBinding>> {
     return (await this.store.files.readJson(FILE, BindingsFile))?.bindings ?? {};
   }
@@ -138,10 +141,27 @@ export class GitHubBindings {
     return {
       repo,
       from,
-      account: { id: null, label: "server default", missing: false },
+      account: { id: null, label: await this.defaultName(), missing: false },
       client,
       ...(client ? {} : { problem: "GitHub is not connected: add a token on the Accounts page" }),
     };
+  }
+
+  private async defaultName(): Promise<string> {
+    const l = await this.defaultLabel?.().catch(() => null);
+    return l ? `server default: ${l}`.slice(0, 120) : "server default";
+  }
+
+  /**
+   * What a binding would use, before it is saved: the chosen account's client (or the server default)
+   * and its label. Null client when no connection is usable, so nothing can be checked.
+   */
+  async candidate(repo: string, accountId: string | null): Promise<ResolvedGitHub> {
+    if (accountId) {
+      const a = await this.accountClient(accountId);
+      return { repo, from: "binding", account: { id: accountId, label: a.label, missing: a.missing }, client: a.client };
+    }
+    return { repo, from: "binding", account: { id: null, label: await this.defaultName(), missing: false }, client: await this.defaultClient() };
   }
 
   async view(project: Project): Promise<ProjectGitHubBindingView> {

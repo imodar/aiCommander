@@ -3,6 +3,7 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { AppContext } from "../app";
 import { canAccessProject } from "../auth/principals";
 import { HttpError } from "../http/errors";
+import { explainRepoNotFound } from "./diagnose";
 import { RemoteAgents, RemoteAgentsFile } from "./remote-agents";
 
 const observed = <T>(data: T | null, capability: "supported" | "disabled" = "supported", errors: Array<{ code: string; message: string; retryable: boolean }> = []) => ({
@@ -82,7 +83,13 @@ export function registerGitHubRoutes(app: FastifyInstance, ctx: AppContext): voi
     const r = await ctx.githubBindings.resolve(project);
     if (!r) return { ...observed(null, "unsupported" as never, [{ code: "unsupported", message: "this project has no GitHub repository: pick one in the project's GitHub card", retryable: false }]), capability: "unsupported" };
     if (!r.client) return observed(null, "disabled", [{ ...DISABLED, message: r.problem ?? DISABLED.message }]);
-    return observed(await r.client.project(r.repo));
+    const client = r.client;
+    try {
+      return observed(await client.project(r.repo));
+    } catch (e) {
+      if (e instanceof HttpError && e.status === 404) throw await explainRepoNotFound({ ...r, client });
+      throw e;
+    }
   });
 
   // Agents on other computers that talk through GitHub issues under their own account (read-only).
@@ -128,8 +135,25 @@ export function registerGitHubRoutes(app: FastifyInstance, ctx: AppContext): voi
     const { principal, project } = await projectFor(req, "admin");
     const body = SetProjectGitHubBinding.safeParse(req.body);
     if (!body.success) throw new HttpError(400, "invalid_input", "repo must be owner/name; accountId a GitHub account id or null");
+    // Check now, with the account that will be used, that GitHub shows this repository: a wrong
+    // name or an account that cannot see it is refused here, on the setup screen, with the reason.
+    const cand = await ctx.githubBindings.candidate(body.data.repo, body.data.accountId ?? null);
+    let repoName = body.data.repo;
+    if (cand.client) {
+      const client = cand.client;
+      try {
+        repoName = (await client.repo(body.data.repo)).fullName;
+      } catch (e) {
+        if (e instanceof HttpError && e.status === 404) {
+          const why = await explainRepoNotFound({ ...cand, client });
+          throw new HttpError(400, "invalid_input", `Not saved. ${why.message}`.slice(0, 1000));
+        }
+        // GitHub unreachable or rate limited: save what was chosen; the project view reports it later.
+      }
+    }
+    if (!/^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/.test(repoName)) repoName = body.data.repo;
     const before = await ctx.githubBindings.get(project.id);
-    const b = await ctx.githubBindings.set(project.id, body.data);
+    const b = await ctx.githubBindings.set(project.id, { ...body.data, repo: repoName });
     // An approval was given for one repository and one identity: a change of either voids the open ones.
     const voided = before?.repo.toLowerCase() === b.repo.toLowerCase() && (before?.accountId ?? null) === (b.accountId ?? null) ? 0 : await voidGitHubApprovals(project.id);
     await ctx.security.record({ type: "github.binding_changed", outcome: "succeeded", actor: principal.actor, projectId: project.id, detail: `${b.repo} via ${b.accountId ?? "server default"}${voided ? `; ${voided} open GitHub approval(s) invalidated` : ""}` });
