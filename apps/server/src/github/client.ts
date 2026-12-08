@@ -299,8 +299,15 @@ export class GitHubClient {
 
   async repos(): Promise<GitHubRepo[]> {
     if (this.config.mode === "token") {
-      const r = await this.get("/user/repos?per_page=100&sort=pushed");
-      return (r.body as Array<Record<string, unknown>>).map(GitHubClient.repo);
+      // Every repository the token can see (own, collaborator, organization), up to 500, most recently pushed first.
+      const out: GitHubRepo[] = [];
+      for (let page = 1; page <= 5; page++) {
+        const b = (await this.get(`/user/repos?per_page=100&sort=pushed&affiliation=owner,collaborator,organization_member&page=${page}`)).body;
+        const list = Array.isArray(b) ? (b as Array<Record<string, unknown>>) : [];
+        out.push(...list.map(GitHubClient.repo));
+        if (list.length < 100) break;
+      }
+      return out;
     }
     const r = await this.get("/installation/repositories?per_page=100");
     return ((r.body as { repositories?: Array<Record<string, unknown>> }).repositories ?? []).map(GitHubClient.repo);

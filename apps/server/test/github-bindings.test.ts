@@ -161,7 +161,7 @@ describe("repository from a work folder's origin", () => {
 
 describe("project GitHub 404 explains itself", () => {
   /** A GitHub where no repository is visible: /user answers per token, /users/<owner> knows only "imodar". */
-  async function hidden(secret: string, scopes: string | null) {
+  async function hidden(secret: string, scopes: string | null, source = "imodar/aiCommander") {
     const fetchFn: typeof globalThis.fetch = (async (url: string) => {
       const u = new URL(url);
       const j = (status: number, b: unknown, headers: Record<string, string> = {}) => new Response(JSON.stringify(b), { status, headers });
@@ -174,17 +174,17 @@ describe("project GitHub 404 explains itself", () => {
     const add = await s.app.inject({ method: "POST", url: "/api/accounts", headers: b.headers(), payload: { kind: "github-token", label: "Main", secret } });
     expect(add.statusCode).toBe(201);
     const pid = (await createProject(s.app, b, "p")).id as string;
-    return { b, pid };
+    const src = (await createProject(s.app, b, "src", [{ kind: "git", uri: `https://github.com/${source}.git`, readOnly: true }])).id as string;
+    return { b, pid, src };
   }
 
   it("names the repository, its origin, the account, the login and the fine-grained hint", async () => {
-    const { b, pid } = await hidden("github_pat_11AAAAAAA0abcdefghijklmnopqrstuvwxyz", null);
-    expect((await s!.app.inject({ method: "PUT", url: `/api/projects/${pid}/github/binding`, headers: b.headers(), payload: { repo: "imodar/aiCommander", accountId: null } })).statusCode).toBe(200);
-    const r = await s!.app.inject({ url: `/api/projects/${pid}/github`, headers: { cookie: b.cookie } });
+    const { b, src } = await hidden("github_pat_11AAAAAAA0abcdefghijklmnopqrstuvwxyz", null);
+    const r = await s!.app.inject({ url: `/api/projects/${src}/github`, headers: { cookie: b.cookie } });
     expect(r.statusCode).toBe(404);
     const msg: string = r.json().error.message;
     expect(msg).toContain("imodar/aiCommander");
-    expect(msg).toContain("chosen in the project's GitHub card");
+    expect(msg).toContain("taken from the project's git source");
     expect(msg).toContain('account "server default: Main" (GitHub login modar-bot)');
     expect(msg).toContain("fine-grained token");
     expect(msg).toContain("Repository access");
@@ -192,13 +192,19 @@ describe("project GitHub 404 explains itself", () => {
   });
 
   it("classic token without repo scope, and an owner that does not exist", async () => {
-    const { b, pid } = await hidden("ghp_classicTokenWithoutRepo12345", "admin:org, workflow");
-    await s!.app.inject({ method: "PUT", url: `/api/projects/${pid}/github/binding`, headers: b.headers(), payload: { repo: "imodar/aiCommander", accountId: null } });
-    let msg: string = (await s!.app.inject({ url: `/api/projects/${pid}/github`, headers: { cookie: b.cookie } })).json().error.message;
+    const { b, pid, src } = await hidden("ghp_classicTokenWithoutRepo12345", "admin:org, workflow");
+    let msg: string = (await s!.app.inject({ url: `/api/projects/${src}/github`, headers: { cookie: b.cookie } })).json().error.message;
     expect(msg).toContain("classic token, scopes: admin:org, workflow");
     expect(msg).toContain('no "repo" scope');
-    await s!.app.inject({ method: "PUT", url: `/api/projects/${pid}/github/binding`, headers: b.headers(), payload: { repo: "nobody-here/app", accountId: null } });
-    msg = (await s!.app.inject({ url: `/api/projects/${pid}/github`, headers: { cookie: b.cookie } })).json().error.message;
+    msg = (await s!.app.inject({ method: "PUT", url: `/api/projects/${pid}/github/binding`, headers: b.headers(), payload: { repo: "nobody-here/app", accountId: null } })).json().error.message;
     expect(msg).toContain('no GitHub user or organization named "nobody-here"');
+  });
+
+  it("the setup screen refuses a repository the chosen account cannot see, and says why", async () => {
+    const { b, pid } = await hidden("github_pat_11AAAAAAA0abcdefghijklmnopqrstuvwxyz", null);
+    const r = await s!.app.inject({ method: "PUT", url: `/api/projects/${pid}/github/binding`, headers: b.headers(), payload: { repo: "imodar/aiCommander", accountId: null } });
+    expect(r.statusCode).toBe(400);
+    expect(r.json().error.message).toMatch(/^Not saved\. GitHub answered 404 for imodar\/aiCommander .*server default: Main.*Repository access/);
+    expect((await s!.app.inject({ url: `/api/projects/${pid}/github/binding`, headers: { cookie: b.cookie } })).json().data.binding).toBeNull();
   });
 });

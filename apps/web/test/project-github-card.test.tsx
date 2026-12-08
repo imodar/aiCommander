@@ -3,7 +3,7 @@ import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AuthProvider } from "../src/auth/AuthContext";
-import { ProjectGitHubCard } from "../src/components/ProjectGitHubCard";
+import { normalizeRepo, ProjectGitHubCard } from "../src/components/ProjectGitHubCard";
 import { FakeEventSource, owner, projectId } from "./fixtures";
 
 const now = "2026-11-27T01:00:00.000Z";
@@ -58,7 +58,7 @@ describe("ProjectGitHubCard", () => {
     await userEvent.click(screen.getByRole("button", { name: /Change/ }));
     await userEvent.selectOptions(screen.getByLabelText("GitHub account"), ACC);
     await waitFor(() => expect(calls.some((c) => c.path === "/api/github/repos" && c.search === `?account=${ACC}`)).toBe(true));
-    const repo = screen.getByLabelText("Repository (owner/name)");
+    const repo = screen.getByLabelText(/^Repository \(owner\/name/);
     await userEvent.clear(repo);
     await userEvent.type(repo, "not a repo");
     expect(screen.getByRole("button", { name: "Save" })).toHaveProperty("disabled", true);
@@ -69,5 +69,15 @@ describe("ProjectGitHubCard", () => {
     expect(await screen.findByText("chosen for this project")).toBeTruthy();
     expect(screen.getByText(/Account: Work bot/)).toBeTruthy();
     expect(calls.find((c) => c.method === "PUT")?.body).toEqual({ repo: "work-bot/api", accountId: ACC });
+  });
+});
+
+describe("normalizeRepo", () => {
+  it("turns a pasted link or clone URL into owner/name", () => {
+    expect(normalizeRepo("https://github.com/imodar/aiCommander")).toBe("imodar/aiCommander");
+    expect(normalizeRepo("https://github.com/imodar/aiCommander.git")).toBe("imodar/aiCommander");
+    expect(normalizeRepo("git@github.com:imodar/aiCommander.git")).toBe("imodar/aiCommander");
+    expect(normalizeRepo("github.com/imodar/aiCommander/tree/main")).toBe("imodar/aiCommander");
+    expect(normalizeRepo(" imodar/aiCommander ")).toBe("imodar/aiCommander");
   });
 });

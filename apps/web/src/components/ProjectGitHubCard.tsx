@@ -18,13 +18,24 @@ const input = "px-gutter-sm py-gutter-xs rounded bg-surface-container-lowest bor
 const errText = (e: unknown) => (e instanceof ApiRequestError ? e.error.message : String(e));
 const REPO_RE = /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/;
 
+/** owner/name from what was typed or pasted: a github.com URL, a clone URL or owner/name.git all work. */
+export function normalizeRepo(raw: string): string {
+  let t = raw.trim();
+  t = t.replace(/^(?:https?:\/\/)?(?:www\.)?github\.com[/:]/i, "").replace(/^git@github\.com:/i, "").replace(/^ssh:\/\/git@github\.com(?::22)?\//i, "");
+  t = t.replace(/[?#].*$/, "").replace(/\/+$/, "").replace(/\.git$/i, "");
+  const parts = t.split("/");
+  return parts.length >= 2 ? `${parts[0]}/${parts[1]}` : t;
+}
+
 type View = ProjectGitHubBindingView;
 
 export function ProjectGitHubCard({ projectId, autoEdit, onSaved }: { projectId: string; /** Opens the picker when nothing is chosen yet (new-project wizard). */ autoEdit?: boolean; onSaved?: () => void }) {
   const [view, setView] = useState<View | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [accounts, setAccounts] = useState<Array<{ id: string; label: string; identity: string | null }>>([]);
+  const [accounts, setAccounts] = useState<Array<{ id: string; label: string; identity: string | null; active: boolean }>>([]);
   const [repos, setRepos] = useState<string[]>([]);
+  const [reposState, setReposState] = useState<"idle" | "loading" | "ready" | "error">("idle");
+  const [reposError, setReposError] = useState<string | null>(null);
   const [repo, setRepo] = useState("");
   const [accountId, setAccountId] = useState<string>("");
   const [editing, setEditing] = useState(false);
@@ -53,7 +64,7 @@ export function ProjectGitHubCard({ projectId, autoEdit, onSaved }: { projectId:
         setAccounts(
           (o.data?.accounts ?? [])
             .filter((a) => a.kind === "github-token" && a.hasSecret)
-            .map((a) => ({ id: a.id, label: a.label, identity: a.status.identity ?? null })),
+            .map((a) => ({ id: a.id, label: a.label, identity: a.status.identity ?? null, active: Boolean(a.active) })),
         ),
       )
       .catch(() => {});
@@ -64,9 +75,20 @@ export function ProjectGitHubCard({ projectId, autoEdit, onSaved }: { projectId:
   useEffect(() => {
     if (!editing) return;
     const ac = new AbortController();
+    setReposState("loading");
+    setReposError(null);
     getObserved<GitHubRepo[]>(`/api/github/repos${accountId ? `?account=${seg(accountId)}` : ""}`, ac.signal)
-      .then((o) => setRepos((o.data ?? []).map((r) => r.fullName)))
-      .catch(() => setRepos([]));
+      .then((o) => {
+        setRepos((o.data ?? []).map((r) => r.fullName));
+        setReposState(o.data ? "ready" : "error");
+        if (!o.data) setReposError(o.errors?.[0]?.message ?? "this account is not connected");
+      })
+      .catch((e: unknown) => {
+        if (ac.signal.aborted) return;
+        setRepos([]);
+        setReposState("error");
+        setReposError(errText(e));
+      });
     return () => ac.abort();
   }, [editing, accountId]);
 
@@ -84,7 +106,10 @@ export function ProjectGitHubCard({ projectId, autoEdit, onSaved }: { projectId:
   }, [autoEdit, view]);
 
   const suggestions = useMemo(() => [...new Set([...(view?.gitSourceRepos ?? []), ...repos])], [view, repos]);
-  const valid = REPO_RE.test(repo.trim());
+  const clean = normalizeRepo(repo);
+  const valid = REPO_RE.test(clean);
+  const activeDefault = accounts.find((a) => a.active) ?? null;
+  const inList = suggestions.some((r) => r.toLowerCase() === clean.toLowerCase());
 
   const save = async (e: FormEvent) => {
     e.preventDefault();
@@ -92,7 +117,7 @@ export function ProjectGitHubCard({ projectId, autoEdit, onSaved }: { projectId:
     setBusy(true);
     setError(null);
     try {
-      const r = await put<{ data: View }>(`/api/projects/${seg(projectId)}/github/binding`, { repo: repo.trim(), accountId: accountId || null });
+      const r = await put<{ data: View }>(`/api/projects/${seg(projectId)}/github/binding`, { repo: clean, accountId: accountId || null });
       setView(r.data.data);
       setEditing(false);
       setSaved(true);
@@ -171,7 +196,7 @@ export function ProjectGitHubCard({ projectId, autoEdit, onSaved }: { projectId:
           <label className="flex flex-col gap-1 font-label text-label-md">
             GitHub account
             <select className={input} value={accountId} onChange={(e) => setAccountId(e.target.value)}>
-              <option value="">Server default</option>
+              <option value="">Server default{activeDefault ? `: ${activeDefault.label}${activeDefault.identity ? ` (${activeDefault.identity})` : ""}` : ""}</option>
               {accounts.map((a) => (
                 <option key={a.id} value={a.id}>
                   {a.label}
@@ -180,11 +205,26 @@ export function ProjectGitHubCard({ projectId, autoEdit, onSaved }: { projectId:
               ))}
             </select>
           </label>
+          {suggestions.length > 0 && (
+            <label className="flex flex-col gap-1 font-label text-label-md">
+              Repositories this account can see ({suggestions.length})
+              <select className={`${input} font-mono`} value={inList ? (suggestions.find((r) => r.toLowerCase() === clean.toLowerCase()) ?? "") : ""} onChange={(e) => e.target.value && setRepo(e.target.value)}>
+                <option value="">Pick one…</option>
+                {suggestions.map((r) => (
+                  <option key={r} value={r}>
+                    {r}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          {reposState === "loading" && <p className="text-on-surface-variant text-body-sm">Loading the repositories this account can see…</p>}
+          {reposState === "error" && <p className="text-error text-body-sm">Could not list this account's repositories: {reposError}</p>}
+          {reposState === "ready" && suggestions.length === 0 && <p className="text-on-surface-variant text-body-sm">GitHub shows no repositories to this account. Check the token's repository access on GitHub, or pick another account.</p>}
           <label className="flex flex-col gap-1 font-label text-label-md">
-            Repository (owner/name)
+            Repository (owner/name, or paste its GitHub link)
             <input
               className={`${input} font-mono`}
-              list={`gh-repos-${projectId}`}
               value={repo}
               onChange={(e) => setRepo(e.target.value)}
               placeholder="owner/name"
@@ -192,12 +232,9 @@ export function ProjectGitHubCard({ projectId, autoEdit, onSaved }: { projectId:
               spellCheck={false}
               aria-invalid={repo !== "" && !valid}
             />
-            <datalist id={`gh-repos-${projectId}`}>
-              {suggestions.map((r) => (
-                <option key={r} value={r} />
-              ))}
-            </datalist>
           </label>
+          {repo !== "" && valid && clean !== repo.trim() && <p className="text-on-surface-variant text-body-sm">Will save as {clean}.</p>}
+          {reposState === "ready" && valid && !inList && suggestions.length > 0 && <p className="text-on-surface-variant text-body-sm">This account does not list {clean}. Saving checks it with GitHub and tells you why if it cannot see it.</p>}
           {repo !== "" && !valid && <p className="text-error text-body-sm">Use the form owner/name, for example imodar/aiCommander.</p>}
           {error && (
             <p role="alert" className="text-error font-body text-body-md">

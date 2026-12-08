@@ -152,6 +152,18 @@ export class GitHubBindings {
     return l ? `server default: ${l}`.slice(0, 120) : "server default";
   }
 
+  /**
+   * What a binding would use, before it is saved: the chosen account's client (or the server default)
+   * and its label. Null client when no connection is usable, so nothing can be checked.
+   */
+  async candidate(repo: string, accountId: string | null): Promise<ResolvedGitHub> {
+    if (accountId) {
+      const a = await this.accountClient(accountId);
+      return { repo, from: "binding", account: { id: accountId, label: a.label, missing: a.missing }, client: a.client };
+    }
+    return { repo, from: "binding", account: { id: null, label: await this.defaultName(), missing: false }, client: await this.defaultClient() };
+  }
+
   async view(project: Project): Promise<ProjectGitHubBindingView> {
     const r = await this.resolve(project);
     return {
