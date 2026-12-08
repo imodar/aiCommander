@@ -244,6 +244,29 @@ export class GitHubClient {
     return { sha, checks, summary: summarize(checks) };
   }
 
+  /**
+   * Who the configured credential is on GitHub, for error messages: login, token kind
+   * (by its public prefix, the token itself never leaves this method) and classic scopes.
+   */
+  async identity(): Promise<{ login: string | null; kind: TokenKind; scopes: string[] | null }> {
+    let kind: TokenKind = "app";
+    if (this.config.mode === "token") {
+      const t = "tokenSource" in this.config ? await this.config.tokenSource() : await readSecretFile(this.config.tokenFile, "GitHub token");
+      kind = tokenKind(t);
+    }
+    const r = await this.fetchRaw(this.config.mode === "token" ? "/user" : "/installation/repositories?per_page=1", await this.auth());
+    const scopes = r.headers.get("x-oauth-scopes");
+    const login = this.config.mode === "token" ? (r.status === 200 ? String((r.body as { login?: string } | null)?.login ?? "") || null : null) : `app installation ${this.config.installationId}`;
+    return { login, kind, scopes: scopes === null ? null : scopes.split(",").map((x) => x.trim()).filter(Boolean) };
+  }
+
+  /** Whether a GitHub user or organization of this name exists (public lookup), or null if GitHub did not say. */
+  async ownerExists(owner: string): Promise<boolean | null> {
+    if (!/^[A-Za-z0-9-]{1,39}$/.test(owner)) return false;
+    const r = await this.fetchRaw(`/users/${owner}`, await this.auth()).catch(() => null);
+    return r?.status === 200 ? true : r?.status === 404 ? false : null;
+  }
+
   async status(): Promise<GitHubStatus> {
     if (this.config.mode === "token") {
       const r = await this.get("/user");
@@ -429,6 +452,18 @@ export class GitHubClient {
     const defaultBranchChecks = head ? await this.checks(fullName, head).catch(() => null) : null;
     return { repo, pulls, defaultBranchChecks };
   }
+}
+
+export type TokenKind = "classic" | "fine-grained" | "oauth" | "app" | "unknown";
+
+/** The kind of a GitHub token from its documented public prefix. */
+export function tokenKind(token: string): TokenKind {
+  const t = token.trim();
+  if (t.startsWith("github_pat_")) return "fine-grained";
+  if (t.startsWith("ghp_")) return "classic";
+  if (t.startsWith("gho_") || t.startsWith("ghu_")) return "oauth";
+  if (t.startsWith("ghs_")) return "app";
+  return "unknown";
 }
 
 export function summarize(checks: GitHubChecks["checks"]): GitHubCheckSummary {

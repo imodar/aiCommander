@@ -3,6 +3,7 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { AppContext } from "../app";
 import { canAccessProject } from "../auth/principals";
 import { HttpError } from "../http/errors";
+import { explainRepoNotFound } from "./diagnose";
 import { RemoteAgents, RemoteAgentsFile } from "./remote-agents";
 
 const observed = <T>(data: T | null, capability: "supported" | "disabled" = "supported", errors: Array<{ code: string; message: string; retryable: boolean }> = []) => ({
@@ -82,7 +83,13 @@ export function registerGitHubRoutes(app: FastifyInstance, ctx: AppContext): voi
     const r = await ctx.githubBindings.resolve(project);
     if (!r) return { ...observed(null, "unsupported" as never, [{ code: "unsupported", message: "this project has no GitHub repository: pick one in the project's GitHub card", retryable: false }]), capability: "unsupported" };
     if (!r.client) return observed(null, "disabled", [{ ...DISABLED, message: r.problem ?? DISABLED.message }]);
-    return observed(await r.client.project(r.repo));
+    const client = r.client;
+    try {
+      return observed(await client.project(r.repo));
+    } catch (e) {
+      if (e instanceof HttpError && e.status === 404) throw await explainRepoNotFound({ ...r, client });
+      throw e;
+    }
   });
 
   // Agents on other computers that talk through GitHub issues under their own account (read-only).
