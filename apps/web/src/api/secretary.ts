@@ -42,9 +42,20 @@ export interface AgentNode {
   currentStep: string | null;
   lastTool: { name: string; detail: string | null } | null;
   model: string | null;
+  /** The session's own to-do list or tasks, in order. */
+  plan: PlanItem[];
+  /** Tokens it used (each message counted once) and how full its context is. */
+  usage: { input: number; output: number; cacheRead: number; cacheWrite: number; context: number | null } | null;
   idleSeconds: number | null;
   state: "working" | "idle" | "done" | "unknown";
   children: AgentNode[];
+}
+
+export interface PlanItem {
+  id: string;
+  text: string;
+  active: string | null;
+  status: "pending" | "in_progress" | "completed";
 }
 
 export interface AgentTree {

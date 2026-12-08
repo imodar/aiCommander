@@ -141,7 +141,7 @@ and, after 3 days unseen, is closed as `unobservable` (outcome unknown, not coun
 | Rule | Fires when | Responsible, next action | Threshold |
 |---|---|---|---|
 | `message-queued` | messages to an agent unread longer than the threshold, or woken N times without a read (messages held by the owner's HOLD/STOP/pause are left out) | owner, `owner_decision`; the receiver itself (`none`) when it is only busy | `AICOMMANDER_OBSERVE_QUEUE_MINUTES` 15, `AICOMMANDER_OBSERVE_MAX_WAKES` 3 |
-| `blocked-prompt` | a session shows a permission prompt or dialog continuously longer than the threshold | owner, `owner_decision` | `AICOMMANDER_OBSERVE_PROMPT_MINUTES` 10 |
+| `blocked-prompt` | a session shows a permission prompt or dialog continuously longer than the threshold | owner, `owner_decision` | `AICOMMANDER_OBSERVE_PROMPT_MINUTES` 1 (push to the phone opens the "needs you" window) |
 | `runtime-down` | a shell runs in the pane or the session is gone, while it has unread messages or open requested actions | owner (restart is owner-authorized), `owner_decision` | `AICOMMANDER_OBSERVE_DOWN_MINUTES` 2 |
 | `glm-idle-with-work` | the GLM lane is alive and not paused, below its daily cap, requests wait in `.doc/requests/code` and no round is at work | `tl`, `notify_responsible_agent` (Commander never starts a round) | `AICOMMANDER_OBSERVE_GLM_IDLE_MINUTES` 20 |
 | `result-waiting` | GLM `.outcome` files newer than tl's last observed activity; a request whose receiver replied but never reported on the action | `tl` / the receiver, `notify_responsible_agent` | `AICOMMANDER_OBSERVE_RESULT_MINUTES` 30 |

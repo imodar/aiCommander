@@ -22,7 +22,7 @@ const until = async (f: () => Promise<boolean> | boolean, ms = 5000) => {
   throw new Error("timed out");
 };
 
-const node = (name: string, state: "working" | "idle", title: string) => ({ kind: "session" as const, id: `${name}-id`, name, title, lastPrompt: null, currentStep: null, lastTool: { name: "Bash", detail: "npm test" }, model: "claude-opus-5-5", idleSeconds: 3, state, children: [] });
+const node = (name: string, state: "working" | "idle", title: string) => ({ kind: "session" as const, id: `${name}-id`, name, title, lastPrompt: null, currentStep: null, plan: [], usage: null, lastTool: { name: "Bash", detail: "npm test" }, model: "claude-opus-5-5", idleSeconds: 3, state, children: [] });
 
 async function harness(o: { decide: (prompt: string) => object; maxParallel?: number; tree?: () => ActivityView }) {
   const root = await mkdtemp(path.join(os.tmpdir(), "aic-sec-"));

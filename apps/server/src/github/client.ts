@@ -157,6 +157,12 @@ export class GitHubClient {
       const b = await this.cget(`/repos/${owner}/${repo}/pulls?state=${state}&sort=updated&direction=desc&per_page=${Math.min(100, Math.max(1, Math.floor(perPage)))}&page=${Math.max(1, Math.floor(page))}`);
       return Array.isArray(b) ? (b as Array<Record<string, unknown>>) : [];
     },
+    /** Open issues (pull requests left out), most recently updated first. */
+    issues: async (fullName: string, perPage = 30): Promise<Array<Record<string, unknown>>> => {
+      const { owner, repo } = parseRepo(fullName);
+      const b = await this.cget(`/repos/${owner}/${repo}/issues?state=open&sort=updated&direction=desc&per_page=${Math.min(100, Math.max(1, Math.floor(perPage)))}`);
+      return Array.isArray(b) ? (b as Array<Record<string, unknown>>).filter((x) => !x.pull_request) : [];
+    },
     pull: async (fullName: string, n: number): Promise<Record<string, unknown>> => {
       const { owner, repo } = parseRepo(fullName);
       if (!Number.isInteger(n) || n < 1) throw new HttpError(400, "invalid_input", "invalid pull request number");

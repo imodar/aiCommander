@@ -162,3 +162,18 @@ export function mergeChat(keptAll: ChatMessage[], screen: ChatMessage[], max = 4
   if (screen[0]!.role === last.role && screen[0]!.text.startsWith(last.text)) return [...kept.slice(0, -1), ...screen].slice(-max);
   return [...kept, ...screen].slice(-max);
 }
+
+/** The question Claude Code shows at the bottom of its screen now, with its numbered options (null = none). Pure, for tests. */
+export function askOf(lines: string[] | null): { question: string; options: Array<{ key: string; label: string }> } | null {
+  if (!lines) return null;
+  const ask = parseClaudeScreen(lines).find((m) => m.role === "ask");
+  if (!ask) return null;
+  const options = [...ask.text.matchAll(/^(?:❯\s*)?([1-9])\.\s+(.+)$/gm)].map((x) => ({ key: x[1]!, label: x[2]!.slice(0, 200) }));
+  const question = ask.text
+    .split("\n")
+    .filter((l) => !/^(?:❯\s*)?[1-9]\.\s+/.test(l))
+    .join("\n")
+    .trim()
+    .slice(0, 1500);
+  return { question, options: options.slice(0, 9) };
+}

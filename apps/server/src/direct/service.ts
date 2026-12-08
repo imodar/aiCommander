@@ -8,7 +8,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { type ProjectId, nowTimestamp } from "@aicommander/contracts";
 import { type AgentNode, parseActivity, TranscriptReader } from "./activity";
-import { type ChatMessage, mergeChat, parseClaudeScreen } from "./chat";
+import { askOf, type ChatMessage, mergeChat, parseClaudeScreen } from "./chat";
+import { type BranchInfo, parseWorktrees, type Worktree } from "./board";
 import { type LaneScreen, type LaneView, readGlmLane, readLaneScreen } from "./glm-lane";
 import type { CommanderStore } from "@aicommander/filestore";
 import { z } from "zod";
@@ -203,6 +204,14 @@ export interface SourceView {
 }
 
 /** One session on the project screen: where it runs, what it is doing, its last lines of output. */
+export interface LiveResult {
+  sources: SourceView[];
+  sessions: LiveSession[];
+  paused: boolean;
+  fix: { command: string; sources: string[] } | null;
+  helperUpdate?: string | null;
+}
+
 export interface LiveSession {
   source: string;
   sourceLabel: string;
@@ -224,6 +233,26 @@ export interface LiveSession {
   native?: { resumes: "own" | "latest" | "new"; startedAt?: string; account: string | null; hooks?: boolean };
 }
 
+/** A session that waits on the owner now (a permission prompt or a question on its screen). */
+export interface WaitingItem {
+  projectId: string;
+  source: string;
+  sourceLabel: string;
+  session: string;
+  title: string;
+  /** When it was first seen waiting. */
+  since: string;
+  /** When its screen was last read. */
+  seenAt: string;
+  question: string | null;
+  options: Array<{ key: string; label: string }>;
+  /** Its last screen lines, for context. */
+  lines: string[];
+}
+
+/** Keys an answer may press: a number of Claude Code's own options, arrows, Tab, Escape or Enter. */
+export const ANSWER_KEY = /^(?:[1-9]|Enter|Escape|Up|Down|Tab)$/;
+
 /** The live agent tree of a project (DirectService.activity). */
 export interface ActivityView {
   at: string;
@@ -237,7 +266,7 @@ export interface ActivityView {
 }
 
 function unknownNode(name: string, id: string, title: string): AgentNode {
-  return { kind: "session", id, name, title, lastPrompt: null, currentStep: null, lastTool: null, model: null, idleSeconds: null, state: "unknown", children: [] };
+  return { kind: "session", id, name, title, lastPrompt: null, currentStep: null, lastTool: null, model: null, plan: [], usage: null, idleSeconds: null, state: "unknown", children: [] };
 }
 
 /** What a Claude Code pane shows right now, from its last lines. Pure, for tests. */
@@ -701,7 +730,83 @@ export class DirectService {
   }
 
   /** Every session of the project with what it is doing now, for the project screen. */
-  async live(projectId: ProjectId): Promise<{ sources: SourceView[]; sessions: LiveSession[]; paused: boolean; fix: { command: string; sources: string[] } | null; helperUpdate?: string | null }> {
+  private readonly liveInFlight = new Map<string, Promise<LiveResult>>();
+
+  /**
+   * The project's sessions and what each screen shows now. Viewers and the observer share one read: a read
+   * still in flight is reused instead of starting a second one (each read is a tmux or docker call per session).
+   */
+  live(projectId: ProjectId): Promise<LiveResult> {
+    const running = this.liveInFlight.get(projectId);
+    if (running) return running;
+    const p = this.liveNow(projectId).finally(() => {
+      if (this.liveInFlight.get(projectId) === p) this.liveInFlight.delete(projectId);
+    });
+    this.liveInFlight.set(projectId, p);
+    return p;
+  }
+
+  private readonly waits = new Map<string, WaitingItem>();
+
+  /** Remembers which of a project's sessions wait on the owner (from a live read). */
+  private noteWaiting(projectId: ProjectId, rows: LiveSession[]): void {
+    const now = new Date().toISOString();
+    const seen = new Set<string>();
+    for (const r of rows) {
+      if (r.state !== "waiting") continue;
+      const key = `${projectId}|${r.source}|${r.name}`;
+      seen.add(key);
+      const ask = askOf(r.preview);
+      this.waits.set(key, {
+        projectId,
+        source: r.source,
+        sourceLabel: r.sourceLabel,
+        session: r.name,
+        title: r.title,
+        since: this.waits.get(key)?.since ?? now,
+        seenAt: now,
+        question: ask?.question ?? null,
+        options: ask?.options ?? [],
+        lines: (r.preview ?? []).filter((l) => l.trim()).slice(-14),
+      });
+    }
+    for (const k of [...this.waits.keys()]) if (k.startsWith(`${projectId}|`) && !seen.has(k)) this.waits.delete(k);
+  }
+
+  /** Every session that waits on the owner, oldest first. A wait not seen for 5 minutes is dropped (its project is not read). */
+  waiting(): WaitingItem[] {
+    const cutoff = Date.now() - 5 * 60_000;
+    for (const [k, w] of this.waits) if (Date.parse(w.seenAt) < cutoff) this.waits.delete(k);
+    return [...this.waits.values()].sort((a, b) => a.since.localeCompare(b.since));
+  }
+
+  /**
+   * The owner's answer to a session's question: one key (an option number, arrows, Tab, Escape, Enter) or a line of
+   * text pasted and sent with Enter. Only while the screen still shows a question, so a late tap never types into
+   * a session that moved on.
+   */
+  async answer(projectId: ProjectId, source: string, session: string, a: { key?: string; text?: string }): Promise<void> {
+    if (!NAME.test(session)) throw new HttpError(400, "invalid_input", "invalid session name");
+    const mine = source === COMMANDER_SOURCE_ID ? this.sessions.some((d) => d.projectId === projectId && d.name === session) : this.hasSource(source, projectId);
+    const src = mine ? this.sourceById(source) : null;
+    if (!src) throw new HttpError(404, "not_found", "that session is not part of this project");
+    const lines = await this.capture(source, session);
+    if (paneState(lines, true) !== "waiting") {
+      this.waits.delete(`${projectId}|${source}|${session}`);
+      throw new HttpError(409, "conflict", "that session no longer waits for an answer");
+    }
+    if (a.key !== undefined) {
+      if (!ANSWER_KEY.test(a.key)) throw new HttpError(400, "invalid_input", "not an answer key");
+      const r = await this.run(tmuxArgv(src, this.bin, ["send-keys", "-t", `=${session}:`, a.key]));
+      if (r.code !== 0) throw new HttpError(409, "conflict", `could not reach that session: ${r.stderr.trim().split("\n").slice(-1)[0]?.slice(0, 200) || `exit ${r.code}`}`);
+    } else if (a.text !== undefined && a.text.trim()) {
+      await this.pasteText(source, session, a.text);
+      await this.pressEnter(source, session);
+    } else throw new HttpError(400, "invalid_input", "an answer needs a key or text");
+    this.waits.delete(`${projectId}|${source}|${session}`);
+  }
+
+  private async liveNow(projectId: ProjectId): Promise<LiveResult> {
     const v = await this.view(projectId);
     const rows: LiveSession[] = [];
     for (const src of v.sources) {
@@ -743,6 +848,7 @@ export class DirectService {
     // One root command for everything Commander cannot reach yet (each container once).
     const fixes = [...new Set(v.sources.filter((x) => x.state === "error" && x.setup).map((x) => x.setup!))];
     const fix = fixes.length ? { command: fixes.join(" && "), sources: v.sources.filter((x) => x.state === "error" && x.setup).map((x) => x.label) } : null;
+    this.noteWaiting(projectId, rows);
     return { sources: v.sources, sessions: rows, paused: v.paused, fix, helperUpdate: this.helperUpdate() };
   }
 
@@ -1471,6 +1577,43 @@ export class DirectService {
       return { name: name.slice(0, 200), at: at || null, subject: rest.join("\t").slice(0, 200) };
     });
     return { current: head.code === 0 ? head.stdout.trim() || null : null, branches };
+  }
+
+  /**
+   * The work folder's worktrees and branches for the project board, each with how far it is ahead of the base
+   * branch (origin's default, else main/master). Read-only git, at most a few dozen calls.
+   */
+  async gitBoard(projectId: ProjectId): Promise<{ base: string | null; worktrees: Worktree[]; branches: BranchInfo[] } | null> {
+    const wd = await this.deps.workdirFor(projectId).catch(() => ({ reason: "" }));
+    if ("reason" in wd) return null;
+    const git = (args: string[], cwd = wd.path) => this.run(["git", "-c", "safe.directory=*", "-C", cwd, ...args], 5000);
+    const ok = (r: { code: number | null; stdout: string }) => (r.code === 0 ? r.stdout.trim() : null);
+    const originHead = ok(await git(["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"]));
+    let base: string | null = originHead ? originHead.replace(/^origin\//, "") : null;
+    if (!base) for (const b of ["main", "master"]) if (ok(await git(["rev-parse", "--verify", "--quiet", `refs/heads/${b}`]))) { base = b; break; }
+    const baseRef = originHead ?? base;
+    const count = async (ref: string): Promise<[number, number] | null> => {
+      if (!baseRef) return null;
+      const r = ok(await git(["rev-list", "--left-right", "--count", `${baseRef}...${ref}`]));
+      const m = r ? /^([0-9]+)\s+([0-9]+)$/.exec(r) : null;
+      return m ? [Number(m[1]), Number(m[2])] : null;
+    };
+    const worktrees: Worktree[] = [];
+    for (const w of parseWorktrees(ok(await git(["worktree", "list", "--porcelain"])) ?? "")) {
+      if (!/^[0-9a-f]{40}$/.test(w.head)) continue;
+      const c = await count(w.head);
+      const st = await git(["status", "--porcelain=v1", "--untracked-files=no"], w.path);
+      const last = ok(await git(["log", "-1", "--format=%cI%x09%s", w.head]));
+      const [at = null, ...subj] = last ? last.split("\t") : [];
+      worktrees.push({ path: w.path, branch: w.branch, head: w.head, behind: c ? c[0] : null, ahead: c ? c[1] : null, dirty: st.code === 0 ? st.stdout.split("\n").filter(Boolean).length : null, subject: subj.join("\t").slice(0, 200) || null, at });
+    }
+    const listed = await this.branches(projectId);
+    const branches: BranchInfo[] = [];
+    for (const b of (listed?.branches ?? []).slice(0, 20)) {
+      const c = b.name === base ? null : await count(`refs/heads/${b.name}`);
+      branches.push({ ...b, ahead: c ? c[1] : null });
+    }
+    return { base, worktrees, branches };
   }
 
   // ---- Commander's own sessions ---------------------------------------------

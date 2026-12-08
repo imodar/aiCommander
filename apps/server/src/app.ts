@@ -988,7 +988,7 @@ export async function buildApp(deps: AppDeps): Promise<{ app: FastifyInstance; c
       paused: () => writePause.paused,
       // No push channel exists yet: the owner sees it on the next refresh of the project's views.
       notifyOwner: (pid, incident) => {
-        push.notify({ title: `Needs attention: ${incident.title}`.slice(0, 120), body: `Responsible: ${incident.responsibleActor}.`, url: pid ? `/p/${encodeURIComponent(pid)}/work` : "/" });
+        push.notify({ title: `Needs attention: ${incident.title}`.slice(0, 120), body: `Responsible: ${incident.responsibleActor}.`, url: pid ? `/p/${encodeURIComponent(pid)}/work${incident.rule === "blocked-prompt" ? "?needs=1" : ""}` : "/" });
         if (pid) bus.notify(pid as ProjectIdT);
         else void store.listProjects().then((ps) => ps.forEach((x) => bus.notify(x.id))).catch(() => undefined);
       },

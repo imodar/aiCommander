@@ -6,6 +6,7 @@ import type { StreamStatus } from "../api/events";
 import type { IconName } from "../icons";
 import { useAuth } from "../auth/AuthContext";
 import { useApprovalSummary, useObserved, useProjectEvents, usePersistentState } from "../lib/hooks";
+import { NeedsYou } from "./NeedsYou";
 import { Button, Dot, Icon, type Tone } from "./ui";
 
 interface NavItem {
@@ -278,6 +279,7 @@ export function Shell() {
             )}
           </div>
           <div className="flex items-center gap-gutter-xs shrink-0">
+            <NeedsYou />
             <ThemeDirToggles />
             <button
               type="button"

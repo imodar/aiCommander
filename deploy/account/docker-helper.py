@@ -20,7 +20,7 @@ CONFIG (root-owned, not writable by others):
 Wire format, both ways: 1 byte type, 4 bytes big-endian length, payload.
   client -> helper: H header (JSON), I stdin bytes, C stdin closed, R "rows cols"
 Allowed tmux commands: list-sessions -F, attach-session [-r] -t =NAME, set-buffer/paste-buffer/
-send-keys Enter/delete-buffer (achan-* buffers), capture-pane [-e] -p -J (last 1-200 lines),
+send-keys Enter or one answer key/delete-buffer (achan-* buffers), capture-pane [-e] -p -J (last 1-200 lines),
 new-window -c DIR with the exact agent-channel connect line or the exact auto-memory-off line,
 show-options -gv / set-option -gu @achan-ok and @achan-mem; for the owner's Start and Restart
 buttons: a hidden achan-sid window with the exact session-id line, show-options -v / set-option -u
@@ -301,13 +301,16 @@ PROCS_COMMAND = r'''o=$(mktemp) || exit 1; echo procs > "$o"; P=" $(tmux list-pa
 
 # What every Claude Code process of the container user is doing (live agent tree): reads Claude Code's own
 # transcript files, writes nothing there. Exactly ACTIVITY_COMMAND in apps/server/src/direct/tmux.ts.
-ACTIVITY_COMMAND = r'''o=$(mktemp) || exit 1; echo "activity $(date +%s)" > "$o"; P=" $(tmux list-panes -a -F '#{pane_pid}:#{session_name}' 2>/dev/null | tr '\n' ' ')"; for f in "$HOME"/.claude*/sessions/[0-9]*.json; do [ -f "$f" ] || continue; p=${f##*/}; p=${p%.json}; [ -d /proc/$p ] || continue; d=${f%/sessions/*}; c=${d##*/}; s=$(sed -n 's/.*"sessionId": *"\([0-9a-f-]\{36\}\)".*/\1/p' "$f" | head -n 1); [ -n "$s" ] || continue; t=-; q=$p; n=0; while [ -n "$q" ] && [ "$q" != 0 ] && [ $n -lt 8 ]; do for e in $P; do if [ "${e%%:*}" = "$q" ]; then t=${e#*:}; break 2; fi; done; q=$(sed 's/.*) //' /proc/$q/stat 2>/dev/null | cut -d' ' -f2); n=$((n+1)); done; echo "@@proc $c $p $s $t" >> "$o"; for j in "$d"/projects/*/"$s".jsonl; do [ -f "$j" ] && [ ! -L "$j" ] || continue; echo "@@main $(stat -c %Y "$j")" >> "$o"; grep -e '"type":"ai-title"' -e '"type":"custom-title"' "$j" | tail -n 2 | cut -c1-600 >> "$o"; grep '"role":"user"' "$j" | grep -v -e '"tool_result"' -e '"isMeta":true' | tail -n 1 | cut -c1-3000 >> "$o"; grep '"name":"TodoWrite"' "$j" | tail -n 1 | cut -c1-6000 >> "$o"; tail -n 40 "$j" | cut -c1-3000 >> "$o"; b=${j%.jsonl}/subagents; [ -d "$b" ] && find "$b" -maxdepth 5 -type f -name 'agent-*.jsonl' -mmin -20 2>/dev/null | head -n 30 | while IFS= read -r a; do echo "@@sub $(stat -c %Y "$a") ${a#"$b"/}" >> "$o"; m=${a%.jsonl}.meta.json; [ -f "$m" ] && head -c 3000 "$m" | tr '\n' ' ' >> "$o"; echo >> "$o"; tail -n 15 "$a" | cut -c1-3000 >> "$o"; done; done; done; head -c 700000 "$o" > "$o.c"; tmux load-buffer -b achan-00000000ac71 "$o.c"; r=$?; rm -f "$o" "$o.c"; tmux set-option -g @achan-act $r'''
+ACTIVITY_COMMAND = r'''o=$(mktemp) || exit 1; echo "activity $(date +%s)" > "$o"; P=" $(tmux list-panes -a -F '#{pane_pid}:#{session_name}' 2>/dev/null | tr '\n' ' ')"; for f in "$HOME"/.claude*/sessions/[0-9]*.json; do [ -f "$f" ] || continue; p=${f##*/}; p=${p%.json}; [ -d /proc/$p ] || continue; d=${f%/sessions/*}; c=${d##*/}; s=$(sed -n 's/.*"sessionId": *"\([0-9a-f-]\{36\}\)".*/\1/p' "$f" | head -n 1); [ -n "$s" ] || continue; t=-; q=$p; n=0; while [ -n "$q" ] && [ "$q" != 0 ] && [ $n -lt 8 ]; do for e in $P; do if [ "${e%%:*}" = "$q" ]; then t=${e#*:}; break 2; fi; done; q=$(sed 's/.*) //' /proc/$q/stat 2>/dev/null | cut -d' ' -f2); n=$((n+1)); done; echo "@@proc $c $p $s $t" >> "$o"; for j in "$d"/projects/*/"$s".jsonl; do [ -f "$j" ] && [ ! -L "$j" ] || continue; echo "@@main $(stat -c %Y "$j")" >> "$o"; grep '"type":"assistant"' "$j" | grep -o -e '"id":"msg_[A-Za-z0-9_]*"' -e '"input_tokens":[0-9]*' -e '"output_tokens":[0-9]*' -e '"cache_read_input_tokens":[0-9]*' -e '"cache_creation_input_tokens":[0-9]*' | awk -F'"' '$2=="id"{c=$4;next} c!=""{t[c,$2]=substr($3,2)+0; u[c]=1; l=c} END{for(x in u){i+=t[x,"input_tokens"];o+=t[x,"output_tokens"];r+=t[x,"cache_read_input_tokens"];w+=t[x,"cache_creation_input_tokens"]} print "@@usage",i+0,o+0,r+0,w+0,t[l,"input_tokens"]+t[l,"cache_read_input_tokens"]+t[l,"cache_creation_input_tokens"]}' >> "$o"; grep -e '"name":"TaskCreate"' -e '"name":"TaskUpdate"' -e 'Task #[0-9]* created' "$j" | tail -n 300 | cut -c1-3000 >> "$o"; grep -e '"type":"ai-title"' -e '"type":"custom-title"' "$j" | tail -n 2 | cut -c1-600 >> "$o"; grep '"role":"user"' "$j" | grep -v -e '"tool_result"' -e '"isMeta":true' | tail -n 1 | cut -c1-3000 >> "$o"; grep '"name":"TodoWrite"' "$j" | tail -n 1 | cut -c1-6000 >> "$o"; tail -n 40 "$j" | cut -c1-3000 >> "$o"; b=${j%.jsonl}/subagents; [ -d "$b" ] && find "$b" -maxdepth 5 -type f -name 'agent-*.jsonl' -mmin -20 2>/dev/null | head -n 30 | while IFS= read -r a; do echo "@@sub $(stat -c %Y "$a") ${a#"$b"/}" >> "$o"; m=${a%.jsonl}.meta.json; [ -f "$m" ] && head -c 3000 "$m" | tr '\n' ' ' >> "$o"; echo >> "$o"; tail -n 15 "$a" | cut -c1-3000 >> "$o"; done; done; done; head -c 700000 "$o" > "$o.c"; tmux load-buffer -b achan-00000000ac71 "$o.c"; r=$?; rm -f "$o" "$o.c"; tmux set-option -g @achan-act $r'''
 
 ACCOUNTS_BUFFER = "achan-00000000acc0"
 # Lists the Claude account folders of the container user (name, signed in or not, email). Never reads
 # the sign-in itself. Exactly ACCOUNTS_COMMAND in apps/server/src/direct/tmux.ts.
 ACCOUNTS_COMMAND = 'o=$(mktemp) || exit 1; echo accounts > "$o"; for d in "$HOME"/.claude "$HOME"/.claude-*; do if [ -d "$d" ] && [ ! -L "$d" ]; then s=${d##*/}; j="$d/.claude.json"; [ "$s" = .claude ] && j="$HOME/.claude.json"; e=$(sed -n \'s/.*"emailAddress": *"\\([^" ]*\\)".*/\\1/p\' "$j" 2>/dev/null | head -n 1); c=0; [ -f "$d/.credentials.json" ] && c=1; echo "$s $c ${e:--}" >> "$o"; fi; done; tmux load-buffer -b achan-00000000acc0 "$o"; r=$?; rm -f "$o"; tmux set-option -g @achan-acc $r'
 
+
+# Keys the owner's answer to a waiting question may press (never free text: that goes through a paste).
+ANSWER_KEYS = ("Enter", "Escape", "Up", "Down", "Tab", "1", "2", "3", "4", "5", "6", "7", "8", "9")
 
 TERM = "xterm-256color"
 ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LANG": "C.UTF-8"}
@@ -370,7 +373,8 @@ def tmux_command(args, channels=frozenset()):
     elif cmd == "paste-buffer":
         ok = len(rest) == 6 and rest[:3] == ["-p", "-d", "-b"] and bool(BUFFER.match(rest[3])) and rest[4] == "-t" and target(rest[5], True)
     elif cmd == "send-keys":
-        ok = len(rest) == 3 and rest[0] == "-t" and target(rest[1], True) and rest[2] == "Enter"
+        # One named key only: Enter, or an answer to Claude Code's own question (a number, arrows, Tab, Escape).
+        ok = len(rest) == 3 and rest[0] == "-t" and target(rest[1], True) and rest[2] in ANSWER_KEYS
     elif cmd == "delete-buffer":
         ok = len(rest) == 2 and rest[0] == "-b" and bool(BUFFER.match(rest[1]))
     elif cmd == "capture-pane":

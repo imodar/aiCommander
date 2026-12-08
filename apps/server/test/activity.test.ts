@@ -156,3 +156,38 @@ describe.skipIf(!hasTmux)("ACTIVITY_COMMAND in a real tmux server", () => {
     expect(out[0]!.node.children.map((c) => c.id).sort()).toEqual(["a1", "b2"]);
   });
 });
+
+describe("plan and usage", () => {
+  const a = (id: string, content: unknown[], usage: Record<string, number>) => JSON.stringify({ type: "assistant", message: { model: "claude-opus-5-5", id, role: "assistant", content, usage, stop_reason: "tool_use" } });
+  const create = (use: string, subject: string, active: string) => a("msg_1", [{ type: "tool_use", id: use, name: "TaskCreate", input: { subject, description: "d", activeForm: active } }], { input_tokens: 10, cache_creation_input_tokens: 100, cache_read_input_tokens: 1000, output_tokens: 20 });
+  const created = (use: string, n: number) => JSON.stringify({ type: "user", message: { role: "user", content: [{ tool_use_id: use, type: "tool_result", content: `Task #${n} created successfully: x` }] } });
+  const update = (n: string, status: string) => a("msg_2", [{ type: "tool_use", id: `toolu_u${n}${status}`, name: "TaskUpdate", input: { taskId: n, status } }], { input_tokens: 5, cache_creation_input_tokens: 0, cache_read_input_tokens: 3000, output_tokens: 7 });
+
+  it("reads TaskCreate/TaskUpdate as the plan, with the step in progress", () => {
+    const s = foldLines([create("toolu_a", "Read code", "Reading code"), created("toolu_a", 1), create("toolu_b", "Fix bug", "Fixing the bug"), created("toolu_b", 2), update("1", "completed"), update("2", "in_progress")]);
+    const node = buildNode({ name: "orch", sessionId: SID, mtime: 100, now: 110, summary: s, subs: [] });
+    expect(node.plan.map((p) => [p.id, p.text, p.status])).toEqual([["1", "Read code", "completed"], ["2", "Fix bug", "in_progress"]]);
+    expect(node.currentStep).toBe("Fixing the bug");
+  });
+
+  it("drops deleted tasks and ignores a create seen twice", () => {
+    const s = foldLines([create("toolu_a", "One", "One"), created("toolu_a", 1), create("toolu_a", "One", "One"), created("toolu_a", 1), update("1", "deleted")]);
+    expect(foldLines([], s).tasks.size).toBe(0);
+  });
+
+  it("keeps the TodoWrite list as the plan when no tasks exist", () => {
+    const s = foldLines([L.todo]);
+    expect(buildNode({ name: "x", sessionId: SID, mtime: 1, now: 2, summary: s, subs: [] }).plan.map((p) => p.status)).toEqual(["completed", "in_progress"]);
+  });
+
+  it("counts each message's usage once and keeps the last context size", () => {
+    const s = foldLines([create("toolu_a", "One", "One"), create("toolu_b", "Two", "Two"), update("1", "completed")]);
+    expect(s.usage).toEqual({ input: 15, output: 27, cacheRead: 4000, cacheWrite: 100, context: 3005 });
+  });
+
+  it("takes the whole-transcript usage line from the session's shell", () => {
+    const text = [`activity 200`, `@@proc .claude 42 ${SID} orch`, `@@main 190`, `@@usage 13 57 3000 100 2003`, L.prompt].join("\n");
+    const [s] = parseActivity(text);
+    expect(s!.node.usage).toEqual({ input: 13, output: 57, cacheRead: 3000, cacheWrite: 100, context: 2003 });
+  });
+});
