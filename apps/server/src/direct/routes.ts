@@ -307,6 +307,9 @@ export function registerDirect(
     const pid = await project(req);
     const body = z.strictObject({ source: z.string().min(1).max(40), session: z.string().min(1).max(64), account: z.string().min(1).max(60), mode: z.enum(["idle", "interrupt"]).default("idle"), approvalId: z.string().max(40).optional() }).parse(req.body ?? {});
     if (!ch.switches || !ctx.comms) throw new HttpError(503, "unavailable", "account switching is not available on this server", true);
+    // An older docker helper refuses the new start line, and only after the old runtime has stopped: refuse first.
+    const helper = direct.sourceInfo(body.source)?.kind === "docker" ? direct.helperUpdate() : null;
+    if (helper) throw new HttpError(409, "conflict", `the docker helper on this server is older than this Commander version, so the switch would stop ${body.session} and then fail to start it. Run this once on the server as root, then switch again: ${helper}`);
     await ctx.comms.refreshAgents(pid);
     const member = ch.channel.byTarget(pid, body.source, body.session);
     let agent = member ? await ctx.comms.identityOf(member) : ctx.comms.agents.byTarget(pid, body.source, body.session);
