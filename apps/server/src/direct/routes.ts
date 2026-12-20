@@ -310,11 +310,14 @@ export function registerDirect(
     await ctx.comms.refreshAgents(pid);
     const member = ch.channel.byTarget(pid, body.source, body.session);
     let agent = member ? await ctx.comms.identityOf(member) : ctx.comms.agents.byTarget(pid, body.source, body.session);
-    if (!agent) {
+    if (!member) {
+      // Not on the channel: nothing else refreshes its identity, so its recorded account is brought up to
+      // what the session screen shows (the remembered session's account folder) before the switch starts.
       const rec = direct.nativeRecord(pid, body.source, body.session);
-      if (!rec) throw new HttpError(404, "not_found", "Commander has not seen a Claude Code session by that name in this project");
-      agent = await ctx.comms.agents.observe({ projectId: pid, name: body.session, origin: "native", source: body.source, session: body.session, host: { kind: direct.sourceInfo(body.source)?.kind ?? "unknown", workdir: rec.path }, nativeSessionId: rec.resumeId, account: rec.config });
+      if (!rec && !agent) throw new HttpError(404, "not_found", "Commander has not seen a Claude Code session by that name in this project");
+      if (rec) agent = await ctx.comms.agents.observe({ projectId: pid, name: agent?.name ?? body.session, origin: "native", source: body.source, session: body.session, host: { kind: direct.sourceInfo(body.source)?.kind ?? "unknown", workdir: rec.path }, nativeSessionId: rec.resumeId, ...(rec.config ? { account: rec.config } : {}) });
     }
+    if (!agent) throw new HttpError(404, "not_found", "Commander has not seen a Claude Code session by that name in this project");
     if (body.approvalId) {
       const a = await ctx.approvals.get(pid, body.approvalId as never);
       if (a.action !== "direct.account_switch" || a.args.agentId !== agent.agentId || a.args.toAccount !== body.account) throw new HttpError(409, "conflict", "that approval is for a different switch");
