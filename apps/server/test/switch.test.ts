@@ -121,6 +121,30 @@ describe("account switch: recoverable operation (simulated runtime)", () => {
   }
   const by = { kind: "owner", id: "owner", name: "Modar" };
 
+  it("follows the running process when Commander's record of the account is out of date", async () => {
+    const { agents, engine, a } = await setup();
+    // The session was moved to .claude-c outside Commander; the identity still says .claude.
+    rt.proc = { ...rt.proc!, config: ".claude-c" };
+    rt.transcripts[".claude-c"] = "turn1\n";
+    const op = await engine.request({ agent: a, to: ".claude-b", by });
+    const done = (await engine.settle(op.id))!;
+    expect(done.step).toBe("committed");
+    expect(done.from).toBe(".claude-c");
+    expect(rt.calls).toContain("xfer .claude-c->.claude-b");
+    expect(agents.get(a.agentId)!.binding).toMatchObject({ state: "active", account: ".claude-b" });
+  });
+
+  it("refuses, without changing anything, when the session already runs under the target", async () => {
+    const { agents, engine, a } = await setup();
+    rt.proc = { ...rt.proc!, config: ".claude-b" };
+    const op = await engine.request({ agent: a, to: ".claude-b", by });
+    const done = (await engine.settle(op.id))!;
+    expect(done.step).toBe("refused");
+    expect(done.failure?.reason).toMatch(/already runs under .claude-b/);
+    expect(rt.calls).not.toContain("park");
+    expect(agents.get(a.agentId)!.binding).toMatchObject({ state: "active", account: ".claude-b" });
+  });
+
   it("idle A -> B: preserves conversation, flags and channel; holds messages; fences the old runtime; reports workers", async () => {
     const { agents, dispatcher, engine, a } = await setup();
     const op = await engine.request({ agent: a, to: ".claude-b", by });

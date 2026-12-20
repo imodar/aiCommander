@@ -324,7 +324,18 @@ export class SwitchEngine {
     let id = agent().binding.nativeSessionId;
     let flags: LaunchFlag[] = [];
     if (snap) {
-      if (snap.config !== op.from) return this.fail(op, "preflight", `the running session uses ${snap.config}, not ${op.from}; refresh and try again`);
+      // The running process is the truth about its account. Commander's record of it can lag behind (the
+      // account was changed in the session itself, or a restart picked another one): follow the process.
+      if (snap.config !== op.from) {
+        if (snap.config === op.to) {
+          await this.deps.agents.rebind(op.agentId, { account: snap.config, evidence: `switch ${op.id}: the session already runs under ${snap.config}` }, false);
+          return this.fail(op, "preflight", `${op.agent} already runs under ${op.to}; nothing to switch`);
+        }
+        const recorded = op.from;
+        op.from = snap.config;
+        await this.deps.agents.rebind(op.agentId, { account: snap.config, evidence: `switch ${op.id}: the running process uses ${snap.config}` }, false);
+        op.history.push({ at: nowTimestamp(), step: "preflight", outcome: "started", detail: `Commander had ${recorded} on record, the running process uses ${snap.config}: switching from ${snap.config}` });
+      }
       id = snap.sessionId;
       const parsed = parseLaunchArgv(snap.argv);
       if ("unknown" in parsed) return this.fail(op, "preflight", `the session's launch settings cannot be carried over exactly (${parsed.unknown.join(", ")}). Nothing was changed.`);
