@@ -195,6 +195,9 @@ export function sidCommand(name: string): string {
 export const AUTH_ENV_SCRUB = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"];
 
 /** `env` arguments that select exactly one account folder (".claude" = the default sign-in, ~/.claude.json). */
+/** Turns off Claude Code's "this session belongs to another account" dialog for a conversation Commander moved. */
+export const NO_ACCOUNT_DIALOG = "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1";
+
 export function accountEnv(config: string): string {
   if (!CONFIG_SUFFIX.test(config)) throw new Error("invalid account folder");
   return `env ${AUTH_ENV_SCRUB.map((v) => `-u ${v}`).join(" ")} ${config === ".claude" ? "-u CLAUDE_CONFIG_DIR" : `CLAUDE_CONFIG_DIR="$HOME/${config}"`}`;
@@ -395,7 +398,10 @@ export function runCommand(resume: { id: string; config: string } | "continue" |
   const mcp = channel ? ` --mcp-config '${channelMcpConfig(channel.url, config, channel.name)}'` : "";
   const settings = hooks ? ` --settings '${nativeHooksSettings(hooks.url, config, hooks.name)}'` : "";
   // A window started from docker exec gets docker's default PATH: Claude Code's native installer uses ~/.local/bin.
-  return `PATH="$HOME/.local/bin:$PATH"; exec ${accountEnv(config)} ${claude}${extra}${mcp}${settings}`;
+  // Claude Code 2.1.339+ stops a conversation that continues on another account than it started on with a dialog
+  // (exit / change login / continue in a copy). A switch moves the conversation on purpose: no dialog, so a
+  // "change login" there can never sign the target folder into the old account.
+  return `PATH="$HOME/.local/bin:$PATH"; exec ${accountEnv(config)} ${NO_ACCOUNT_DIALOG} ${claude}${extra}${mcp}${settings}`;
 }
 
 /** Whether one process (the old Claude Code) still runs: 1 alive, 0 gone. Read-only. */

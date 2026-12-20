@@ -535,3 +535,11 @@ describe("a runtime presenting a replaced channel token", () => {
     }
   });
 });
+
+describe("start line after a switch", () => {
+  it("turns off Claude Code's other-account dialog, so the moved conversation continues on the new account", () => {
+    const line = runCommand({ id: ID, config: ".claude-b" }, ".claude-b", [["--agent", "team-lead"]]);
+    expect(line).toContain('CLAUDE_CONFIG_DIR="$HOME/.claude-b" CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1 claude --resume');
+    expect(runCommand({ id: ID, config: ".claude" }, ".claude")).toContain("-u CLAUDE_CONFIG_DIR CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1 claude --resume");
+  });
+});

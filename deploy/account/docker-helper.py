@@ -180,11 +180,11 @@ def run_command(resume_id=None, config=".claude", mode="new", flags=(), hooks=No
     extra = "".join(" %s" % f[0] if len(f) == 1 else " %s '%s'" % (f[0], f[1]) for f in flags)
     mcp = "" if channel is None else " --mcp-config '%s'" % channel_mcp_config(channel[0], config, channel[1])
     settings = "" if hooks is None else " --settings '%s'" % native_hooks_settings(hooks[0], config, hooks[1])
-    return 'PATH="$HOME/.local/bin:$PATH"; exec %s %s%s%s%s' % (account_env(config), claude, extra, mcp, settings)
+    return 'PATH="$HOME/.local/bin:$PATH"; exec %s CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1 %s%s%s%s' % (account_env(config), claude, extra, mcp, settings)
 
 
 RUN = re.compile(
-    r'^PATH="\$HOME/\.local/bin:\$PATH"; exec env (?:-u [A-Z_]+ )+(?:-u CLAUDE_CONFIG_DIR|CLAUDE_CONFIG_DIR="\$HOME/(%(c)s)") claude(?: --resume (%(i)s)| (--continue))?((?: --[A-Za-z-]+(?: \'[^\']*\')?)*)$'
+    r'^PATH="\$HOME/\.local/bin:\$PATH"; exec env (?:-u [A-Z_]+ )+(?:-u CLAUDE_CONFIG_DIR|CLAUDE_CONFIG_DIR="\$HOME/(%(c)s)") CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1 claude(?: --resume (%(i)s)| (--continue))?((?: --[A-Za-z-]+(?: \'[^\']*\')?)*)$'
     % {"c": CONFIG_SUFFIX, "i": NATIVE_ID}
 )
 FLAG = re.compile(r" (--[A-Za-z-]+)(?: '([^']*)')?")
